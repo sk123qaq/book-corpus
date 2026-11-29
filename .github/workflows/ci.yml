@@ -92,10 +92,10 @@ jobs:
           printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/bin/pi"
           chmod +x "$RUNNER_TEMP/bin/pi"
           echo "PI_BIN=$RUNNER_TEMP/bin/pi" >> "$GITHUB_ENV"
-      - name: 单元与端到端（<= 50s 预算）
+      - name: 单元与离线验收（<= 50s 预算）
         run: |
           t0=$(date +%s)
-          uv run --frozen pytest -o addopts="" -n auto --dist worksteal -m "not real_corpus" --durations=10
+          uv run --frozen pytest -o addopts="" -n auto --dist worksteal -m "not real_corpus and not e2e" --durations=10
           elapsed=$(( $(date +%s) - t0 ))
           echo "pytest elapsed: ${elapsed}s (budget: 50s)"
           if [ "$elapsed" -gt 50 ]; then
@@ -120,3 +120,40 @@ jobs:
             echo "::error::test job exceeded 75s budget (${elapsed}s)"
             exit 1
           fi
+
+  # 浏览器 E2E 独立成 job：三个验收脚本（侧栏固定、合并标题页标注、划词工具栏）与演示页改造用例
+  # 真起 headless Chromium，挪出快测的 50s pytest 预算；与 checks/test 并行，同为 PR 必过检查。
+  # 仓库的浏览器用例直接说 CDP，不依赖 Python 版 playwright：装 Playwright Chromium 只用它的
+  # 浏览器二进制，用 CHROME_BIN 交给测试。
+  test-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          filter: blob:none
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: 安装
+        run: uv sync --frozen
+      # 与 test job 同口：验收脚本的 preflight 要一个能执行的 pi（或设了 PI_BIN）。
+      - name: 假的 pi
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\nexit 0\n' > "$RUNNER_TEMP/bin/pi"
+          chmod +x "$RUNNER_TEMP/bin/pi"
+          echo "PI_BIN=$RUNNER_TEMP/bin/pi" >> "$GITHUB_ENV"
+      - name: 装 Playwright Chromium 并交给验收脚本
+        run: |
+          npx -y playwright@latest install --with-deps chromium
+          chrome=$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux/chrome 2>/dev/null | sort | tail -1)
+          if [ -z "$chrome" ]; then
+            chrome=$(ls -d "$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell 2>/dev/null | sort | tail -1)
+          fi
+          test -x "$chrome"
+          "$chrome" --version
+          echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"
+      - name: 浏览器端到端（pytest -m e2e）
+        run: uv run --frozen pytest -o addopts="" -m e2e --durations=10

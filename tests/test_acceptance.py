@@ -1,8 +1,10 @@
 """运维与演示的离线验收脚本，接进 pytest。
 
 这些脚本原来是独立入口，夹具按 v1 的 库/ 目录/ 写死。迁移后它们全部改用 v2 临时根，
-这里只负责逐个跑、把末行 ALL PASS 当通过。需要 Chrome、真实模型或真实会话的脚本
-（check_demo、check_session*、check_result_ms、shot_ops、repro-*）不在这里跑，仍是手工验收。
+这里只负责逐个跑、把末行 ALL PASS 当通过。真正起 headless Chromium 的三个脚本
+（test_sidebar_sticky / test_merge_note / test_selection_bar）标 `e2e`，由 CI 的 test-e2e job
+跑；需要真实模型或真实会话的脚本（check_demo、check_session*、check_result_ms、shot_ops、repro-*）
+不在这里跑，仍是手工验收。
 """
 
 import os
@@ -31,6 +33,16 @@ OFFLINE = [
     (READING / "test_merge_note.py", 180, ()),
     (READING / "test_selection_bar.py", 180, ()),
 ]
+
+# 这三个脚本会起 headless Chromium 走 CDP，属浏览器 E2E：快测用 `-m "not e2e"` 排除，
+# 独立 test-e2e job 用 `-m e2e` 只跑它们（其余 8 个纯离线脚本留在快测）。
+BROWSER_E2E_SCRIPTS = {"test_sidebar_sticky.py", "test_merge_note.py", "test_selection_bar.py"}
+
+
+def _offline_param(script, timeout, extra_args):
+    marks = (pytest.mark.e2e,) if script.name in BROWSER_E2E_SCRIPTS else ()
+    return pytest.param(script, timeout, extra_args, marks=marks)
+
 
 REAL_CORPUS = [
     (OPS / "test_status.py", 180, ()),
@@ -70,7 +82,11 @@ def acceptance_env():
     return env
 
 
-@pytest.mark.parametrize(("script", "timeout", "extra_args"), OFFLINE, ids=[p.name for p, _, _ in OFFLINE])
+@pytest.mark.parametrize(
+    ("script", "timeout", "extra_args"),
+    [_offline_param(*case) for case in OFFLINE],
+    ids=[p.name for p, _, _ in OFFLINE],
+)
 def test_offline_acceptance(script, timeout, extra_args):
     if not script.is_file():
         pytest.fail("缺验收脚本 %s" % script)

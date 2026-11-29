@@ -13,6 +13,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import pytest
+
 from bookcorpus.scripts.book_query import Plan
 from bookcorpus.scripts.book_score import BookScore
 from conftest import run_cli, write_book, write_ledger
@@ -263,6 +265,7 @@ def test_trace_related_sorts_by_relevance_desc_before_threshold(tmp_path: Path, 
     assert res["result"]["uid"] == "B0003"
 
 
+@pytest.mark.e2e
 def test_session_ui_redesign_e2e_chromium(tmp_path: Path):
     """无头 Chromium 端到端验证：去完整流程、相关性降序筛选、主题、Popover/Dialog、四视口零溢出。"""
     env = {"BOOKS_ROOT": str(tmp_path)}
