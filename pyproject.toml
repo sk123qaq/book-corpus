@@ -44,6 +44,7 @@ testpaths = ["tests"]
 addopts = "-q"
 markers = [
   "real_corpus: 需要本机 ~/书库 实例语料的只读核对用例（CI 用 -m 'not real_corpus' 排除）",
+  "e2e: 需要 headless Chromium 的浏览器端到端用例（CI 由独立 test-e2e job 跑 -m e2e，快测用 -m 'not e2e' 排除）",
 ]
 
 # ---- Ruff：静态检查 + 格式化 ----

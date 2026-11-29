@@ -8,9 +8,10 @@
 
 ```bash
 uv sync --frozen
-uv run --frozen pytest                      # 全量（含需要 ~/书库 的只读核对）
-uv run --frozen pytest -n auto --dist worksteal -m "not real_corpus"  # 并行纯离线（与 CI 一致）
-uv run --frozen pytest -m "not real_corpus" # 单核纯离线完整回归
+uv run --frozen pytest                      # 全量（含浏览器 E2E 与需要 ~/书库 的只读核对）
+uv run --frozen pytest -n auto --dist worksteal -m "not real_corpus and not e2e"  # 并行纯离线快测（与 CI 的 test job 一致）
+uv run --frozen pytest -m "not real_corpus and not e2e" # 单核纯离线完整回归
+uv run --frozen pytest -m e2e               # 浏览器端到端（需 headless Chrome，与 CI 的 test-e2e job 一致）
 uv run --frozen pytest -m real_corpus       # 仅跑本机 ~/书库 只读核对
 ```
 
@@ -66,7 +67,7 @@ tools/install_git_hooks.sh                                               # git c
 `/home/colaqaq/Work/book-corpus-ci/.venv/bin/python`）；配置了 `core.hooksPath` 后它也会拒绝安装。
 
 `pre-commit` 跑八道闸：`ruff check`（规则见 `pyproject.toml` 的 `[tool.ruff]`）、`ruff format`、`ruff-strict`、`mypy`、`docs check`、`living-docs-sync`（技能清单、路径、ops 路由、CLI 子命令与退役词）、`docs-coupling`（改代码漏改对应 `失效源：` 文档时给出警告）、`js-syntax`（`node --check`）；`pre-push` 跑离线并行全量快测（`pytest -n auto --dist worksteal -m "not real_corpus" --maxfail=5`）。
-CI（`.github/workflows/ci.yml`）的 `checks` job 跑前六道加 JS 语法检查（不短路一次列出全部失败），`test` job 在 PR 上跑 Python 3.12 快速反馈、合入 `main` 前及 `main` 上跑 3.11/3.12/3.13 全矩阵与命令行冒烟：本地闸门过不了的，push 上去必红。
+CI（`.github/workflows/ci.yml`）的 `checks` job 跑前六道加 JS 语法检查（不短路一次列出全部失败），`test` job 在 PR 上跑 Python 3.12 快速反馈、合入 `main` 前及 `main` 上跑 3.11/3.12/3.13 全矩阵与命令行冒烟；真起 headless Chromium 的浏览器用例标 `e2e`，由并行的 `test-e2e` job 跑（`pytest -m e2e`，快测用 `not e2e` 排除），两个 job 都是 PR 必过检查：本地闸门过不了的，push 上去必红。
 
 ### ruff 严格档：新代码不许 os.path 拼接和 % 格式化
 
