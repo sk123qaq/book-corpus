@@ -148,9 +148,11 @@ jobs:
       - name: 装 Playwright Chromium 并交给验收脚本
         run: |
           npx -y playwright@latest install --with-deps chromium
-          chrome=$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux/chrome 2>/dev/null | sort | tail -1)
+          # 不写死目录名：Chrome for Testing 包可能是 chrome-linux/chrome，也可能是
+          # chrome-linux64/chrome。优先完整 Chromium，没有再用 headless shell。
+          chrome=$(find "$HOME/.cache/ms-playwright" -type f -name chrome 2>/dev/null | sort | tail -1)
           if [ -z "$chrome" ]; then
-            chrome=$(ls -d "$HOME"/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell 2>/dev/null | sort | tail -1)
+            chrome=$(find "$HOME/.cache/ms-playwright" -type f -name headless_shell 2>/dev/null | sort | tail -1)
           fi
           test -x "$chrome"
           "$chrome" --version
