@@ -274,6 +274,7 @@ class ModelClient:
         key=None,
         max_tokens=None,
         backoff=None,
+        session=None,
     ):
         self.endpoint = endpoint or os.environ.get("READING_MODEL_URL") or ENDPOINT
         self.model = model or os.environ.get("READING_MODEL_NAME") or DEFAULT_MODEL
@@ -298,7 +299,15 @@ class ModelClient:
         self.fallback_model = FALLBACK_MODEL if os.environ.get("READING_MODEL_FALLBACK", "1") != "0" else None
         self.max_tokens = int(max_tokens or os.environ.get("READING_MODEL_MAX_TOKENS") or MAX_TOKENS)
         self.key = key if key is not None else _api_key()
-        self.session = uuid.uuid4().hex
+        try:
+            from .. import pimodel
+
+            resolved_sid = pimodel.resolve_session_id({"session_id": session or ""}, self.endpoint)
+        except ImportError:
+            resolved_sid = str(
+                session or os.environ.get("BOOKS_MODEL_SESSION_ID") or os.environ.get("OPENCODE_SESSION_ID") or ""
+            ).strip()
+        self.session = resolved_sid or f"ses_{uuid.uuid4().hex}"
         self.last_model = self.model
         self.last_effort = self.effort
         self.last_usage = {}

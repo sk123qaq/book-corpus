@@ -35,7 +35,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "src"))
 
-FIRST_ROW = ["讲人话举例", "翻译原意", "拆解前提", "自由追问", "跨书找相关 ↗"]
+FIRST_ROW = ["说透这句", "词义/译注", "拆解前提", "问这段", "他书提及 ↗"]
 
 SELECT_JS = r"""
 (() => {
@@ -203,7 +203,8 @@ def _dom_steps(cdp, shot, port):
     assert p["w"] > 0, p
     assert p["h"] > 0, p
     assert p["hidden"] is False, p
-    assert p["buttons"] >= 5, p
+    assert p["buttons"] == 5, p
+    assert len(p["rows"]) == 1, p["rows"]
     assert p["rows"][0] == FIRST_ROW, p["rows"]
     print(f"PASS 桌面框选后工具栏可见 {p['w']}×{p['h']}、{p['buttons']} 个按钮")
 
@@ -261,7 +262,7 @@ def _dom_steps(cdp, shot, port):
     shot.eval_js(
         cdp,
         """(() => { const b = Array.from(document.querySelectorAll('#selection-bar button'))
-             .find((x) => x.textContent.trim() === '讲人话举例');
+             .find((x) => x.textContent.trim() === '说透这句');
            b.click(); return true; })()""",
     )
     deadline = time.time() + 10
@@ -274,7 +275,7 @@ def _dom_steps(cdp, shot, port):
     assert after["display"] == "none", after
     assert after["hidden"] is True, after
     assert after["drawerHidden"] is False, after
-    print("PASS 点「讲人话举例」后工具栏收起、伴读抽屉打开")
+    print("PASS 点「说透这句」后工具栏收起、伴读抽屉打开")
 
 
 def main():

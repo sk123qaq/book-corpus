@@ -48,6 +48,18 @@
   let scrollRaf = 0;
   let footnoteReturn = null;
   let lastFnTrigger = null;
+  let lastScrollY = window.scrollY || 0;
+  let fabVisible = true;
+  let companionCtrl = null;
+  let companionDoc = null;
+  let companionMeta = {};
+  let companionLoading = false;
+  let companionStartedAt = 0;
+  let companionTimer = 0;
+  let companionError = '';
+  let companionAbortCtrl = null;
+  let focusedGlossaryTerm = '';
+  let activeQuoteCleanup = null;
   const justPinnedIds = new Set();
   let supportsDisplayTransition;
 
@@ -138,14 +150,14 @@
       read_type: 'history', name: '历史书', adler_category: '历史书',
       goal: '多线并行时空对照、权力阵营拆解、历史因果演进与跨史家视角比对',
       blueprints: [
-        { blueprint: 'parallel_timeline', label: '多线平行时间轴' },
+        { blueprint: 'parallel_timeline', label: '时间轴' },
         { blueprint: 'power_hierarchy', label: '权力与阵营结构' },
         { blueprint: 'spatial_route', label: '地理与空间态势' },
         { blueprint: 'historical_causality', label: '历史因果演进图' },
       ],
       extensions: [
         { action: 'historical_dossier', label: '人物与名物档案', cross_search: false },
-        { action: 'compare_context', label: '多史家视角对照', cross_search: true },
+        { action: 'compare_context', label: '他书对照', cross_search: true },
       ],
     },
     science: {
@@ -439,9 +451,11 @@
         const ids = arrival.blockIds.length ? arrival.blockIds : (data.blocks && data.blocks[0] ? [data.blocks[0].id] : []);
         currentSelection = { block_ids: ids, text: arrivalBlockText() };
         setDrawerOpen(true);
+        const cpHost = RD.mount('companion-host');
+        if (cpHost) cpHost.hidden = true;
         RD.mount('drawer-empty').hidden = true;
         RD.mount('drawer-quote').hidden = false;
-        RD.mount('drawer-quote').textContent = currentSelection.text || ('段落 ' + ids.join(', '));
+        RD.mount('drawer-quote').textContent = currentSelection.text || ('已选 ' + ids.length + ' 段');
         const qEl = RD.mount('drawer-ask-input');
         if (qEl) {
           qEl.value = arrival.query;
@@ -569,6 +583,8 @@
 
     const spineBtn = RD.mount('btn-spine');
     if (spineBtn) spineBtn.setAttribute('aria-pressed', String(showSpine));
+    const fabEl = RD.mount('btn-drawer-fab');
+    if (fabEl) fabEl.hidden = drawerOpen;
     const drawerTopBtn = RD.mount('btn-drawer-top');
     if (drawerTopBtn) drawerTopBtn.setAttribute('aria-pressed', String(drawerOpen));
 
@@ -596,7 +612,7 @@
             '<button type="button" class="spine-tab" id="btn-map" role="tab" aria-pressed="' + (spineTab === 'map') + '">' +
               mapTabInnerHtml(mapReady) +
             '</button>' +
-            '<button type="button" class="spine-tab" id="btn-terms" role="tab" aria-pressed="' + (spineTab === 'terms') + '">核心术语</button>' +
+            '<button type="button" class="spine-tab" id="btn-terms" role="tab" aria-pressed="' + (spineTab === 'terms') + '">术语表</button>' +
             '<button type="button" class="spine-tab" id="btn-toc" role="tab" aria-pressed="' + (spineTab === 'toc') + '">全书目录</button>' +
           '</div>' +
 
@@ -678,7 +694,7 @@
             '</div>' +
           '</div>' +
 
-          '<div class="marg-deck">' +
+          '<div class="marg-deck" hidden>' +
             '<div class="marg-scope-row">' +
               '<div class="marg-tabs" role="tablist">' +
                 '<button type="button" id="tab-scope-chapter" data-scope-tab="chapter">全章 · ' + RD.fmt(blockCount) + '段</button>' +
@@ -696,9 +712,10 @@
           '<div class="drawer-scope-bar" id="drawer-scope-bar" hidden></div>' +
 
           '<div class="drawer-body" id="drawer-body">' +
-            '<div class="marg-empty" id="drawer-empty">' +
+            '<div class="cp-host" id="companion-host"></div>' +
+            '<div class="marg-empty" id="drawer-empty" hidden>' +
               '<div class="marg-empty-kicker">' + RD.esc(prof.name) + ' · 随文伴读</div>' +
-              '<p class="marg-empty-lead">在正文里划选任意句子，或点击段尾 <b>✦</b>，即可对局部精读、讲人话或拆解前提；未选段时，上方工具直接分析全章。</p>' +
+              '<p class="marg-empty-lead">在正文里划选任意句子，或点击段尾 <b>✦</b>，即可说透这句、查词义/译注、拆解前提或追问。</p>' +
               (prof.goal ? '<p class="marg-empty-goal">' + RD.esc(prof.goal) + '</p>' : '') +
               '<div class="marg-empty-actions">' +
                 (firstBp ? '<button type="button" class="desk-primary-btn" id="btn-quick-first-bp">用「' + RD.esc(firstBp.label) + '」总览全章 →</button>' : '') +
@@ -727,6 +744,7 @@
         activeToolKey = '';
         activeRequestToken = 0;
         renderShell();
+        mountCompanion();
         renderMapDrawer();
         renderTocDrawer();
         renderChapterPager();
@@ -743,7 +761,9 @@
 
   function formatSelectionSpan(ids) {
     if (!ids || !ids.length) return '';
-    return ids.length === 1 ? ids[0] : (ids[0] + '–' + ids[ids.length - 1] + '（' + ids.length + '段）');
+    const firstMeta = companionMeta[ids[0]];
+    const secLabel = firstMeta && firstMeta.section ? (' · § ' + firstMeta.section) : '';
+    return '已选 ' + ids.length + ' 段' + secLabel;
   }
 
   function updateScopeIndicator() {
@@ -894,7 +914,7 @@
         : '';
       return '<div class="reader-block' + (isHit ? ' hit' : '') + '" id="blk-' + RD.esc(bid) + '" data-block="' + RD.esc(bid) + '" data-kind="' + RD.esc(blk.kind || 'paragraph') + '">' +
         renderBlockHtml(blk) +
-        '<button type="button" class="blk-trigger" data-trigger="' + RD.esc(bid) + '" title="对 ' + RD.esc(bid) + ' 伴读">✦</button>' +
+        '<button type="button" class="blk-trigger" data-trigger="' + RD.esc(bid) + '" title="伴读这一段">✦</button>' +
         pinsHtml +
       '</div>';
     }).join('');
@@ -907,6 +927,9 @@
           RD.diagrams.renderBlueprintCard(mountEl, note.figure, { onFocusBlock: focusBlock, compact: true });
         }
       });
+    }
+    if (companionCtrl && companionCtrl.applyInlineMarks) {
+      companionCtrl.applyInlineMarks();
     }
 
     const countEl = RD.mount('pin-count');
@@ -922,24 +945,22 @@
         headings.map((h) =>
           '<button type="button" class="tree-leaf" data-jump="' + RD.esc(h.id) + '">' +
             '<span class="tree-leaf-txt">' + RD.esc(h.text) + '</span>' +
-            '<span class="tree-leaf-ref">' + RD.esc(h.id) + '</span>' +
+            '<span class="tree-leaf-ref" aria-hidden="true">↗</span>' +
           '</button>'
         ).join('') +
       '</div>'
     );
   }
 
-  function mapTabInnerHtml(mapReady) {
-    if (mapLoading) return '知识地图<span class="tab-loading">（生成中…）</span>';
-    if (mapReady) return '知识地图<span class="tab-cached">（已缓存）</span>';
-    return '知识地图';
+  function mapTabInnerHtml() {
+    if (mapLoading) return '本章小节<span class="tab-loading">（生成中…）</span>';
+    return '本章小节';
   }
 
   function syncMapTabLabel() {
     const btn = RD.mount('btn-map');
     if (!btn) return;
-    const mapReady = Boolean(data && data.chapter_map && data.chapter_map.supported !== false);
-    btn.innerHTML = mapTabInnerHtml(mapReady);
+    btn.innerHTML = mapTabInnerHtml();
   }
 
   function mapElapsedText() {
@@ -989,10 +1010,10 @@
       } else {
         box.innerHTML =
           '<div class="spine-cta-card">' +
-            '<strong>全章知识地图与术语</strong>' +
-            '<p>按需提取本章的结构节拍与关键概念，生成后自动缓存以便随时跳转。</p>' +
+            '<strong>本章小节与术语表</strong>' +
+            '<p>按需提取本章的小节标题与关键术语，生成后自动缓存以便随时跳转。</p>' +
             errHtml +
-            '<button type="button" class="desk-primary-btn" id="btn-gen-map">生成知识地图 →</button>' +
+            '<button type="button" class="desk-primary-btn" id="btn-gen-map">生成本章小节 →</button>' +
           '</div>' + renderLocalHeadingsFallback();
       }
       bindMapButtons();
@@ -1010,48 +1031,67 @@
       return;
     }
 
+    const glossary = (RD.companion && RD.companion.buildUnifiedGlossary)
+      ? RD.companion.buildUnifiedGlossary(data, companionDoc)
+      : (cmap.terms || []).map((t) => ({ term: t.term, def: t.definition, group: 'background', blocks: t.source_block ? [t.source_block] : [] }));
+
     let html =
       '<div class="spine-map-bar">' +
         '<span class="spine-map-stat">' +
           RD.fmt((cmap.sections || []).length) + ' 节 · ' +
-          RD.fmt((cmap.terms || []).length) + ' 术语' +
+          RD.fmt(glossary.length) + ' 术语' +
           (cmap.stale ? ' · 原文已变' : '') +
         '</span>' +
         '<button type="button" class="spine-text-btn" id="btn-gen-map-force" title="忽略缓存重新生成">↻ 更新</button>' +
       '</div>';
 
     if (spineTab === 'map') {
-      if ((cmap.sections || []).length) {
-        if (RD.diagrams && RD.diagrams.renderChapterMapTree) {
-          html += RD.diagrams.renderChapterMapTree(cmap);
-        } else {
-          html += '<div class="map-sections">' + cmap.sections.map((sec) =>
-            '<div class="map-card"><h4>' + RD.esc(sec.title) + '</h4>' +
-            (sec.summary ? '<p>' + RD.esc(sec.summary) + '</p>' : '') +
-            '<div class="map-nodes">' + (sec.nodes || []).map((node) => {
-              const target = (node.block_ids || sec.block_ids || [])[0] || '';
-              return '<button type="button" class="map-node" data-jump="' + RD.esc(target) + '">' +
-                RD.esc(node.summary || node.id) +
-                (target ? ' <span class="wb-sub">[' + RD.esc(target) + ']</span>' : '') + '</button>';
-            }).join('') + '</div></div>'
-          ).join('') + '</div>';
-        }
-      }
-      if ((cmap.figures || []).length) {
-        html += cmap.figures.map((fig) => fig.html || '').join('');
-      }
+      const sections = cmap.sections || [];
+      html += sections.length
+        ? '<nav class="sec-nav-list" aria-label="本章小节">' + sections.map((sec, idx) => {
+            const target = (sec.block_ids || [])[0] || '';
+            const num = String(idx + 1).padStart(2, '0');
+            return (
+              '<button type="button" class="sec-nav-item" data-jump="' + RD.esc(target) + '" data-sec-idx="' + idx + '">' +
+                '<span class="sec-nav-num">' + num + '</span>' +
+                '<span class="sec-nav-title">' + RD.esc(sec.title || ('第 ' + (idx + 1) + ' 节')) + '</span>' +
+              '</button>'
+            );
+          }).join('') + '</nav>'
+        : '<div class="spine-muted-empty">本章暂无小节划分。</div>';
     } else if (spineTab === 'terms') {
-      const terms = cmap.terms || [];
-      html += terms.length
-        ? '<div class="term-pills">' + terms.map((t) =>
-            '<button type="button" class="term-pill" data-jump="' + RD.esc(t.source_block || '') + '">' +
-              '<div class="term-pill-head"><b>' + RD.esc(t.term) + '</b>' +
-              (t.source_block ? '<span class="tree-leaf-ref">' + RD.esc(t.source_block) + '</span>' : '') +
-              '</div>' +
-              '<div class="term-pill-def">' + RD.esc(t.definition) + '</div>' +
-            '</button>'
-          ).join('') + '</div>'
-        : '<div class="spine-muted-empty">本章未提取出独立术语。</div>';
+      const concepts = glossary.filter((t) => t.group === 'concept');
+      const backgrounds = glossary.filter((t) => t.group !== 'concept');
+      const renderGroup = (title, items, badgeLabel, badgeCls) => {
+        if (!items.length) return '';
+        return (
+          '<div class="glossary-group">' +
+            '<div class="glossary-group-lbl"><span>' + RD.esc(title) + '</span><span class="glossary-group-cnt">' + items.length + '</span></div>' +
+            '<div class="glossary-cards">' + items.map((t) => {
+              const isFocus = focusedGlossaryTerm && focusedGlossaryTerm === t.term;
+              const pills = (t.blocks || []).slice(0, 3).map((b, i) => {
+                const m = companionMeta[b];
+                const tip = m && m.section ? ('§ ' + m.section + ' · 全文 ' + m.pct + '%') : ('定位第 ' + (i + 1) + ' 处');
+                return '<button type="button" class="blk-anchor" data-jump="' + RD.esc(b) + '" title="' + RD.esc(tip) + '">' + (i + 1) + '</button>';
+              }).join('');
+              return (
+                '<div class="glossary-card' + (isFocus ? ' is-focused' : '') + '" data-glossary-term="' + RD.esc(t.term) + '">' +
+                  '<div class="glossary-card-head">' +
+                    '<b>' + RD.esc(t.term) + '</b>' +
+                    '<span class="cp-badge ' + badgeCls + '">' + RD.esc(badgeLabel) + '</span>' +
+                  '</div>' +
+                  (t.def ? '<p class="glossary-card-def">' + RD.esc(t.def) + '</p>' : '') +
+                  (pills ? '<div class="glossary-card-foot">' + pills + '</div>' : '') +
+                '</div>'
+              );
+            }).join('') + '</div>' +
+          '</div>'
+        );
+      };
+      html += (concepts.length || backgrounds.length)
+        ? renderGroup('作者核心概念', concepts, '核心概念', 'cp-badge-primary') +
+          renderGroup('背景词与典故', backgrounds, '正文标线', 'cp-badge-context')
+        : '<div class="spine-muted-empty">本章未提取出术语。</div>';
     }
     box.innerHTML = html;
     bindMapButtons();
@@ -1192,12 +1232,14 @@
       if (tocEntry && res.supported !== false) tocEntry.has_map = true;
 
       syncMapTabLabel();
+      syncBlockLookup();
       renderMapDrawer();
+      mountCompanion();
       renderTocDrawer();
       if (res.supported === false) {
         RD.toast(res.reason || '篇幅较短，建议直读原文');
       } else if (spineTab === 'toc') {
-        RD.toast('知识地图已就绪，点击左侧「知识地图」查看');
+        RD.toast('本章小节已就绪，点击左侧「本章小节」查看');
       } else {
         RD.toast('知识地图已就绪');
       }
@@ -1218,47 +1260,63 @@
 
   function renderSelectionBarButtons() {
     const bar = RD.mount('selection-bar');
-    const prof = activeProfile();
-    const bps = prof.blueprints || [];
-    const exts = prof.extensions || [];
-    const defaultBp = bps[0] || null;
     const toolbar = (data && data.toolbar) || [
-      { action: 'diagram', label: '图解此段' },
-      { action: 'explain', label: '讲人话举例' },
-      { action: 'translate', label: '翻译原意' },
+      { action: 'explain', label: '说透这句' },
+      { action: 'translate', label: '词义/译注' },
       { action: 'critique', label: '拆解前提' },
-      { action: 'ask', label: '问这句' },
+      { action: 'ask', label: '问这段' },
     ];
-
-    const otherTools = toolbar.filter((item) => item.action !== 'diagram');
+    const localTools = toolbar.filter((item) => item.action !== 'diagram');
     const commonRow =
       '<div class="selection-bar-row">' +
-        '<span class="selection-bar-lbl">细读</span>' +
-        otherTools.map((item) =>
+        localTools.map((item) =>
           '<button type="button" data-action="' + RD.esc(item.action) + '">' + RD.esc(item.label) + '</button>'
         ).join('') +
         '<span class="selection-bar-sep" aria-hidden="true"></span>' +
-        '<button type="button" data-action="search-related" title="在其他书中找相关内容，并按阈值选书回答">跨书找相关 ↗</button>' +
+        '<button type="button" data-action="search-related" title="在本地书库其他书中检索相关论述">他书提及 ↗</button>' +
       '</div>';
+    const queryRow =
+      '<form class="selection-bar-query" hidden>' +
+        '<input type="text" class="selection-bar-input" placeholder="输入检索词…" aria-label="他书检索词" />' +
+        '<button type="submit" class="selection-bar-go">检索 ↗</button>' +
+        '<button type="button" class="selection-bar-cancel" aria-label="取消">取消</button>' +
+      '</form>';
 
-    const bpRow =
-      '<div class="selection-bar-row selection-bar-sub">' +
-        '<span class="selection-bar-lbl">' + RD.esc(prof.name) + '</span>' +
-        (defaultBp
-          ? '<button type="button" class="sel-bp" data-action="diagram" data-blueprint="' + RD.esc(defaultBp.blueprint) +
-              '" title="' + RD.esc(defaultBp.description || '') + '">' + RD.esc(defaultBp.label) + '</button>'
-          : '<button type="button" class="sel-bp" data-action="diagram">图解此段</button>') +
-        bps.slice(1).map((bp) =>
-          '<button type="button" class="sel-bp" data-action="diagram" data-blueprint="' + RD.esc(bp.blueprint) +
-          '" title="' + RD.esc(bp.description || '') + '">' + RD.esc(bp.label) + '</button>'
-        ).join('') +
-        exts.map((ext) =>
-          '<button type="button" class="sel-ext" data-action="' + RD.esc(ext.action) +
-          '" title="' + RD.esc(ext.hint || '') + '">' + RD.esc(ext.label) + '</button>'
-        ).join('') +
-      '</div>';
+    bar.innerHTML = commonRow + queryRow;
+  }
 
-    bar.innerHTML = commonRow + bpRow;
+  function seedRelatedQuery(text) {
+    const clean = String(text || '').replace(/^[#>\-\*\s]+/, '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= 32) return clean;
+    const cut = clean.slice(0, 32);
+    const punct = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('，'), cut.lastIndexOf('；'), cut.lastIndexOf(' '));
+    return (punct >= 8 ? cut.slice(0, punct) : cut).trim();
+  }
+
+  function openRelatedSearch(queryText) {
+    const probe = clipSearchProbe(queryText);
+    if (!probe) {
+      RD.toast('请先输入或选中有效检索词', true);
+      return;
+    }
+    const firstBid = (currentSelection.block_ids || [])[0] || '';
+    const blk = ((data && data.blocks) || []).find((b) => b.id === firstBid);
+    const srcPath = (blk && blk.source_file) ? ('books/' + UID + '/md/' + blk.source_file) : '';
+    const srcLine = (blk && blk.start_line) ? blk.start_line : 0;
+    window.open(buildRelatedHref(probe, srcPath, srcLine), '_blank', 'noopener');
+    hideSelectionBar();
+  }
+
+  function currentViewportBlockId() {
+    const reader = RD.mount('reader-body');
+    if (!reader) return '';
+    const mid = window.innerHeight * 0.34;
+    const allBlks = reader.querySelectorAll('.reader-block[data-block]');
+    let curBid = '';
+    for (const blk of allBlks) {
+      if (blk.getBoundingClientRect().top <= mid) curBid = blk.getAttribute('data-block') || '';
+    }
+    return curBid;
   }
 
   function setDrawerOpen(open) {
@@ -1268,11 +1326,16 @@
     const btn = RD.mount('btn-drawer');
     const topBtn = RD.mount('btn-drawer-top');
     const reopenBtn = RD.mount('btn-drawer-reopen');
+    const fabBtn = RD.mount('btn-drawer-fab');
     if (drawer) drawer.hidden = !drawerOpen;
     if (grid) grid.classList.toggle('has-drawer', drawerOpen);
     if (btn) btn.setAttribute('aria-pressed', String(drawerOpen));
     if (topBtn) topBtn.setAttribute('aria-pressed', String(drawerOpen));
     if (reopenBtn) reopenBtn.hidden = drawerOpen;
+    if (fabBtn) {
+      fabBtn.hidden = drawerOpen;
+      if (!drawerOpen) fabBtn.classList.toggle('is-revealed', fabVisible);
+    }
     syncBackdrop();
   }
 
@@ -1320,12 +1383,195 @@
     syncToolButtons();
   }
 
-  function focusBlock(bid, instant) {
+  function clearQuoteHighlight() {
+    if (activeQuoteCleanup) {
+      activeQuoteCleanup();
+      activeQuoteCleanup = null;
+    }
+  }
+
+  function highlightQuoteInBlock(el, quoteText) {
+    clearQuoteHighlight();
+    if (!el || !quoteText) return;
+    const needle = String(quoteText).trim();
+    if (needle.length < 2) return;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    let cur;
+    while ((cur = walker.nextNode())) {
+      if (cur.nodeValue && cur.nodeValue.includes(needle)) nodes.push(cur);
+    }
+    if (!nodes.length) return;
+    const targetNode = nodes[0];
+    const idx = targetNode.nodeValue.indexOf(needle);
+    if (idx < 0) return;
+    const range = document.createRange();
+    range.setStart(targetNode, idx);
+    range.setEnd(targetNode, idx + needle.length);
+    const mark = document.createElement('mark');
+    mark.className = 'cp-quote-hit';
+    try {
+      range.surroundContents(mark);
+    } catch (e) {
+      return;
+    }
+    const remove = () => {
+      if (mark.parentNode) {
+        mark.replaceWith(document.createTextNode(mark.textContent || ''));
+        el.normalize();
+      }
+    };
+    const timer = setTimeout(remove, 6000);
+    activeQuoteCleanup = () => {
+      clearTimeout(timer);
+      remove();
+    };
+  }
+
+  function focusBlock(bid, instant, quoteText) {
     const el = document.getElementById('blk-' + bid);
     if (!el) return;
     el.scrollIntoView({ behavior: instant ? 'auto' : 'smooth', block: 'center' });
     el.classList.add('flash');
     setTimeout(() => el.classList.remove('flash'), 2000);
+    if (quoteText) highlightQuoteInBlock(el, quoteText);
+  }
+
+  function syncBlockLookup() {
+    if (!data) return;
+    if (RD.companion && RD.companion.buildBlockMetaMap) {
+      companionMeta = RD.companion.buildBlockMetaMap(data);
+    }
+    if (RD.diagrams && RD.diagrams.setBlockLookup) {
+      RD.diagrams.setBlockLookup((bid) => companionMeta[bid] || null);
+    }
+  }
+
+  function stopCompanionTimer() {
+    if (companionTimer) {
+      clearInterval(companionTimer);
+      companionTimer = 0;
+    }
+  }
+
+  function companionElapsedText() {
+    const secs = Math.max(0, Math.floor((Date.now() - companionStartedAt) / 1000));
+    return secs > 0 ? ('已用时 ' + secs + ' 秒') : '正在请求模型…';
+  }
+
+  async function requestCompanion(force) {
+    if (companionLoading) return;
+    const settings = RD.modelSettings();
+    companionLoading = true;
+    companionError = '';
+    companionStartedAt = Date.now();
+    companionAbortCtrl = new AbortController();
+    mountCompanion(undefined, true);
+    stopCompanionTimer();
+    companionTimer = setInterval(() => {
+      const el = RD.mount('cp-gen-elapsed');
+      if (el) el.textContent = companionElapsedText();
+    }, 1000);
+
+    try {
+      const res = await RD.api('/api/chapter-companion/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N), {
+        method: 'POST',
+        signal: companionAbortCtrl.signal,
+        body: {
+          force: Boolean(force),
+          model: settings.model,
+          effort: 'medium',
+        },
+      });
+      companionLoading = false;
+      companionAbortCtrl = null;
+      stopCompanionTimer();
+      companionDoc = res;
+      syncBlockLookup();
+      mountCompanion(undefined, true);
+      renderMapDrawer();
+      RD.toast(res.cached ? '已加载缓存的三态伴读' : '三态伴读已生成');
+    } catch (err) {
+      companionLoading = false;
+      companionAbortCtrl = null;
+      stopCompanionTimer();
+      if (err && err.name === 'AbortError') {
+        companionError = '';
+        RD.toast('已取消生成三态伴读');
+      } else {
+        companionError = (err && err.message) || '生成失败，请稍后重试';
+        RD.toast(companionError, true);
+      }
+      mountCompanion(undefined, true);
+    }
+  }
+
+  function mountCompanion(initialStage, preserveStage) {
+    const host = RD.mount('companion-host');
+    if (!host || !RD.companion || !data) return;
+    const prevTabEl = preserveStage ? host.querySelector('.cp-tab[aria-selected="true"]') : null;
+    const prevStage = prevTabEl ? prevTabEl.getAttribute('data-cp-tab') : '';
+    host.hidden = false;
+    const emptyEl = RD.mount('drawer-empty');
+    if (emptyEl) emptyEl.hidden = true;
+    const stage = initialStage || prevStage || (window.scrollY > 360 || (location.hash || '').startsWith('#blk-') ? 'during' : 'pre');
+    companionCtrl = RD.companion.createController({
+      container: host,
+      chapterData: data,
+      companion: companionDoc,
+      initialStage: stage,
+      genState: {
+        loading: companionLoading,
+        elapsedText: companionLoading ? companionElapsedText() : '',
+        error: companionError,
+      },
+      onGenerate: (force) => requestCompanion(force),
+      onCancelGenerate: () => {
+        if (companionAbortCtrl) companionAbortCtrl.abort();
+      },
+      onJump: (bid, quoteText) => focusBlock(bid, false, quoteText),
+      onOpenDrawer: () => setDrawerOpen(true),
+      onTimeline: () => {
+        setDrawerOpen(true);
+        runAssist('diagram', '', 'parallel_timeline', 'chapter', false);
+      },
+      onCompareContext: () => {
+        setDrawerOpen(true);
+        runAssist('compare_context', '', '', 'chapter', false);
+      },
+      onFocusGlossaryTerm: (term) => {
+        focusedGlossaryTerm = term || '';
+        if (window.innerWidth <= 920 && drawerOpen) setDrawerOpen(false);
+        setSpineOpen(true);
+        setSpineTab('terms');
+        setTimeout(() => {
+          const card = Array.from(document.querySelectorAll('.glossary-card')).find(
+            (el) => el.getAttribute('data-glossary-term') === term
+          );
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 220);
+      },
+      getReaderRoot: () => RD.mount('reader-body'),
+    });
+    if (companionCtrl.applyInlineMarks) companionCtrl.applyInlineMarks();
+  }
+
+  function returnToCompanion() {
+    const host = RD.mount('companion-host');
+    if (host) host.hidden = false;
+    const bar = RD.mount('drawer-scope-bar');
+    if (bar) bar.hidden = true;
+    const qEl = RD.mount('drawer-quote');
+    if (qEl) { qEl.hidden = true; qEl.textContent = ''; }
+    const dEl = RD.mount('drawer-diagram');
+    if (dEl) dEl.innerHTML = '';
+    const aEl = RD.mount('drawer-answer');
+    if (aEl) aEl.innerHTML = '';
+    const mEl = RD.mount('drawer-meta');
+    if (mEl) mEl.textContent = '';
+    RD.mount('drawer-title').textContent = '伴读';
+    RD.mount('btn-pin').disabled = true;
+    if (!companionCtrl) mountCompanion('during');
   }
 
   function renderFootnoteReturnBar() {
@@ -1503,12 +1749,53 @@
         bar.style.transform = 'scaleX(' + ratio.toFixed(4) + ')';
       }
     }
+    const curScrollY = window.scrollY || 0;
+    const scrollDelta = curScrollY - lastScrollY;
+    const fabBtn = RD.mount('btn-drawer-fab');
+    if (fabBtn && !drawerOpen) {
+      if (curScrollY <= 240 || scrollDelta < -6) fabVisible = true;
+      else if (scrollDelta > 6) fabVisible = false;
+      fabBtn.classList.toggle('is-revealed', fabVisible);
+    }
+    lastScrollY = curScrollY;
+    const mid = window.innerHeight * 0.34;
+    let curViewportBid = '';
+    const readerForScroll = RD.mount('reader-body');
+    if (readerForScroll) {
+      const allBlks = readerForScroll.querySelectorAll('.reader-block[data-block]');
+      for (const blk of allBlks) {
+        if (blk.getBoundingClientRect().top <= mid) curViewportBid = blk.getAttribute('data-block') || '';
+      }
+      if (companionCtrl && curViewportBid) companionCtrl.onActiveBlock(curViewportBid);
+    }
     const mapBox = RD.mount('map-drawer');
     if (!mapBox || mapBox.hidden) return;
+    const secItems = mapBox.querySelectorAll('.sec-nav-item[data-sec-idx]');
+    if (secItems.length && data && data.chapter_map && Array.isArray(data.chapter_map.sections)) {
+      const secs = data.chapter_map.sections;
+      let activeIdx = -1;
+      for (let i = 0; i < secs.length; i++) {
+        if (Array.isArray(secs[i].block_ids) && secs[i].block_ids.includes(curViewportBid)) {
+          activeIdx = i;
+          break;
+        }
+      }
+      if (activeIdx < 0 && curViewportBid) {
+        // Fallback: highlight last section whose first block is above viewport midline
+        secItems.forEach((btn, i) => {
+          const bid = btn.getAttribute('data-jump');
+          const blk = bid ? document.getElementById('blk-' + bid) : null;
+          if (blk && blk.getBoundingClientRect().top <= mid) activeIdx = i;
+        });
+      }
+      secItems.forEach((btn, i) => {
+        btn.classList.toggle('is-reading', i === activeIdx);
+      });
+      return;
+    }
     const leaves = mapBox.querySelectorAll('.tree-leaf[data-jump]');
     if (!leaves.length) return;
     let activeBid = '';
-    const mid = window.innerHeight * 0.34;
     for (const leaf of leaves) {
       const bid = leaf.getAttribute('data-jump');
       const blk = bid ? document.getElementById('blk-' + bid) : null;
@@ -1564,6 +1851,8 @@
     const bar = RD.mount('selection-bar');
     bar.classList.remove('show');
     bar.hidden = true;
+    const qForm = bar.querySelector('.selection-bar-query');
+    if (qForm) qForm.hidden = true;
   }
 
   function bindEvents() {
@@ -1584,6 +1873,18 @@
     });
     RD.mount('btn-drawer').addEventListener('click', () => setDrawerOpen(!drawerOpen));
     RD.mount('btn-drawer-close').addEventListener('click', () => setDrawerOpen(false));
+    const fabBtn = RD.mount('btn-drawer-fab');
+    if (fabBtn) {
+      fabBtn.hidden = drawerOpen;
+      fabBtn.onclick = () => {
+        setDrawerOpen(true);
+        if (companionCtrl && window.scrollY > 260) {
+          const curBid = currentViewportBlockId();
+          if (curBid) companionCtrl.setStage('during', curBid);
+          else companionCtrl.setStage('during');
+        }
+      };
+    }
     const reopenBtn = RD.mount('btn-drawer-reopen');
     if (reopenBtn) reopenBtn.addEventListener('click', () => setDrawerOpen(true));
     RD.mount('btn-pin').addEventListener('click', pinCurrentResult);
@@ -1857,34 +2158,56 @@
 
       window.addEventListener('resize', syncBackdrop);
 
-      RD.mount('selection-bar').addEventListener('click', (e) => {
+      const selBar = RD.mount('selection-bar');
+      selBar.addEventListener('submit', (e) => {
+        const qForm = e.target.closest('.selection-bar-query');
+        if (!qForm) return;
+        e.preventDefault();
+        const input = qForm.querySelector('.selection-bar-input');
+        openRelatedSearch(input ? input.value : '');
+      });
+      selBar.addEventListener('click', (e) => {
+        if (e.target.closest('.selection-bar-cancel')) {
+          const qForm = selBar.querySelector('.selection-bar-query');
+          if (qForm) qForm.hidden = true;
+          return;
+        }
         const btn = e.target.closest('button[data-action]');
         if (!btn) return;
         const action = btn.getAttribute('data-action');
         const bp = btn.getAttribute('data-blueprint') || '';
-        hideSelectionBar();
         scopeMode = 'selection';
         updateScopeIndicator();
         if (action === 'search-related') {
-          const probe = clipSearchProbe(currentSelection.text);
-          if (!probe) {
+          const raw = String(currentSelection.text || '').replace(/\s+/g, ' ').trim();
+          if (!raw) {
             RD.toast('请先选中一段有效正文', true);
             return;
           }
-          const firstBid = (currentSelection.block_ids || [])[0] || '';
-          const blk = ((data && data.blocks) || []).find((b) => b.id === firstBid);
-          const srcPath = (blk && blk.source_file) ? ('books/' + UID + '/md/' + blk.source_file) : '';
-          const srcLine = (blk && blk.start_line) ? blk.start_line : 0;
-          window.open(buildRelatedHref(probe, srcPath, srcLine), '_blank', 'noopener');
+          if (raw.length > 40) {
+            const qForm = selBar.querySelector('.selection-bar-query');
+            const input = selBar.querySelector('.selection-bar-input');
+            if (qForm && input) {
+              qForm.hidden = false;
+              input.value = seedRelatedQuery(raw);
+              input.focus();
+              input.select();
+              return;
+            }
+          }
+          openRelatedSearch(raw);
           return;
         }
+        hideSelectionBar();
         if (action === 'ask') {
           setDrawerOpen(true);
+          const cpHost = RD.mount('companion-host');
+          if (cpHost) cpHost.hidden = true;
           const qEl = RD.mount('drawer-ask-input');
           if (qEl) { qEl.focus(); qEl.placeholder = '输入想问这段话的问题…'; }
           RD.mount('drawer-empty').hidden = true;
           RD.mount('drawer-quote').hidden = false;
-          RD.mount('drawer-quote').textContent = currentSelection.text || ('段落 ' + currentSelection.block_ids.join(', '));
+          RD.mount('drawer-quote').textContent = currentSelection.text || ('已选 ' + currentSelection.block_ids.length + ' 段');
           return;
         }
         runAssist(action, '', bp, 'selection', false);
@@ -1918,9 +2241,13 @@
       ? '<button type="button" class="drawer-inline-act" data-regen-chapter title="忽略缓存重新生成">↻ 重生成</button>'
       : '';
 
+    const backBtn = '<button type="button" class="drawer-inline-act" data-back-companion>← 返回三态伴读</button>';
     bar.innerHTML =
       '<span class="drawer-scope-txt' + (scope === 'selection' ? ' is-sel' : '') + '">' + RD.esc(scopeText) + '</span>' +
-      '<span class="drawer-scope-acts">' + switchScopeBtn + regenBtn + '</span>';
+      '<span class="drawer-scope-acts">' + backBtn + switchScopeBtn + regenBtn + '</span>';
+
+    const bkBtn = bar.querySelector('[data-back-companion]');
+    if (bkBtn) bkBtn.addEventListener('click', () => returnToCompanion());
 
     const swBtn = bar.querySelector('[data-switch-scope]');
     if (swBtn) {
@@ -1976,6 +2303,8 @@
 
   function prepareDrawerForTool(opts) {
     setDrawerOpen(true);
+    const cpHost = RD.mount('companion-host');
+    if (cpHost) cpHost.hidden = true;
     RD.mount('btn-pin').disabled = true;
     RD.mount('drawer-empty').hidden = true;
     RD.mount('drawer-title').textContent = opts.title;
@@ -1994,7 +2323,7 @@
       quoteEl.textContent = '';
     } else {
       quoteEl.hidden = false;
-      quoteEl.textContent = currentSelection.text || ('段落 ' + currentSelection.block_ids.join(', '));
+      quoteEl.textContent = currentSelection.text || ('已选 ' + currentSelection.block_ids.length + ' 段');
     }
     RD.mount('drawer-diagram').innerHTML = '';
     if (opts.figure || opts.diagramHtml) {
@@ -2261,6 +2590,33 @@
     } else if (payload.figure) {
       RD.mount('drawer-answer').innerHTML = '';
     }
+    const sources = Array.isArray(payload.sources) ? payload.sources : [];
+    const recallMeta = payload.recall_meta || null;
+    if (sources.length || recallMeta) {
+      const ansEl = RD.mount('drawer-answer');
+      let srcHtml = '<div class="cross-sources-card">';
+      const qList = recallMeta && Array.isArray(recallMeta.queries) ? recallMeta.queries.filter(Boolean) : [];
+      srcHtml += '<div class="cross-sources-head"><b>本地书库召回来源</b>' +
+        (qList.length ? '<span class="cp-muted">词：' + RD.esc(qList.join(' / ')) + '</span>' : '') +
+        '</div>';
+      if (sources.length) {
+        srcHtml += '<ul class="cross-sources-list">' + sources.map((s) => {
+          const metaLine = [s.author, s.subject].filter(Boolean).join(' · ');
+          const linkHtml = s.href
+            ? '<a class="cross-source-link" href="' + RD.esc(s.href) + '" target="_blank" rel="noopener">打开该章 ↗</a>'
+            : '<a class="cross-source-link" href="' + RD.esc(buildRelatedHref((s.matched_queries && s.matched_queries[0]) || s.title, '', 0)) + '" target="_blank" rel="noopener">检索页查看 ↗</a>';
+          return '<li class="cross-source-item">' +
+            '<div class="cross-source-top"><b>《' + RD.esc(s.title || s.uid) + '》</b>' + linkHtml + '</div>' +
+            (metaLine ? '<div class="cp-muted">' + RD.esc(metaLine) + '</div>' : '') +
+            (s.excerpt ? '<p class="cross-source-excerpt">' + RD.esc(s.excerpt) + '</p>' : '') +
+          '</li>';
+        }).join('') + '</ul>';
+      } else {
+        srcHtml += '<p class="cp-muted">' + RD.esc((recallMeta && recallMeta.reason) || '本地书库暂未命中相关他书段落，未编造他书对照。') + '</p>';
+      }
+      srcHtml += '</div>';
+      ansEl.insertAdjacentHTML('beforeend', srcHtml);
+    }
     const metaParts = [];
     if (payload.cached) metaParts.push('命中全章缓存');
     if (payload.model) metaParts.push(payload.model);
@@ -2376,7 +2732,15 @@
     showMap = spineTab === 'map';
     showTerms = false;
 
+    try {
+      const cpRes = await RD.api('/api/chapter/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N) + '/companion');
+      companionDoc = (cpRes && cpRes.companion) || null;
+    } catch (e) {
+      companionDoc = null;
+    }
     renderShell();
+    syncBlockLookup();
+    mountCompanion();
     renderMapDrawer();
     renderBlocks();
     renderSelectionBarButtons();

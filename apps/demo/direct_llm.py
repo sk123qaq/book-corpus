@@ -104,6 +104,36 @@ def _chat_url(base_url: str) -> str:
     return f"{base}/chat/completions"
 
 
+_FALLBACK_SESSION_ID = ""
+
+
+def _is_opencode_url(base_url: str) -> bool:
+    host = (urlsplit(str(base_url or "")).hostname or "").lower()
+    return host == "opencode.ai" or host.endswith(".opencode.ai")
+
+
+def _resolve_session_id(values: dict[str, str] | None, base_url: str) -> str:
+    global _FALLBACK_SESSION_ID
+    try:
+        from bookcorpus import pimodel
+
+        return pimodel.resolve_session_id(values, base_url)
+    except ImportError:
+        sid = str((values or {}).get("session_id") or "").strip()
+        if not sid:
+            sid = (
+                os.environ.get("BOOKS_MODEL_SESSION_ID", "").strip()
+                or os.environ.get("OPENCODE_SESSION_ID", "").strip()
+            )
+        if sid:
+            return sid
+        if _is_opencode_url(base_url):
+            if not _FALLBACK_SESSION_ID:
+                _FALLBACK_SESSION_ID = f"ses_{uuid.uuid4().hex}"
+            return _FALLBACK_SESSION_ID
+        return ""
+
+
 def resolve_config(
     root: str | Path,
     *,
@@ -130,29 +160,46 @@ def resolve_config(
     ref = os.environ.get("ANSWER_MODEL", "").strip() or ref or "opencode-go/deepseek-v4.1-flash"
 
     # 1. 项目 books.toml / 环境变量显式配置的 OpenAI 兼容端点优先
+    agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
     base_url = values.get("base_url", "").strip()
     api_kind = values.get("api", "").strip()
     if base_url and api_kind in ("", "openai-completions"):
         key_env = values.get("api_key_env", "").strip()
         api_key = os.environ.get(key_env, "").strip() if key_env else ""
+        is_oc = _is_opencode_url(base_url)
+        if not api_key and is_oc:
+            api_key = os.environ.get("OPENCODE_GO_API_KEY", "").strip()
+            if not api_key:
+                auth_doc = _read_json(agent_dir / "auth.json")
+                if isinstance(auth_doc.get("opencode-go"), dict):
+                    api_key = str(auth_doc["opencode-go"].get("key") or "").strip()
         model_id = values.get("model", "").strip() or ref
         if "/" in model_id and values.get("provider") and model_id.startswith(values["provider"] + "/"):
             model_id = model_id.split("/", 1)[1]
+        session_id = _resolve_session_id(values, base_url)
+        hdrs: dict[str, str] = {}
+        if session_id:
+            hdrs["x-opencode-session"] = session_id
+        if is_oc:
+            hdrs.setdefault("User-Agent", "opencode/1.18.16")
+        is_ds = is_oc and "deepseek" in model_id.lower()
         return {
-            "provider": values.get("provider", "") or "custom",
+            "provider": values.get("provider", "") or ("opencode-go" if is_oc else "custom"),
             "model_ref": ref,
             "model": model_id,
             "url": _chat_url(base_url),
             "api_key": api_key,
-            "headers": {},
-            "send_session_affinity": False,
+            "headers": hdrs,
+            "session_id": session_id,
+            "send_session_affinity": is_oc,
             "reasoning_effort": None if str(thinking).lower() in ("", "off") else str(thinking).lower(),
+            "thinking_format": "deepseek" if is_ds else "",
+            "requires_reasoning_content": is_ds,
             "cost": {},
             "thinking": str(thinking or ""),
         }
 
     # 2. `~/.pi/agent/models.json` + `~/.pi/agent/settings.json`
-    agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
     models_doc = _read_json(agent_dir / "models.json")
     settings_doc = _read_json(agent_dir / "settings.json")
     providers = models_doc.get("providers") if isinstance(models_doc.get("providers"), dict) else {}
@@ -197,6 +244,9 @@ def resolve_config(
         compat = pcfg.get("compat") if isinstance(pcfg.get("compat"), dict) else {}
         raw_hdrs = pcfg.get("headers")
         hdrs = {str(k): str(v) for k, v in raw_hdrs.items()} if isinstance(raw_hdrs, dict) else {}
+        session_id = _resolve_session_id(values, url)
+        if session_id and not any(k.lower() == "x-opencode-session" for k in hdrs):
+            hdrs["x-opencode-session"] = session_id
         m_compat = matched.get("compat") if isinstance(matched.get("compat"), dict) else {}
         thinking_fmt = str(m_compat.get("thinkingFormat") or compat.get("thinkingFormat") or "")
         req_reasoning = bool(
@@ -210,7 +260,8 @@ def resolve_config(
             "url": url,
             "api_key": api_key,
             "headers": hdrs,
-            "send_session_affinity": bool(compat.get("sendSessionAffinityHeaders")),
+            "session_id": session_id,
+            "send_session_affinity": bool(compat.get("sendSessionAffinityHeaders")) or _is_opencode_url(url),
             "reasoning_effort": _map_thinking(thinking, matched),
             "thinking_format": thinking_fmt,
             "requires_reasoning_content": req_reasoning,
@@ -226,13 +277,19 @@ def resolve_config(
             model_id = ref.split("/", 1)[1]
             is_ds = "deepseek" in model_id.lower()
             effort = None if str(thinking).lower() in ("", "off") else str(thinking).lower()
+            url = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+            session_id = _resolve_session_id(values, url)
+            hdrs = {"User-Agent": "opencode/1.18.16"}
+            if session_id:
+                hdrs["x-opencode-session"] = session_id
             return {
                 "provider": "opencode-go",
                 "model_ref": ref,
                 "model": model_id,
-                "url": "https://opencode.ai/inference/go/openai/v1/chat/completions",
+                "url": url,
                 "api_key": key,
-                "headers": {"User-Agent": "opencode/1.18.16"},
+                "headers": hdrs,
+                "session_id": session_id,
                 "send_session_affinity": True,
                 "reasoning_effort": effort,
                 "thinking_format": "deepseek" if is_ds else "",
@@ -483,9 +540,11 @@ def _http_stream_turn(
     }
     if cfg.get("api_key"):
         headers["Authorization"] = f"Bearer {cfg['api_key']}"
-    if cfg.get("send_session_affinity"):
-        headers["x-opencode-session"] = session_id
-        headers["x-session-id"] = session_id
+    effective_sid = str(cfg.get("session_id") or session_id or _resolve_session_id(None, cfg.get("url") or "")).strip()
+    if (cfg.get("send_session_affinity") or _is_opencode_url(cfg.get("url") or "")) and effective_sid:
+        headers["x-opencode-session"] = effective_sid
+        if cfg.get("send_session_affinity"):
+            headers["x-session-id"] = effective_sid
     for k, v in (cfg.get("headers") or {}).items():
         headers[k] = v
 

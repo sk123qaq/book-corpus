@@ -8,9 +8,10 @@
     base_url      自建端点；非空要写进 ~/.pi/agent/models.json 才生效
     api_key_env   放着 API key 的环境变量名；pi 用 --api-key 收下
     api           自建端点的协议，默认 openai-completions
+    session_id    x-opencode-session 会话头（OpenCode Go 必填，须稳定不变）
 
 环境变量 BOOKS_MODEL / BOOKS_MODEL_PROVIDER / BOOKS_THINKING / BOOKS_BASE_URL /
-BOOKS_API_KEY_ENV / BOOKS_MODEL_API 优先于文件。
+BOOKS_API_KEY_ENV / BOOKS_MODEL_API / BOOKS_MODEL_SESSION_ID 优先于文件。
 """
 
 import json
@@ -20,11 +21,13 @@ import subprocess
 import sys
 import time
 import tomllib
+import uuid
+from urllib.parse import urlsplit
 
 LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 FALLBACK = "opencode-go/deepseek-v4.1-flash"
 DEFAULTS = {"thinking": "high"}
-FIELDS = ("provider", "model", "thinking", "base_url", "api_key_env", "api")
+FIELDS = ("provider", "model", "thinking", "base_url", "api_key_env", "api", "session_id")
 ENV_KEYS = {
     "provider": ("BOOKS_MODEL_PROVIDER",),
     "model": ("BOOKS_MODEL",),
@@ -32,10 +35,38 @@ ENV_KEYS = {
     "base_url": ("BOOKS_BASE_URL",),
     "api_key_env": ("BOOKS_API_KEY_ENV",),
     "api": ("BOOKS_MODEL_API",),
+    "session_id": ("BOOKS_MODEL_SESSION_ID",),
 }
 PI_FLAGS = ["-p", "--no-session", "--no-context-files", "--no-skills", "--no-extensions"]
 MANIFEST = "books.toml"
 PI_CONFIG = os.path.join("~", ".pi", "agent", "models.json")
+_PROCESS_SESSION_ID = ""
+
+
+def is_opencode_url(base_url):
+    """端点是否为 opencode.ai（含子域），用于自动补齐 x-opencode-session。"""
+    host = (urlsplit(str(base_url or "")).hostname or "").lower()
+    return host == "opencode.ai" or host.endswith(".opencode.ai")
+
+
+def process_session_id():
+    """进程级稳定的 OpenCode 会话 ID（ses_ + 32 位 hex）。"""
+    global _PROCESS_SESSION_ID
+    if not _PROCESS_SESSION_ID:
+        _PROCESS_SESSION_ID = "ses_" + uuid.uuid4().hex
+    return _PROCESS_SESSION_ID
+
+
+def resolve_session_id(values=None, base_url=""):
+    """解析 x-opencode-session：配置/环境变量优先；OpenCode 端点未配时回退进程级固定值。"""
+    sid = str((values or {}).get("session_id") or "").strip()
+    if not sid:
+        sid = os.environ.get("BOOKS_MODEL_SESSION_ID", "").strip() or os.environ.get("OPENCODE_SESSION_ID", "").strip()
+    if sid:
+        return sid
+    if is_opencode_url(base_url):
+        return process_session_id()
+    return ""
 
 
 def _manifest(root):

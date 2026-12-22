@@ -9,7 +9,7 @@ import uuid
 
 from .. import corpus_snapshot
 from .. import preflight as env_preflight
-from . import book_types, chapmap, diagram_audit, diagrams, events, footnotes
+from . import book_types, chapmap, companion_gen, corpus_recall, diagram_audit, diagrams, events, footnotes
 from .library import Library
 from .model import DEFAULT_EFFORT, DEFAULT_MODEL, ModelClient
 from .preflight import chapter_map_gate, evaluate
@@ -21,16 +21,16 @@ ALL_ASSIST_ACTIONS = ASSIST_ACTIONS + EXTENSION_ACTIONS
 ACTION_LABELS = {
     "chapter_map": "知识地图",
     "diagram": "图解此段",
-    "explain": "讲人话举例",
-    "translate": "翻译原意",
+    "explain": "说透这句",
+    "translate": "词义/译注",
     "critique": "拆解前提",
-    "ask": "自由追问",
+    "ask": "问这段",
     "checklist": "行动自检清单",
     "failure_postmortem": "反例与失效复盘",
     "narrative_clues": "叙事视角与伏笔线索",
     "imagery": "意象、潜台词与细读",
     "historical_dossier": "人物与名物档案",
-    "compare_context": "多史家视角对照",
+    "compare_context": "他书对照",
     "concept_glossary": "核心概念与公式词典",
     "boundary_check": "演进与适用边界",
     "sparring_dossier": "学术交锋档案",
@@ -244,6 +244,9 @@ def _assist_prompts(
     scope="selection",
     covered_blocks=0,
     sampled=False,
+    external_context="",
+    external_empty=False,
+    external_reason="",
 ):
     book_title = (book or {}).get("title") or ""
     chapter_title = (chapter or {}).get("title") or ""
@@ -277,29 +280,31 @@ def _assist_prompts(
             scope=scope,
             covered_blocks=covered_blocks,
             sampled=sampled,
+            external_context=external_context,
+            external_empty=external_empty,
+            external_reason=external_reason,
         )
 
     if action == "explain":
         system = (
             "你是耐心的伴读老师。读者选中了一段觉得抽象或不好懂的文字。\n"
-            "请用大白话拆解它到底在说什么，并举一个具体、贴近日常或工程实际的例子。\n"
+            "请先用平实准确的话在当前章节语境里说透它，不要硬凑生硬或跨体裁的比喻（读历史、文学时避免强打工程比方）。\n"
             "格式要求（直接输出清晰 Markdown，不要废话开头）：\n"
             "1. **一句话说透**（用最直白的话讲清核心意思）\n"
-            "2. **举个例子**（可用书外现实或工程例子帮助理解，允许并鼓励跳出原文）\n"
-            "3. **为什么这里要提它**（放回当前章节语境的意义）\n"
-            "遇到源于原文的判断标 `[原文]`，补充常识或类比标 `[补充]`，让读者一眼分清。"
+            "2. **放回这段上下文**（它在这里承接或推进了什么）\n"
+            "3. **贴切示例（可选）**（仅当确实能帮读者更好理解时补一个贴合本书体裁的小例子，不必强凑）\n"
+            "遇到源于原文的判断标 `[原文]`，补充背景或类比标 `[补充]`，让读者一眼分清。"
         )
     elif action == "translate":
         system = (
             "你是双语、古今汉语及方言旧词对读编辑。"
-            "请严格聚焦读者选中的文本本身，按其语言特征提供直接对读辅助：\n"
+            "请严格聚焦读者选中的文本本身，只处理语言与词义层，不要附加章节主旨分析：\n"
             "- 如果是文言/古文/半文言/近代白话旧词或方言俗语："
             "给出流畅准确的【现代汉语直译】，再列出【关键实词/典故/旧词注】；\n"
             "- 如果是中译本（翻译腔或术语）：给出更自然的重述，"
             "并尽可能还原对应的【英文原词/概念】，解释中文译名可能遮蔽的语境；\n"
             "- 如果是英文原文：给出信达雅的中文翻译，并标注关键学术/行业术语。\n"
-            "只输出与所选原文直接相关的译文、词注与语境还原，"
-            "不要附加章节主旨分析或阅读指南。原文词义标 `[原文]`，语言或背景延展标 `[补充]`。"
+            "原文词义标 `[原文]`，语言或背景延展标 `[补充]`。"
         )
     elif action == "critique":
         system = (
@@ -331,7 +336,13 @@ class ReadingService:
         if annotate is None:
             annotate = os.environ.get("READING_ANNOTATE", "1") != "0"
         self.annotate = bool(annotate)
-        self.client = client or ModelClient()
+        if client is not None:
+            self.client = client
+        else:
+            from .. import pimodel
+
+            model_values = pimodel.load(self.root).get("values") or {}
+            self.client = ModelClient(session=model_values.get("session_id") or None)
         self.library.prepare_index()
 
     def _require_model_client(self):
@@ -835,6 +846,8 @@ class ReadingService:
         key = self._chapter_tool_cache_key(effective_rt, action, effective_bp)
         cached = self.store.chapter_tool(uid, n, key, source_sha=raw.get("source_sha256") or "")
         if isinstance(cached, dict) and not cached.get("stale"):
+            if action == "compare_context" and cached.get("recall_meta") is None:
+                return None
             return dict(cached, cached=True, scope="chapter")
         return None
 
@@ -850,6 +863,94 @@ class ReadingService:
             "n": "%02d" % int(n),
             "cached_tools": self.store.list_chapter_tools(uid, n, source_sha=source_sha),
         }
+
+    def companion(self, uid, n):
+        """返回当前章节的三态伴读数据（读前/读中/读后），无精编文件时 companion 为 None。"""
+        book = self.library.book(uid)
+        raw = self.library.read_chapter(uid, n)
+        if not book or not raw:
+            return None
+        source_sha = raw.get("source_sha256") or ""
+        return {
+            "uid": uid,
+            "n": "%02d" % int(n),
+            "companion": self.store.companion(uid, n, source_sha=source_sha),
+        }
+
+    def generate_companion(self, uid, n, *, force=False, model=None, effort="medium"):
+        """生成并缓存当前章节的三态伴读稿（读前/读中/读后）。"""
+        book = self.library.book(uid)
+        chapter = self.library.chapter(uid, n)
+        raw = self.library.read_chapter(uid, n)
+        if not book or not chapter or not raw:
+            raise FileNotFoundError("找不到章节")
+        blocks = raw["blocks"]
+        source_sha = raw.get("source_sha256") or ""
+
+        if not force:
+            cached = self.store.companion(uid, n, source_sha=source_sha)
+            if cached and not cached.get("stale"):
+                return dict(cached, cached=True)
+
+        self._require_model_client()
+        requested_model = str(model or getattr(self.client, "model", None) or DEFAULT_MODEL).strip()
+        requested_effort = str(effort or "medium").strip().lower()
+        op_id = f"op-{uuid.uuid4().hex[:10]}"
+        started = time.perf_counter()
+        log_dir = os.path.join(self.store.base, "logs")
+        try:
+            with events.job_scope(log_dir, op_id):
+                try:
+                    payload = companion_gen.generate_companion(
+                        self.client,
+                        book,
+                        dict(chapter, source_sha256=source_sha),
+                        blocks,
+                        model=requested_model,
+                        effort=requested_effort,
+                    )
+                except Exception as exc:
+                    events.record_exception(exc, layer="companion")
+                    raise
+        except Exception as exc:
+            self.store.append_op(
+                {
+                    "id": op_id,
+                    "uid": uid,
+                    "n": int(n),
+                    "book_title": book.get("title") or "",
+                    "chapter_title": chapter.get("title") or "",
+                    "action": "companion",
+                    "block_ids": [],
+                    "status": "error",
+                    "model": requested_model,
+                    "tokens": 0,
+                    "elapsed_ms": _elapsed_ms(started),
+                    "summary": chapter.get("title") or "",
+                    "error": str(exc),
+                }
+            )
+            raise
+
+        self.store.save_companion(uid, n, payload)
+        self.store.append_op(
+            {
+                "id": op_id,
+                "uid": uid,
+                "n": int(n),
+                "book_title": book.get("title") or "",
+                "chapter_title": chapter.get("title") or "",
+                "action": "companion",
+                "block_ids": [],
+                "status": "ok",
+                "model": payload.get("model") or requested_model,
+                "tokens": _usage_tokens(payload.get("usage") or {}),
+                "elapsed_ms": payload.get("elapsed_ms") or _elapsed_ms(started),
+                "summary": "三态伴读 · " + (chapter.get("title") or ""),
+                "error": "",
+            }
+        )
+        return dict(payload, cached=False)
 
     def assist(
         self,
@@ -908,6 +1009,13 @@ class ReadingService:
             if not force and not clean_q:
                 cache_key = self._chapter_tool_cache_key(effective_rt, action, effective_bp)
                 cached = self.store.chapter_tool(uid, n, cache_key, source_sha=source_sha)
+                if (
+                    isinstance(cached, dict)
+                    and not cached.get("stale")
+                    and action == "compare_context"
+                    and cached.get("recall_meta") is None
+                ):
+                    cached = None
                 if isinstance(cached, dict) and not cached.get("stale"):
                     out = dict(cached, cached=True, scope="chapter")
                     out["cached_tools"] = self.store.list_chapter_tools(uid, n, source_sha=source_sha)
@@ -946,6 +1054,60 @@ class ReadingService:
             else:
                 prompt_text = clean_text
 
+        recall_info = None
+        external_context = ""
+        external_empty = False
+        external_reason = ""
+        recall_sources = []
+        if action == "compare_context":
+            cur_companion = self.store.companion(uid, n, source_sha=source_sha)
+            cur_cmap = self.store.chapter_map(uid, n, source_sha=source_sha)
+            queries = corpus_recall.extract_chapter_queries(
+                chapter,
+                companion=cur_companion,
+                chapter_map=cur_cmap,
+                question=clean_q or (clean_text[:80] if effective_scope != "chapter" else ""),
+            )
+            recall_info = corpus_recall.recall_other_books(
+                self.root,
+                exclude_uid=uid,
+                query_terms=queries,
+                preferred_read_type=effective_rt,
+                limit_books=5,
+            )
+            raw_hits = recall_info.get("hits") or []
+            if raw_hits:
+                external_context = corpus_recall.format_recall_context(raw_hits)
+                for hit in raw_hits:
+                    h_uid = hit.get("uid") or ""
+                    h_path = hit.get("path") or ""
+                    h_file = os.path.basename(h_path) if h_path else ""
+                    href = ""
+                    if h_uid and h_file:
+                        try:
+                            for ch_item in self.library.chapters(h_uid) or []:
+                                if h_file == ch_item.get("file") or h_file in (ch_item.get("source_files") or ()):
+                                    href = f"/chapter/{h_uid}/{int(ch_item['n']):02d}"
+                                    break
+                        except Exception:
+                            href = ""
+                    recall_sources.append(
+                        {
+                            "uid": h_uid,
+                            "title": hit.get("title") or h_uid,
+                            "author": hit.get("author") or "",
+                            "subject": hit.get("subject") or "",
+                            "path": h_path,
+                            "line": hit.get("line") or 0,
+                            "matched_queries": hit.get("matched_queries") or [],
+                            "excerpt": hit.get("excerpt") or "",
+                            "href": href,
+                        }
+                    )
+            else:
+                external_empty = True
+                external_reason = recall_info.get("reason") or "本地书库未命中相关他书段落"
+
         is_structured = action == "diagram" or action in EXTENSION_ACTIONS
         messages = _assist_prompts(
             action,
@@ -961,6 +1123,9 @@ class ReadingService:
             scope=effective_scope,
             covered_blocks=covered_blocks,
             sampled=sampled,
+            external_context=external_context,
+            external_empty=external_empty,
+            external_reason=external_reason,
         )
 
         op_id = f"op-{uuid.uuid4().hex[:10]}"
@@ -1079,6 +1244,17 @@ class ReadingService:
             "content": content,
             "diagram_html": diagram_html,
             "figure": figure,
+            "sources": recall_sources,
+            "recall_meta": (
+                {
+                    "available": bool(recall_info.get("available")),
+                    "queries": list(recall_info.get("queries") or []),
+                    "reason": str(recall_info.get("reason") or ""),
+                    "hit_count": len(recall_sources),
+                }
+                if recall_info is not None
+                else None
+            ),
             "model": requested_model,
             "usage": usage or {},
             "tokens": tokens,

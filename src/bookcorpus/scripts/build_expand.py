@@ -44,7 +44,16 @@ MIMO_MODEL = "mimo-v2.6-flash"
 OPENCODE_URL = "https://opencode.ai/inference/go/v1/chat/completions"
 OPENCODE_MODEL = "deepseek-v4.1-flash"
 OPENCODE_UA = "opencode/1.18.16"
-OPENCODE_SESSION = "ses_" + uuid.uuid4().hex[:24]
+try:
+    from .. import pimodel as _pimodel
+
+    OPENCODE_SESSION = _pimodel.resolve_session_id(base_url=OPENCODE_URL)
+except Exception:
+    OPENCODE_SESSION = (
+        os.environ.get("BOOKS_MODEL_SESSION_ID", "").strip()
+        or os.environ.get("OPENCODE_SESSION_ID", "").strip()
+        or f"ses_{uuid.uuid4().hex}"
+    )
 PROVIDERS = {"commandcode": (API, MODEL), "mimo": (MIMO_URL, MIMO_MODEL), "opencode": (OPENCODE_URL, OPENCODE_MODEL)}
 MIMO_REJECT = "high risk"
 
