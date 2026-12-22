@@ -31,6 +31,7 @@ except ImportError:
     app_links = None
     envfile = None
 WEB = HERE / "web"
+FAVICON_PATH = HERE.parent / "favicon.svg"
 ALLOWED_HOST = re.compile(r"(?:127\.0\.0\.1|localhost)(?::\d{1,5})?", re.IGNORECASE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STATIC = {
@@ -91,6 +92,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         route = unquote(self.path)
+        if route == "/favicon.svg":
+            try:
+                body = FAVICON_PATH.read_bytes()
+            except OSError:
+                self.fail(404, "图标不存在。")
+                return
+            self.send(200, body, "image/svg+xml; charset=utf-8")
+            return
         if route in STATIC:
             self.serve_static(*STATIC[route])
             return

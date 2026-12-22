@@ -473,12 +473,14 @@ def run_one(row, ctx):
             audited = prepared
             result["note"] = "用提前备好的中间 EPUB"
         else:
-            rc, out = sh([CALIBRE, src, audited], L.ROOT)
+            from bookcorpus import ebook_convert
+
+            ok, method, out = ebook_convert.convert_to_epub(src, audited)
             keep_prev(os.path.join(ctx["logs"], uid + ".log"), ctx["stamp"])
             with open(os.path.join(ctx["logs"], uid + ".log"), "w", encoding="utf-8") as fh:
-                fh.write("$ ebook-convert %s book.epub\n%s\n" % (row["src"], out))
-            if rc != 0 or not os.path.isfile(audited):
-                result.update(status="convert-failed", note="calibre rc=%d" % rc, tail=log_tail(out))
+                fh.write("$ %s %s book.epub\n%s\n" % (method, row["src"], out))
+            if not ok or not os.path.isfile(audited):
+                result.update(status="convert-failed", note=method, tail=log_tail(out))
                 return result
 
     target = os.path.join(work, "out")

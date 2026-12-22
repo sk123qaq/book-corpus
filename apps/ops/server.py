@@ -10,7 +10,6 @@
 import argparse
 import collections
 import csv
-import fcntl
 import hashlib
 import json
 import os
@@ -34,6 +33,13 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 CODE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEB_DIR = os.path.join(CODE_DIR, "web")
 REAL_ROOT = os.path.dirname(os.path.dirname(CODE_DIR))
+_SRC_DIR = os.path.join(REAL_ROOT, "src")
+if os.path.isdir(_SRC_DIR) and _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
+
+from bookcorpus.platform import lock as platform_lock
+from bookcorpus.platform import paths as platform_paths
+from bookcorpus.platform import proc as platform_proc
 
 
 def _package_scripts():
@@ -79,7 +85,7 @@ PDF_PROBE_RETRY = 30.0
 KILL_WAIT = 10
 LOG_TAIL_LINES = 200
 SEARCH_URL = "http://127.0.0.1:8765"
-DEMO_SERVER = os.path.join(REAL_ROOT, "apps", "demo", "server.py")
+DEMO_SERVER = str(platform_paths.app_script("apps/demo/server.py"))
 TRIAGE_BATCH_PREFIX = "pdf-ocr-ops-"
 CENSUS_BATCH_PREFIX = "pdf-普查-"
 OCR_BATCH_PREFIX = "pdf-ocr-"
@@ -365,28 +371,11 @@ def json_blob_with(text, key):
 
 def pid_alive(pid):
     """活着才算活着：僵尸已经有退出码了，不能再当在跑。"""
-    if not pid:
-        return False
-    try:
-        os.kill(int(pid), 0)
-    except OSError:
-        return False
-    try:
-        with open("/proc/%d/stat" % int(pid), encoding="utf-8") as fh:
-            stat = fh.read()
-    except OSError:
-        return False
-    tail = stat[stat.rfind(")") + 1 :].split()
-    return not (tail and tail[0] in ("Z", "X", "x"))
+    return platform_proc.pid_alive(pid)
 
 
 def cmdline_of(pid):
-    try:
-        with open("/proc/%d/cmdline" % int(pid), "rb") as fh:
-            raw = fh.read()
-    except (OSError, ValueError):
-        return []
-    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+    return platform_proc.cmdline_of(pid)
 
 
 def rc_of_detail(detail):
@@ -404,7 +393,12 @@ class Env:
         # apps/demo/server.py，真实运行行为不变。构造参数优先于环境变量。
         url = search_url or os.environ.get("BOOK_CORPUS_SEARCH_URL") or SEARCH_URL
         self.search_url = str(url).rstrip("/")
-        script = demo_server or os.environ.get("BOOK_CORPUS_DEMO_SERVER") or DEMO_SERVER
+        default_demo = (
+            str(platform_paths.app_script("apps/demo/server.py"))
+            if os.environ.get("BOOK_CORPUS_APP_DIR", "").strip()
+            else DEMO_SERVER
+        )
+        script = demo_server or os.environ.get("BOOK_CORPUS_DEMO_SERVER") or default_demo
         self.demo_server = os.path.abspath(os.path.expanduser(str(script)))
         raw_mp = mobile_port if mobile_port is not None else os.environ.get("BOOK_CORPUS_MOBILE_PORT")
         try:
@@ -1003,7 +997,12 @@ def docs_commands(env, job_dir, applied="", only=""):
 
 
 def pdf_interpreter(env):
-    return os.path.join(env.root, VENV_PDF)
+    try:
+        from bookcorpus import pdfenv
+
+        return pdfenv.resolved_python(env.root)
+    except ImportError:
+        return os.path.join(env.root, VENV_PDF)
 
 
 def script_interpreter(env, script):
@@ -1163,21 +1162,7 @@ class Runner:
 
     @staticmethod
     def _lock_held(path):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o644)
-        except OSError:
-            return False
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return True
-        else:
-            with suppress(OSError):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            return False
-        finally:
-            with suppress(OSError):
-                os.close(fd)
+        return platform_lock.is_locked(path)
 
     def _find_proc_by_job_id(self, job_id, argv):
         """仅在 DB 与 pid 文件都缺失/失效时兜底扫描 /proc，按子进程环境里的任务标记认领。"""
@@ -1337,7 +1322,7 @@ class Runner:
         try:
             commands = read_json(os.path.join(self.env.job_dir(job_id), "commands.json")) or []
             lock_fd = os.open(self._lock_file(self.env, spec), os.O_CREAT | os.O_RDWR, 0o644)
-            fcntl.flock(lock_fd, fcntl.LOCK_SH if spec.get("readonly") else fcntl.LOCK_EX)
+            platform_lock.acquire_fd(lock_fd, shared=bool(spec.get("readonly")))
             # 拿锁可能等了几百 ms，这期间取消已经落库：以 DB 为准回读一次，
             # 不能拿内存集合当唯一依据，更不能把 cancelled 回写成 running
             state = (self.store.get(job_id) or {}).get("state")
@@ -1427,8 +1412,8 @@ class Runner:
                 stdout=fh,
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
-                start_new_session=True,
-                pass_fds=pass_fds,
+                **platform_proc.detached_popen_kwargs(),
+                **platform_proc.pass_fds_kwargs(pass_fds),
             )
         with self.cv:
             self.procs[job_id] = proc
@@ -1918,7 +1903,7 @@ class Runner:
         try:
             commands = read_json(os.path.join(self.env.job_dir(job_id), "commands.json")) or []
             lock_fd = os.open(self._lock_file(self.env, spec), os.O_CREAT | os.O_RDWR, 0o644)
-            fcntl.flock(lock_fd, fcntl.LOCK_SH if spec.get("readonly") else fcntl.LOCK_EX)
+            platform_lock.acquire_fd(lock_fd, shared=bool(spec.get("readonly")))
             rcs, start = self._adopted_rcs(job_id)
             if job_id in self.cancels:
                 self._finalize(job_id, job, commands, rcs, spec=spec or None, release=release_all)
@@ -1947,32 +1932,7 @@ class Runner:
         return rcs, start
 
     def _terminate(self, job_id, pid):
-        try:
-            pgid = os.getpgid(pid)
-            os.killpg(pgid, signal.SIGTERM)
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                return
-            try:
-                pgid = os.getpgid(pid)
-            except OSError:
-                pgid = None
-        for _ in range(KILL_WAIT * 20):
-            if not pid_alive(pid):
-                break
-            time.sleep(0.05)
-        if pgid is None:
-            return
-        # 组长退了不等于组空了：孙进程可能吞了 SIGTERM 还在写日志/烧额度。
-        # 组里还有活口就补 SIGKILL；全退干净（ESRCH）就到此为止。
-        try:
-            os.killpg(pgid, 0)
-        except OSError:
-            return
-        with suppress(OSError):
-            os.killpg(pgid, signal.SIGKILL)
+        platform_proc.terminate_tree(pid, grace_sec=KILL_WAIT)
 
 
 class App:
@@ -2518,7 +2478,7 @@ class App:
                 stdin=subprocess.DEVNULL,
                 stdout=fh,
                 stderr=subprocess.STDOUT,
-                start_new_session=True,
+                **platform_proc.detached_popen_kwargs(),
             )
         deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
@@ -2528,8 +2488,7 @@ class App:
             if proc.poll() is not None:
                 break
             time.sleep(0.05)
-        with suppress(OSError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        platform_proc.terminate_tree(proc.pid, grace_sec=1.0)
         return {"ok": False, "error": "演示页没起来：%s" % self.env.rel(self.env.search_log), "pid": proc.pid}
 
     # ---- read-only data --------------------------------------------
@@ -4048,6 +4007,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.static("app.js", "application/javascript; charset=utf-8")
             elif route == "/style.css":
                 self.static("style.css", "text/css; charset=utf-8")
+            elif route == "/favicon.svg":
+                fav = os.path.join(os.path.dirname(CODE_DIR), "favicon.svg")
+                if os.path.isfile(fav):
+                    with open(fav, "rb") as fh:
+                        self.send(200, fh.read(), "image/svg+xml; charset=utf-8")
+                else:
+                    self.fail(404, "图标缺失")
             elif route == "/favicon.ico":
                 self.send(204, b"", "image/x-icon")
             elif route == "/api/status":

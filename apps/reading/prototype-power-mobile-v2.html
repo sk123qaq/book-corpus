@@ -1,0 +1,1696 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PROTOTYPE v2 · 权力与阵营结构 手机端重构方案（万历十五年第三章）</title>
+<!--
+  PROTOTYPE v2 (throwaway) — 基于 apps/reading/prototype-power-mobile.html（A–F）复盘后的综合方案：
+  1. 保留「全局图感」：顶部 3 层拓扑简图由 role + edges 自动分层（零硬编码），平时弱化背景边、仅点亮焦点连线。
+  2. 原地焦点透视卡：点击图上任意节点或下方关系条原地切换，单步返回栈取代无限面包屑。
+  3. 两级静默溯源：主视图零 Bxx，底部收纳「章节分布条 + 展开 N 处原文」，展开即见真实章节首句与「跳原文 ↗」。
+  4. 对齐现有 diagram_renderer.js 的 .power-view-tabs 双视图槽位（态势简图 / 分层与关系）。
+  数据来源：~/书库/工作区/阅读/B0019/ch/08/chapter_tools/history_diagram_power_hierarchy.json
+  原文摘录：~/书库/books/B0019/md/08_第三章世间已无张居正.md
+-->
+<style>
+:root {
+  color-scheme: light;
+  --paper: #F4F1E8;
+  --paper-reading: #FAF7F0;
+  --paper-deep: #EAE4D6;
+  --surface: #FCF9F2;
+  --surface-subtle: #EFEAE0;
+  --surface-hover: #F5F0E4;
+
+  --ink: #181817;
+  --ink-2: #4E4A42;
+  --ink-3: #686258;
+
+  --line: #D8D1C2;
+  --line-strong: #BEB6A4;
+
+  --cinnabar: #A8442F;
+  --cinnabar-soft: oklch(0.51 0.14 31 / 0.10);
+  --pine: #1E5A4C;
+  --pine-soft: oklch(0.42 0.08 168 / 0.11);
+  --amber: #87500E;
+  --amber-soft: oklch(0.58 0.12 72 / 0.14);
+  --indigo: #2C4056;
+  --indigo-soft: oklch(0.36 0.06 250 / 0.11);
+  --purple: #6A4A86;
+  --purple-soft: oklch(0.44 0.10 305 / 0.11);
+
+  --serif: "Noto Serif CJK SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  --sans: "Noto Sans CJK SC", "PingFang SC", "Source Han Sans SC", system-ui, -apple-system, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+
+  --r-card: 14px;
+  --r-inner: 9px;
+  --r-pill: 999px;
+  --shadow-surface:
+    0 0 0 1px oklch(0 0 0 / 0.065),
+    0 1px 2px -1px oklch(0 0 0 / 0.05),
+    0 3px 8px 0 oklch(0 0 0 / 0.035);
+  --shadow-card:
+    0 0 0 1px oklch(0 0 0 / 0.08),
+    0 4px 14px -4px oklch(0 0 0 / 0.09);
+
+  interpolate-size: allow-keywords;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: #E6DFCE;
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: oklch(0.51 0.14 31 / 0.16);
+  padding-bottom: 40px;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+button:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--cinnabar);
+  outline-offset: 2px;
+}
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
+
+/* ---------- prototype banner (outer desktop context only) ---------- */
+.proto-note {
+  max-width: 412px;
+  margin: 14px auto 10px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.proto-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--ink);
+  color: var(--paper-reading);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+}
+
+/* ---------- mobile reading drawer shell ---------- */
+.phone-sheet {
+  max-width: 412px;
+  margin: 0 auto;
+  background: var(--paper-reading);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: 0 14px 36px rgba(45, 34, 15, 0.14);
+}
+@media (max-width: 460px) {
+  body { background: var(--paper-reading); padding-bottom: 24px; }
+  .proto-note { margin: 8px auto 4px; }
+  .phone-sheet {
+    max-width: 100%;
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    box-shadow: none;
+  }
+}
+
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px 15px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.drawer-tag {
+  background: var(--cinnabar-soft);
+  color: var(--cinnabar);
+  font-weight: 700;
+  font-size: 12.5px;
+  border-radius: 7px;
+  padding: 2px 8px;
+  flex: none;
+}
+.drawer-head h1 {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+}
+.pin-btn {
+  border: 1px solid var(--line-strong);
+  background: var(--paper-reading);
+  border-radius: var(--r-pill);
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+  min-height: 32px;
+  flex: none;
+}
+.pin-btn.pinned {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: #fff;
+}
+
+.drawer-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 15px;
+  font-size: 12.5px;
+  color: var(--ink-3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.regen-btn {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.regen-btn:active { background: var(--surface-subtle); }
+
+.sheet-body {
+  padding: 12px 13px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* ---------- figure caption & view tabs ---------- */
+.fig-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0 2px;
+}
+.fig-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fig-title {
+  font-family: var(--serif);
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 0;
+  line-height: 1.3;
+}
+.fig-meta-count {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  flex: none;
+}
+.fig-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.view-tabs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.power-view-tabs {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--paper-deep);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+.power-view-tabs button {
+  padding: 6px 13px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-2);
+  min-height: 32px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.power-view-tabs button.active {
+  background: var(--ink);
+  color: var(--surface);
+  font-weight: 600;
+}
+.map-hint {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+/* ---------- Tab 1: 3-tier topology mini-map ---------- */
+.topo-shell {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: 14px 20px 16px;
+  box-shadow: var(--shadow-surface);
+  overflow: hidden;
+}
+.topo-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.topo-svg-bg { z-index: 0; }
+.topo-svg-fg { z-index: 1; }
+.topo-edge-halo {
+  fill: none;
+  stroke: var(--surface);
+  stroke-width: 4;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+.topo-edge {
+  fill: none;
+  stroke-linecap: round;
+  transition: opacity 0.2s ease, stroke-width 0.2s ease;
+}
+.topo-edge.is-dim {
+  opacity: 0.11;
+  stroke-width: 1.15;
+}
+.topo-edge.is-active {
+  opacity: 0.96;
+  stroke-width: 2.1;
+}
+.topo-dot {
+  stroke: var(--surface);
+  stroke-width: 1.3;
+}
+.topo-edge.rel-hostile { stroke: var(--cinnabar); }
+.topo-edge.rel-constraint { stroke: var(--indigo); stroke-dasharray: 4 3; }
+.topo-edge.rel-balance { stroke: var(--pine); }
+.topo-edge.rel-alliance { stroke: var(--amber); }
+.topo-edge.rel-subordinate { stroke: var(--purple); }
+
+.topo-tiers {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.topo-tier {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.tier-tag {
+  position: relative;
+  z-index: 0;
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-3);
+  padding: 0 2px;
+}
+.tier-grid {
+  display: grid;
+  gap: 26px 14px;
+  justify-items: center;
+}
+.tier-grid.cols-1 { grid-template-columns: minmax(0, 176px); justify-content: center; }
+.tier-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tier-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.topo-node {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  min-height: 40px;
+  padding: 5px 4px;
+  border-radius: 10px;
+  background: var(--paper-reading);
+  border: 1.25px solid var(--line-strong);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.05);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 2px;
+  transition: transform 0.16s ease, opacity 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.topo-node:active { transform: scale(0.97); }
+.topo-node .tn-role {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.1;
+}
+.topo-node .tn-name {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.22;
+  color: var(--ink);
+  word-break: keep-all;
+}
+.topo-node.role-sovereign { border-top: 2.5px solid var(--cinnabar); }
+.topo-node.role-sovereign .tn-role { color: var(--cinnabar); }
+.topo-node.role-faction { border-top: 2.5px solid var(--pine); }
+.topo-node.role-faction .tn-role { color: var(--pine); }
+.topo-node.role-ally { border-top: 2.5px solid var(--amber); }
+.topo-node.role-ally .tn-role { color: var(--amber); }
+.topo-node.role-rival { border-top: 2.5px solid var(--cinnabar); }
+.topo-node.role-rival .tn-role { color: var(--cinnabar); }
+.topo-node.role-constraint, .topo-node.tier-bottom { border-top: 2.5px solid var(--indigo); }
+.topo-node.role-constraint .tn-role, .topo-node.tier-bottom .tn-role { color: var(--indigo); }
+
+.topo-node.is-dim {
+  background: var(--paper-reading);
+  border-color: var(--line);
+}
+.topo-node.is-dim .tn-role,
+.topo-node.is-dim .tn-name { opacity: 0.45; }
+.topo-node.is-neighbor {
+  opacity: 1;
+  background: var(--surface);
+  border-color: var(--ink-3);
+}
+.topo-node.is-active {
+  opacity: 1;
+  background: var(--ink);
+  border-color: var(--ink);
+  box-shadow: 0 5px 14px oklch(0 0 0 / 0.20);
+}
+.topo-node.is-active .tn-name { color: var(--surface); }
+.topo-node.is-active .tn-role { color: #E5D6B8; }
+
+/* ---------- Relation-type filter strip ---------- */
+.rel-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 2px 1px;
+}
+.rel-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8.5px;
+  min-height: 29px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.rel-chip .swatch {
+  width: 12px;
+  height: 0;
+  border-top: 2px solid currentColor;
+  flex: none;
+}
+.rel-chip .swatch.dashed { border-top-style: dashed; }
+.rel-chip .cnt {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.rel-chip.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+  font-weight: 600;
+}
+.rel-chip.active .cnt { color: #D8D1C2; }
+
+/* ---------- Focused Node Inspector Card ---------- */
+.inspector-card {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  padding: 14px 14px 12px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.insp-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.insp-top-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.role-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.rp-sovereign { background: var(--cinnabar-soft); color: var(--cinnabar); }
+.rp-faction { background: var(--pine-soft); color: var(--pine); }
+.rp-ally { background: var(--amber-soft); color: var(--amber); }
+.rp-rival { background: var(--cinnabar-soft); color: var(--cinnabar); }
+.rp-constraint, .rp-precedent { background: var(--indigo-soft); color: var(--indigo); }
+
+.back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.back-btn:active { background: var(--paper-deep); }
+
+.src-quiet {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  background: var(--surface-subtle);
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  flex: none;
+}
+
+.insp-title {
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0;
+  color: var(--ink);
+}
+.insp-detail {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+.rel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.rel-sec-head {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rel-sec-head::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--line);
+}
+.rel-row-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: var(--r-inner);
+  background: var(--paper-reading);
+  border: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.rel-row-btn:hover { border-color: var(--line-strong); background: var(--surface-hover); }
+.rel-row-btn:active { background: var(--paper-deep); }
+.rel-row-who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 0;
+}
+.rel-row-who .dir-arrow { color: var(--ink-3); font-weight: 400; }
+.rel-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.rel-verb {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.rv-hostile { background: var(--cinnabar-soft); color: var(--cinnabar); }
+.rv-constraint { background: var(--indigo-soft); color: var(--indigo); }
+.rv-balance { background: var(--pine-soft); color: var(--pine); }
+.rv-alliance { background: var(--amber-soft); color: var(--amber); }
+.rv-subordinate { background: var(--purple-soft); color: var(--purple); }
+.rel-chevron { font-size: 13px; color: var(--ink-3); }
+
+/* ---------- Two-level silent provenance ---------- */
+.prov-details {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.prov-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--r-inner);
+  background: var(--paper-reading);
+  border: 1px solid var(--line);
+}
+.prov-summary-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+.sparkbar {
+  display: flex;
+  gap: 1px;
+  height: 10px;
+  align-items: flex-end;
+}
+.sparkbar i {
+  flex: 1;
+  height: 4px;
+  border-radius: 1px;
+  background: var(--paper-deep);
+}
+.sparkbar i.hit {
+  height: 10px;
+  background: var(--pine);
+}
+.prov-range {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.prov-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pine);
+}
+.prov-toggle::after {
+  content: "▾";
+  display: inline-block;
+  transition: transform 0.2s ease;
+}
+.prov-details[open] .prov-toggle::after {
+  transform: rotate(180deg);
+}
+
+.prov-details::details-content {
+  overflow: clip;
+  contain: layout;
+}
+.prov-details:not([open])::details-content {
+  block-size: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .prov-details::details-content {
+    transition: block-size 0.26s ease, content-visibility 0.26s ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+.prov-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 9px;
+}
+.prov-item {
+  background: var(--paper-reading);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--pine);
+  border-radius: 0 var(--r-inner) var(--r-inner) 0;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.prov-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.para-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.jump-btn {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cinnabar);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--cinnabar-soft);
+}
+.jump-btn:active { opacity: 0.75; }
+.prov-quote {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+/* ---------- Relation spotlight card ---------- */
+.spot-card {
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  padding: 13px 14px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.spot-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.spot-head h3 {
+  margin: 0;
+  font-family: var(--serif);
+  font-size: 17px;
+}
+.spot-reset {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pine);
+}
+.spot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: var(--r-inner);
+  background: var(--paper-reading);
+  border: 1px solid var(--line);
+}
+.spot-actor {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  text-align: center;
+}
+.spot-actor:active { background: var(--paper-deep); }
+.spot-mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  flex: none;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+/* ---------- Chapter summary fold ---------- */
+.summary-fold {
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: 9px 12px;
+}
+.summary-fold summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+.summary-fold summary::after { content: "▾"; transition: transform 0.2s ease; }
+.summary-fold[open] summary::after { transform: rotate(180deg); }
+.summary-fold p {
+  margin: 8px 0 2px;
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+
+/* ---------- Tab 2: 分层与关系 ---------- */
+.sub-seg {
+  display: flex;
+  gap: 6px;
+}
+.sub-seg button {
+  flex: 1;
+  min-height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.sub-seg button.active {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: #fff;
+}
+
+.tier-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tier-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-top: 4px;
+}
+.tier-block-head::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--line-strong);
+}
+
+.list-node-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: 11px 12px;
+  box-shadow: var(--shadow-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.lnc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lnc-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.lnc-title {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.lnc-inspect {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--pine);
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  background: var(--pine-soft);
+  flex: none;
+}
+.lnc-detail {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.lnc-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lnc-rel-pill {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--paper-reading);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.lnc-rel-pill:active { background: var(--paper-deep); }
+
+/* ---------- Non-blocking toast ---------- */
+.jump-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%) translateY(16px);
+  width: min(392px, calc(100vw - 24px));
+  background: var(--ink);
+  color: var(--surface);
+  border-radius: 12px;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 60;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+.jump-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+</style>
+</head>
+<body>
+
+<div class="proto-note">
+  <span class="proto-badge">PROTOTYPE v2</span>
+  <span>《万历十五年》第三章 · 权力与阵营结构</span>
+</div>
+
+<main class="phone-sheet" id="phoneSheet">
+  <header class="drawer-head">
+    <span class="drawer-tag">批</span>
+    <h1>权力与阵营结构</h1>
+    <button type="button" class="pin-btn" id="pinBtn">钉住到段落</button>
+  </header>
+  <div class="drawer-sub">
+    <span id="subCount">全章 104 段 · 已缓存</span>
+    <button type="button" class="regen-btn" id="regenBtn">↻ 重新生成</button>
+  </div>
+
+  <div class="sheet-body" id="appRoot"></div>
+</main>
+
+<div class="jump-toast" id="jumpToast" role="status" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+/* 真实缓存数据：~/书库/工作区/阅读/B0019/ch/08/chapter_tools/history_diagram_power_hierarchy.json */
+const FIGURE = {
+  blueprint: "power_hierarchy",
+  caption: "万历朝权力牵制图",
+  reading_note: "看皇帝、文官、内阁、后宫与制度如何互相牵制，理解“宪法危机”。",
+  summary: "本章把万历的消极怠工置于文官集团、内阁首辅与后宫立储愿望的夹缝中，显示皇权名义至上而实际受制。伦理礼法与低俸常例又固化了文官的双重性格和派系争斗，使申时行调和失败、东林道德运动难成，帝国滑向宪法危机。",
+  covered_blocks: 104,
+  data: {
+    nodes: [
+      { id: "H1", role: "sovereign", label: "万历皇帝", detail: "名义中枢，受文官牵制；以留中、不补官消极对抗。", blocks: ["B04", "B09", "B40", "B65", "B96"], source: "原文" },
+      { id: "H2", role: "faction", label: "文官集团", detail: "两万锦袍文官，掌道德舆论与行政惯例，内部派系分裂。", blocks: ["B12", "B16", "B18", "B60", "B95"], source: "原文" },
+      { id: "H3", role: "faction", label: "内阁大学士", detail: "文渊阁首辅与大学士，充任皇帝与百官联络缓冲。", blocks: ["B21", "B22", "B23", "B25", "B36"], source: "原文" },
+      { id: "H4", role: "faction", label: "申时行调和派", detail: "首辅申时行宽京察、调阴阳，遭舆论参劾去职。", blocks: ["B21", "B26", "B28", "B58", "B59"], source: "原文" },
+      { id: "H5", role: "faction", label: "东林党", detail: "以道德自许，掌吏部都察院考察弹劾，抨击宽纵。", blocks: ["B17", "B18", "B59"], source: "原文" },
+      { id: "H6", role: "ally", label: "郑贵妃福王系", detail: "皇帝宠爱郑氏，图立常洵；被文官视为国本祸患。", blocks: ["B04", "B13", "B31", "B37", "B41"], source: "原文" },
+      { id: "H7", role: "faction", label: "司礼监宦官", detail: "秉笔太监代作朱批，近侍皇帝，维系例行政务。", blocks: ["B12", "B69"], source: "原文" },
+      { id: "H8", role: "constraint", label: "伦理礼法祖训", detail: "四书伦理与立长祖训构成国本原则，约束君臣行为。", blocks: ["B20", "B33", "B35", "B38", "B95"], source: "原文" },
+      { id: "H9", role: "constraint", label: "低俸与常例", detail: "财政死板、俸禄微薄，常例使文官操守失去实际意义。", blocks: ["B52", "B53", "B54", "B57"], source: "原文" },
+      { id: "H10", role: "sovereign", label: "正德皇帝", detail: "以个性对抗文官体系，遭阻挠；成文官防范后继之君的先例。", blocks: ["B70", "B73", "B83", "B93", "B95"], source: "原文" }
+    ],
+    edges: [
+      { from: "H1", to: "H2", label: "消极对抗", relation_type: "balance" },
+      { from: "H2", to: "H1", label: "舆论牵制", relation_type: "constraint" },
+      { from: "H1", to: "H3", label: "统辖内阁", relation_type: "subordinate" },
+      { from: "H2", to: "H3", label: "集体施压", relation_type: "balance" },
+      { from: "H3", to: "H1", label: "群臣代言", relation_type: "balance" },
+      { from: "H4", to: "H2", label: "调和阴阳", relation_type: "balance" },
+      { from: "H5", to: "H4", label: "抨击宽纵", relation_type: "hostile" },
+      { from: "H5", to: "H2", label: "派系对立", relation_type: "hostile" },
+      { from: "H1", to: "H6", label: "宠爱图立", relation_type: "alliance" },
+      { from: "H2", to: "H6", label: "斥为妖孽", relation_type: "hostile" },
+      { from: "H1", to: "H7", label: "控制近侍", relation_type: "subordinate" },
+      { from: "H8", to: "H1", label: "伦理约束", relation_type: "constraint" },
+      { from: "H8", to: "H2", label: "道德标榜", relation_type: "constraint" },
+      { from: "H9", to: "H2", label: "低俸常例", relation_type: "constraint" },
+      { from: "H10", to: "H2", label: "历史殷鉴", relation_type: "constraint" },
+      { from: "H10", to: "H1", label: "前朝殷鉴", relation_type: "constraint" }
+    ]
+  }
+};
+
+/* 从 08_第三章世间已无张居正.md 自动抽取的真实段落首句（对应 chapter.js 内存中的 data.blocks） */
+const BLOCK_TEXTS = {
+  "B04": "以皇帝的身分向臣僚作长期的消极怠工，万历皇帝在历史上是一个空前绝后的例子。其动机是出于一种报复的意念，因为他的文官不容许他废长立幼，以皇三子常洵代替皇长子常洛为太子。",
+  "B09": "各种法定的礼仪在照常举行，但是皇帝已经不再出席。高级的职位出缺，他宁可让它空着而不派人递补，使那些文官们除了极少数的人以外已不再有升迁到最上层的希望。臣僚们抗议的奏章不断向他提出，他也不加答辩。",
+  "B12": "皇帝的放弃职责并没有使政府陷于瘫痪。文官集团有它多年来形成的自动控制程序。每到属牛、龙、羊、狗之年，北京的会试、殿试照旧举行；地方官和京官按时的考核也没有废止。派遣和升迁中下级文官，用抽签的方法来决定。",
+  "B13": "在御宇四十八年之后，万历皇帝平静地离开了人间。他被安葬在他亲自参与设计的定陵里，安放在孝端皇后和孝靖皇后即恭妃王氏的棺椁之间。他所宠爱的贵妃郑氏比他多活了十年。由于她被认定是国家的妖孽，她得不到任何人的同情。",
+  "B16": "表面上的宁静通常是虚幻的。文官集团缺乏应有的和衷共济，反而集中了无数的利害冲突，形成了一个带有爆炸性的团体。",
+  "B17": "这种气氛，不消说令人悲观。有一部分文官，即以后被称为东林党的人，发愤要力挽狂澜。他们的理想是，精神上的领导力量可以在皇帝的宝座之外建树。",
+  "B18": "这种重振道德的运动，其标榜的宗旨固然极为堂皇，但是缺少了皇帝的主持，其不能成功已在预料之内。皇帝也是人而并非神，即使他的意志被称为“圣旨”，也并不是他的判断真正高于常人。",
+  "B20": "本朝的制度，应当说是不能听任这种党争发展的。我们的司法制度极为简单，缺乏判决争端的根据。即使是技术上的问题送交御前请求决定，也要翻译成为道德问题，以至善或极恶的名义作出断语。",
+  "B21": "但是当日的申时行并没有足够的力量影响舆论，此后的影响则更为微弱。皇位的继承问题发生在他担任首辅的时候，所以很多人都感慨在这紧张的几个年头之内偏偏碰上了这样一个软弱无能的人做了文渊阁的首脑。",
+  "B22": "1591年申时行被迫去职的时候，舆论对他已经丧失了同情。这原因需要追溯到上一年，即1590年。这一年之初，皇长子常洛只有足岁七岁半，但按中国传统的计算方法，他已经九岁。",
+  "B23": "于是皇帝宣布，他无意于废长立幼，但是他不能接受臣下的要挟。他说，如果一年之内廷臣不再以立储一事打扰他，他可以在1592年立常洛为太子。如果再有人以此纠缠，立储就要延后。",
+  "B25": "阳历10月，工部的一位官员因为皇帝允诺的册立太子的期限在即，立储大典的各项开销理应由他负责筹备，他就编造预算，呈请皇帝批准。皇帝的朱批使全体文官为之瞠目咋舌。",
+  "B26": "这一大规模的抗议使龙心赫然震怒。申时行获知皇帝的反应，立即呈上一份揭帖，说明内阁的联名奏章虽然列上他的名字，他事先却并未与闻。被孤立的皇帝亲自在朱批中感谢申先生对他的忠爱之忱。",
+  "B28": "万历皇帝开始并没有体会事情的严重性。他降旨勒令这个给事中降级调往外省，并命令申时行照常供职。申时行准备遵旨回到内阁，然而文官们的情绪已经如火如荼，不可遏止，一个接着一个递上了参劾申时行的本章。",
+  "B31": "在处理立储这个问题上，万历犯了很多错误。他的第一步是册封郑氏为皇贵妃，位于皇后之下而在其他妃嫔之上。子以母贵，常洵超越常洛而立为皇储，就可以顺理成章。然而在绝大部分文臣看来，这是以幼凌长，自然不合于伦常之道。",
+  "B33": "这种僵持的局面，应该看作本章一开始所说的“宪法危机”，因为僵局之不能打破，原因不在于法律。法律的问题始终没有被人提起，即皇帝如果一定要废长立幼，他并不是找不到理论上的依据。",
+  "B35": "为什么万历在这个问题上没有采取更为强硬的立场，例如坚决地公开宣布他的主张，而且一口咬定立储大计属于他的权力范围，不容旁人置喙，而且进一步以意图不能实现即自动退位作为威胁，这都已经无法找到答案了。",
+  "B36": "心里的愿望难于实现，而且无法明言，同时又缺乏可以密商的智囊人物，从此他就成了一个孤独的君主。他很想把内阁大学士拉到自己这一方面来，但也不敢公然出口。",
+  "B37": "虽然形势对他十分不利，他仍然不放弃他的愿望。臣僚们纷纷猜测，究竟是皇帝受到了郑氏的逼迫，以致一意孤行，还是他想用拖延的办法，等待皇后自然地死去？孝端皇后的健康情况据说极有问题，如果一旦不讳，",
+  "B38": "分析上述问题，还有一个因素不能排除，就是在万历登极以后，虽然坐在他祖先坐过的宝座之上，但他的职责和权限已经和他的前代有所不同。他的祖先，一言一行都被臣下恭维为绝对的道德标准，而他却是在他的臣僚教育之下长大的。",
+  "B40": "多少年来，文官已经形成了一种强大的力量，强迫坐在宝座上的皇帝在处理政务时摈斥他个人的意志。皇帝没有办法抵御这种力量，因为他的权威产生于百官的俯伏跪拜之中，他实际上所能控制的则至为微薄。",
+  "B41": "1587年以后的内外形势并不平静，杨应龙在西南叛变，哱拜在宁夏造反，日本的关白丰臣秀吉侵占朝鲜，东北的努尔哈赤在白山黑水间发难，但内外兵事都没有像建储一事能在廷臣中引起这么多的纷纷扰扰。",
+  "B52": "这种积弊的根源在于财政的安排。在开国之初，政府厘定各种制度，其依据的原则是“四书”上的教条，认为官员们应当过简单朴素的生活是万古不磨的真理。",
+  "B53": "财政上死板、混乱与缺乏控制，给予官员的俸禄又微薄到不合实际，官员们要求取得额外收入也就是不可避免的了。",
+  "B54": "更难于判断的是京官的操守。他们没有征收常例的机会，而全靠各省地方官以礼仪为名所赠送的津贴。银两源源不断地流入北京，尤其是在考核地方官的那一年为数更多，",
+  "B57": "这种局面不打破，文官的双重性格发展得越来越明显，这也是精神与物质的分离。一方面，这些熟读经史的人以仁义道德相标榜，以发挥治国平天下的抱负为国家服务，以自我牺牲自许；",
+  "B58": "以张居正的精明干练，他没有能解决这个问题。他的十年首辅生涯，仅仅刚把问题看清楚。他的一套改革办法使文官们感受到极大的压力而不能成功，而且招致了死后的被清算。申时行不得不把目标降低。",
+  "B59": "就算是降低了标准，申时行也没有能达到目的。有一些自命为体现正气的年少新进，坚持“四书”中所教导的伦理观念，对1587年京察的做法表示了极大的不满。其中有一个顾宪成，所提出的抨击尤为尖锐。",
+  "B60": "所以，在立储问题还没有对京官形成普遍压力的时候，他们的内部关系已经十分紧张了。张居正的强迫命令固然失败，申时行的调和折衷也同样没有成功。",
+  "B65": "身为天子的万历，在另一种意义上讲，他不过是紫禁城中的一名囚徒。他的权力大多带有被动性。他可以把他不喜欢的官员革职查办，但是很难升迁拔擢他所喜欢的官员，以致没有一个人足以成为他的心腹。",
+  "B69": "把传统上规定的天子职责置之不顾，时日一久，万历懒惰之名大著。有的历史学家认为他的惰性来自先天，也有历史学家则怀疑他已经染上了抽鸦片的嗜好。",
+  "B70": "难道说守成之君就无法改造这些凝固了的制度、改造皇帝的职权进而改造他的帝国？似乎也不尽然。在万历之前，他的叔祖正德皇帝曾经试图这样做过。两人之间相隔约有半个世纪，正德的所作所为，对万历自然不是没有影响的。",
+  "B73": "正德在1505年即位的时候还不满十四岁。他有超人的胆量、充分的好奇心、丰富的想象力。这样的人作为守成之君，可谓命运的错误安排。正德没有对传统屈服，他有他自己寻欢作乐的办法，而且我行我素，毫不为臣僚的批评所动摇。",
+  "B83": "正德皇帝是否具有大将的才略，现在已经无法判断，因为他没有让文官参与他的亲征队伍，而武官又不会记录战况。可以确知的是，他在1517年的那次战役中曾经亲临前线。",
+  "B93": "正德的所作所为并没有使以后的皇帝受益。相反地，他使以后的皇帝得到了更多的拘束。他宠用佞臣、私出宫廷、自任将领，其来势之迅猛竟使想要反对的文官措手不及。文官们虽然认为他有失人君的尊严，但都无可奈何。",
+  "B95": "当今上万历皇帝在1572年登极，他那位富有情趣的叔祖已经去世五十一年了。虽然如此，正德的一生所为仍然没有被人忘记。如果说过去由于文官们没有防备而让正德任意妄为，那么这一教训正好成了历史的殷鉴。",
+  "B96": "万历皇帝缺乏他叔祖的勇气、积极性和寻找快乐的情趣。他从小开始就没有一天体会到自由的意义，也不是凭借自己的能力而获得臣下的尊敬，所以就难怪乎他不能向臣下提出明确的主张了。"
+};
+
+const ROLE_ZH = {
+  sovereign: "中枢",
+  faction: "派系",
+  ally: "盟友",
+  rival: "对手",
+  constraint: "约束"
+};
+
+const REL_META = {
+  hostile: { label: "对抗", color: "#A8442F", dashed: false },
+  constraint: { label: "约束", color: "#2C4056", dashed: true },
+  balance: { label: "拉锯", color: "#1E5A4C", dashed: false },
+  subordinate: { label: "统属", color: "#6A4A86", dashed: false },
+  alliance: { label: "结盟", color: "#87500E", dashed: false }
+};
+
+const nodes = FIGURE.data.nodes;
+const edges = FIGURE.data.edges;
+const nodeMap = new Map(nodes.map((n, i) => [n.id, Object.assign({}, n, { idx: i })]));
+const incEdges = (id) => edges.filter((e) => e.to === id);
+const outEdges = (id) => edges.filter((e) => e.from === id);
+const blockNum = (bid) => parseInt(String(bid).replace(/\D+/g, ""), 10) || 0;
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;");
+
+/* 自动 3 层拓扑分层（纯由 role + edges 推导，零硬编码 ID） */
+function computeTiers() {
+  const tier0 = [];
+  const tier1 = [];
+  const tier2 = [];
+
+  nodes.forEach((n) => {
+    const ins = incEdges(n.id);
+    const outs = outEdges(n.id);
+    const onlyConstraintOut = ins.length === 0 && outs.length > 0 && outs.every((e) => e.relation_type === "constraint");
+    if (n.role === "constraint" || onlyConstraintOut) {
+      tier2.push(Object.assign({}, n, { tier: 2 }));
+    } else if (n.role === "sovereign") {
+      tier0.push(Object.assign({}, n, { tier: 0 }));
+    } else {
+      tier1.push(Object.assign({}, n, { tier: 1 }));
+    }
+  });
+
+  // 兜底：若没有 sovereign，选度数最高的非约束节点入顶层
+  if (!tier0.length && tier1.length) {
+    tier1.sort((a, b) => (incEdges(b.id).length + outEdges(b.id).length) - (incEdges(a.id).length + outEdges(a.id).length));
+    const top = tier1.shift();
+    top.tier = 0;
+    tier0.push(top);
+  }
+
+  const tier0Ids = new Set(tier0.map((n) => n.id));
+  tier1.sort((a, b) => {
+    const aDirect = edges.some((e) => (e.from === a.id && tier0Ids.has(e.to)) || (e.to === a.id && tier0Ids.has(e.from))) ? 0 : 1;
+    const bDirect = edges.some((e) => (e.from === b.id && tier0Ids.has(e.to)) || (e.to === b.id && tier0Ids.has(e.from))) ? 0 : 1;
+    if (aDirect !== bDirect) return aDirect - bDirect;
+    const degA = incEdges(a.id).length + outEdges(a.id).length;
+    const degB = incEdges(b.id).length + outEdges(b.id).length;
+    if (degA !== degB) return degB - degA;
+    return nodeMap.get(a.id).idx - nodeMap.get(b.id).idx;
+  });
+
+  return [
+    { key: "top", title: "顶层 · 权责中枢", short: "顶层 · 中枢", items: tier0 },
+    { key: "mid", title: "中层 · 博弈阵营", short: "中层 · 博弈阵营", items: tier1 },
+    { key: "bot", title: "底层 · 制度与殷鉴", short: "底层 · 制度与殷鉴", items: tier2 }
+  ].filter((t) => t.items.length > 0);
+}
+
+const TIERS = computeTiers();
+const TIER_BY_ID = new Map();
+TIERS.forEach((t) => t.items.forEach((n) => TIER_BY_ID.set(n.id, t.key)));
+
+const urlFocus = new URLSearchParams(location.search).get("focus");
+const state = {
+  tab: "map",       // "map" | "list"
+  listMode: "tier", // "tier" | "rel"
+  focusId: (urlFocus && nodeMap.has(urlFocus)) ? urlFocus : TIERS[0].items[0].id,
+  navStack: [],
+  relFilter: "all", // "all" | relation_type
+  pinned: false
+};
+
+const appRoot = document.getElementById("appRoot");
+const jumpToast = document.getElementById("jumpToast");
+let toastTimer = null;
+
+function showToast(msg) {
+  jumpToast.textContent = msg;
+  jumpToast.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => jumpToast.classList.remove("show"), 2600);
+}
+
+function roleLabelFor(n) {
+  if (TIER_BY_ID.get(n.id) === "bot" && n.role === "sovereign") return "殷鉴";
+  return ROLE_ZH[n.role] || n.role;
+}
+
+function roleClassFor(n) {
+  if (TIER_BY_ID.get(n.id) === "bot" && n.role === "sovereign") return "precedent";
+  return n.role || "faction";
+}
+
+function sparkbarHtml(blocks) {
+  const nums = new Set(blocks.map(blockNum).filter((x) => x > 0));
+  const total = FIGURE.covered_blocks || 104;
+  // 按 52 格（每格代表 2 段）采样，手机宽度下颗粒清晰、不糊成一条线
+  const slots = 52;
+  let cells = "";
+  for (let i = 0; i < slots; i++) {
+    const start = Math.floor((i * total) / slots) + 1;
+    const end = Math.floor(((i + 1) * total) / slots);
+    let hit = false;
+    for (let p = start; p <= end; p++) {
+      if (nums.has(p)) { hit = true; break; }
+    }
+    cells += `<i class="${hit ? "hit" : ""}"></i>`;
+  }
+  const sorted = Array.from(nums).sort((a, b) => a - b);
+  const rangeText = sorted.length > 1
+    ? `分布于第 ${sorted[0]}–${sorted[sorted.length - 1]} 段`
+    : sorted.length === 1 ? `位于第 ${sorted[0]} 段` : "章节分布";
+  return { cells, rangeText };
+}
+
+function provenanceDetailsHtml(n, openByDefault) {
+  const { cells, rangeText } = sparkbarHtml(n.blocks);
+  const itemsHtml = n.blocks.map((bid) => {
+    const num = blockNum(bid);
+    const quote = BLOCK_TEXTS[bid] || "（此处对应原文章节段落）";
+    return `<div class="prov-item">
+      <div class="prov-item-head">
+        <span class="para-label">第 ${num} 段</span>
+        <button type="button" class="jump-btn" data-jump="${esc(bid)}">跳原文 ↗</button>
+      </div>
+      <p class="prov-quote">${esc(quote)}</p>
+    </div>`;
+  }).join("");
+
+  return `<details class="prov-details"${openByDefault ? " open" : ""}>
+    <summary class="prov-summary">
+      <div class="prov-summary-left">
+        <div class="sparkbar" aria-hidden="true">${cells}</div>
+        <span class="prov-range">${rangeText}</span>
+      </div>
+      <span class="prov-toggle">展开 ${n.blocks.length} 处原文</span>
+    </summary>
+    <div class="prov-list">${itemsHtml}</div>
+  </details>`;
+}
+
+function renderTopologyShell() {
+  const activeId = state.focusId;
+  const isSpotlight = state.relFilter !== "all";
+  const spotNodes = new Set();
+  const neighborNodes = new Set([activeId]);
+
+  if (isSpotlight) {
+    edges.forEach((e) => {
+      if (e.relation_type === state.relFilter) {
+        spotNodes.add(e.from);
+        spotNodes.add(e.to);
+      }
+    });
+  } else {
+    edges.forEach((e) => {
+      if (e.from === activeId) neighborNodes.add(e.to);
+      if (e.to === activeId) neighborNodes.add(e.from);
+    });
+  }
+
+  const tiersHtml = TIERS.map((tier) => {
+    const cols = tier.items.length === 1 ? "cols-1" : tier.items.length === 2 ? "cols-2" : "cols-3";
+    const pills = tier.items.map((n) => {
+      let cls = "topo-node role-" + roleClassFor(n);
+      if (tier.key === "bot") cls += " tier-bottom";
+      if (isSpotlight) {
+        cls += spotNodes.has(n.id) ? " is-neighbor" : " is-dim";
+      } else {
+        if (n.id === activeId) cls += " is-active";
+        else if (neighborNodes.has(n.id)) cls += " is-neighbor";
+        else cls += " is-dim";
+      }
+      return `<button type="button" class="${cls}" data-node-id="${esc(n.id)}" aria-pressed="${!isSpotlight && n.id === activeId}">
+        <span class="tn-role">${esc(roleLabelFor(n))}</span>
+        <span class="tn-name">${esc(n.label)}</span>
+      </button>`;
+    }).join("");
+    return `<div class="topo-tier">
+      <span class="tier-tag">${esc(tier.short)}</span>
+      <div class="tier-grid ${cols}">${pills}</div>
+    </div>`;
+  }).join("");
+
+  return `<div class="topo-shell" id="topoShell">
+    <svg class="topo-svg topo-svg-bg" id="topoSvgBg" aria-hidden="true"></svg>
+    <div class="topo-tiers">${tiersHtml}</div>
+    <svg class="topo-svg topo-svg-fg" id="topoSvgFg" aria-hidden="true"></svg>
+  </div>`;
+}
+
+function renderRelFilterStrip() {
+  const counts = {};
+  edges.forEach((e) => { counts[e.relation_type] = (counts[e.relation_type] || 0) + 1; });
+  const chips = [
+    `<button type="button" class="rel-chip${state.relFilter === "all" ? " active" : ""}" data-rel-filter="all">全部 <span class="cnt">${edges.length}</span></button>`
+  ];
+  Object.keys(REL_META).forEach((k) => {
+    if (!counts[k]) return;
+    const m = REL_META[k];
+    const active = state.relFilter === k;
+    chips.push(
+      `<button type="button" class="rel-chip${active ? " active" : ""}" data-rel-filter="${k}">` +
+      `<span class="swatch${m.dashed ? " dashed" : ""}" style="color:${active ? "#FAF7F0" : m.color}"></span>` +
+      `${m.label} <span class="cnt">${counts[k]}</span></button>`
+    );
+  });
+  return `<div class="rel-strip" role="group" aria-label="按关系类型高亮">${chips.join("")}</div>`;
+}
+
+function renderFocusCard() {
+  const n = nodeMap.get(state.focusId);
+  const ins = incEdges(n.id);
+  const outs = outEdges(n.id);
+  const prevId = state.navStack.length ? state.navStack[state.navStack.length - 1] : null;
+  const prevLabel = prevId ? nodeMap.get(prevId).label : "";
+
+  const makeRow = (e, dir) => {
+    const other = nodeMap.get(dir === "in" ? e.from : e.to);
+    const arrow = dir === "in" ? "←" : "→";
+    return `<button type="button" class="rel-row-btn" data-jump-node="${esc(other.id)}">
+      <span class="rel-row-who"><span class="dir-arrow">${arrow}</span><span>${esc(other.label)}</span></span>
+      <span class="rel-row-right">
+        <span class="rel-verb rv-${esc(e.relation_type)}">${esc(e.label)}</span>
+        <span class="rel-chevron" aria-hidden="true">›</span>
+      </span>
+    </button>`;
+  };
+
+  return `<article class="inspector-card" aria-live="polite">
+    <div class="insp-top">
+      <div class="insp-top-left">
+        <span class="role-pill rp-${roleClassFor(n)}">${esc(roleLabelFor(n))}</span>
+        ${prevId ? `<button type="button" class="back-btn" data-nav-back>← 返回 ${esc(prevLabel)}</button>` : ""}
+      </div>
+      <span class="src-quiet">原文 ${n.blocks.length} 处</span>
+    </div>
+    <h3 class="insp-title">${esc(n.label)}</h3>
+    <p class="insp-detail">${esc(n.detail)}</p>
+    ${ins.length ? `<div class="rel-section">
+      <div class="rel-sec-head">谁制约 / 影响它（${ins.length}）</div>
+      ${ins.map((e) => makeRow(e, "in")).join("")}
+    </div>` : ""}
+    ${outs.length ? `<div class="rel-section">
+      <div class="rel-sec-head">它作用于谁（${outs.length}）</div>
+      ${outs.map((e) => makeRow(e, "out")).join("")}
+    </div>` : ""}
+    ${provenanceDetailsHtml(n, false)}
+  </article>`;
+}
+
+function renderSpotlightCard() {
+  const m = REL_META[state.relFilter];
+  const matched = edges.filter((e) => e.relation_type === state.relFilter);
+  const rows = matched.map((e) => {
+    const f = nodeMap.get(e.from);
+    const t = nodeMap.get(e.to);
+    return `<div class="spot-row">
+      <button type="button" class="spot-actor" data-focus-from-spot="${esc(f.id)}">${esc(f.label)}</button>
+      <span class="spot-mid">
+        <span class="rel-verb rv-${esc(e.relation_type)}">${esc(e.label)}</span>
+        <span aria-hidden="true">───→</span>
+      </span>
+      <button type="button" class="spot-actor" data-focus-from-spot="${esc(t.id)}">${esc(t.label)}</button>
+    </div>`;
+  }).join("");
+
+  return `<article class="spot-card">
+    <div class="spot-head">
+      <h3>${esc(m.label)}关系（${matched.length} 条）</h3>
+      <button type="button" class="spot-reset" data-rel-filter="all">回到焦点卡片</button>
+    </div>
+    ${rows}
+  </article>`;
+}
+
+function renderListTab() {
+  const seg = `<div class="sub-seg" role="group" aria-label="列表组织方式">
+    <button type="button" class="${state.listMode === "tier" ? "active" : ""}" data-list-mode="tier">按权力层级</button>
+    <button type="button" class="${state.listMode === "rel" ? "active" : ""}" data-list-mode="rel">按关系类型</button>
+  </div>`;
+
+  if (state.listMode === "rel") {
+    const groups = Object.keys(REL_META).map((type) => {
+      const es = edges.filter((e) => e.relation_type === type);
+      if (!es.length) return "";
+      const m = REL_META[type];
+      const rows = es.map((e) => {
+        const f = nodeMap.get(e.from);
+        const t = nodeMap.get(e.to);
+        return `<div class="spot-row">
+          <button type="button" class="spot-actor" data-open-in-map="${esc(f.id)}">${esc(f.label)}</button>
+          <span class="spot-mid">
+            <span class="rel-verb rv-${esc(e.relation_type)}">${esc(e.label)}</span>
+            <span aria-hidden="true">───→</span>
+          </span>
+          <button type="button" class="spot-actor" data-open-in-map="${esc(t.id)}">${esc(t.label)}</button>
+        </div>`;
+      }).join("");
+      return `<section class="tier-block">
+        <div class="tier-block-head">${esc(m.label)}（${es.length}）</div>
+        ${rows}
+      </section>`;
+    }).join("");
+    return seg + groups;
+  }
+
+  const tierSections = TIERS.map((tier) => {
+    const cards = tier.items.map((n) => {
+      const relPills = [
+        ...incEdges(n.id).map((e) => {
+          const other = nodeMap.get(e.from);
+          return `<button type="button" class="lnc-rel-pill" data-open-in-map="${esc(other.id)}">← 受 ${esc(other.label)}「${esc(e.label)}」</button>`;
+        }),
+        ...outEdges(n.id).map((e) => {
+          const other = nodeMap.get(e.to);
+          return `<button type="button" class="lnc-rel-pill" data-open-in-map="${esc(other.id)}">→ ${esc(e.label)} ${esc(other.label)}</button>`;
+        })
+      ].join("");
+
+      return `<article class="list-node-card">
+        <div class="lnc-top">
+          <div class="lnc-title-wrap">
+            <span class="role-pill rp-${roleClassFor(n)}">${esc(roleLabelFor(n))}</span>
+            <span class="lnc-title">${esc(n.label)}</span>
+          </div>
+          <button type="button" class="lnc-inspect" data-open-in-map="${esc(n.id)}">在简图中看 ↗</button>
+        </div>
+        <p class="lnc-detail">${esc(n.detail)}</p>
+        <div class="lnc-pills">${relPills}</div>
+        ${provenanceDetailsHtml(n, false)}
+      </article>`;
+    }).join("");
+
+    return `<section class="tier-block">
+      <div class="tier-block-head">${esc(tier.title)}</div>
+      ${cards}
+    </section>`;
+  }).join("");
+
+  return seg + tierSections;
+}
+
+/* 绘制双层 SVG 贝塞尔曲线：背景淡线（z=1）+ 焦点高亮线与白边光晕/起止点（z=3） */
+function drawTopologyEdges() {
+  const shell = document.getElementById("topoShell");
+  const svgBg = document.getElementById("topoSvgBg");
+  const svgFg = document.getElementById("topoSvgFg");
+  if (!shell || !svgBg || !svgFg) return;
+
+  const w = shell.clientWidth;
+  const h = shell.clientHeight;
+  if (!w || !h) return;
+
+  [svgBg, svgFg].forEach((svg) => {
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("width", String(w));
+    svg.setAttribute("height", String(h));
+  });
+
+  const shellRect = shell.getBoundingClientRect();
+  const rectById = new Map();
+  shell.querySelectorAll("[data-node-id]").forEach((el) => {
+    const r = el.getBoundingClientRect();
+    rectById.set(el.dataset.nodeId, {
+      left: r.left - shellRect.left,
+      right: r.right - shellRect.left,
+      top: r.top - shellRect.top,
+      bottom: r.bottom - shellRect.top,
+      cx: r.left - shellRect.left + r.width / 2,
+      cy: r.top - shellRect.top + r.height / 2,
+      w: r.width,
+      h: r.height
+    });
+  });
+
+  const defs = `<defs>${Object.keys(REL_META).map((k) =>
+    `<marker id="mk-${k}" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1.2 L 9.2 5 L 0 8.8 z" fill="${REL_META[k].color}"/>
+    </marker>`
+  ).join("")}</defs>`;
+
+  const edgeSet = new Set(edges.map((e) => e.from + "->" + e.to));
+  const isSpotlight = state.relFilter !== "all";
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  // 1. 先判定每条边的几何走线类型与起止锚边
+  const allBoxes = Array.from(rectById.entries());
+  const items = [];
+  edges.forEach((e, idx) => {
+    const a = rectById.get(e.from);
+    const b = rectById.get(e.to);
+    if (!a || !b) return;
+
+    const dx = b.cx - a.cx;
+    const dy = b.cy - a.cy;
+    const sameRow = Math.abs(dy) < 16;
+    const minY = Math.min(a.cy, b.cy);
+    const maxY = Math.max(a.cy, b.cy);
+    const midX = (a.cx + b.cx) / 2;
+    const hasBlockingMidNode = allBoxes.some(([nid, box]) =>
+      nid !== e.from && nid !== e.to &&
+      box.cy > minY + 12 && box.cy < maxY - 12 &&
+      Math.abs(box.cx - midX) < box.w * 0.65
+    );
+    const sameColSkip = Math.abs(dx) < 22 && hasBlockingMidNode;
+    const hasBidirectional = edgeSet.has(e.to + "->" + e.from);
+    const isActive = isSpotlight
+      ? e.relation_type === state.relFilter
+      : (e.from === state.focusId || e.to === state.focusId);
+
+    let kind = "diag";
+    let startSide = dy >= 0 ? "bottom" : "top";
+    let endSide = dy >= 0 ? "top" : "bottom";
+
+    if (sameRow) {
+      kind = "arch";
+      const spansMiddle = Math.abs(dx) > a.w * 1.5;
+      let archDown = spansMiddle && (a.bottom + 28 < h);
+      if (hasBidirectional && e.from > e.to) archDown = !archDown;
+      startSide = archDown ? "bottom" : "top";
+      endSide = archDown ? "bottom" : "top";
+    } else if (sameColSkip) {
+      kind = "gutter";
+      const side = a.cx < w / 2 ? "left" : "right";
+      startSide = side;
+      endSide = side;
+    }
+
+    items.push({
+      e, idx, a, b, dx, dy, kind, startSide, endSide, hasBidirectional, isActive,
+      startOffset: 0, endOffset: 0
+    });
+  });
+
+  // 2. 对高亮边的同侧接口做端口分散，防止多条线拧成一束
+  const portGroups = new Map();
+  const addPort = (nodeId, side, entry) => {
+    const key = nodeId + ":" + side;
+    if (!portGroups.has(key)) portGroups.set(key, []);
+    portGroups.get(key).push(entry);
+  };
+  items.filter((it) => it.isActive).forEach((it) => {
+    addPort(it.e.from, it.startSide, { it, isStart: true, other: it.b, self: it.a, side: it.startSide });
+    addPort(it.e.to, it.endSide, { it, isStart: false, other: it.a, self: it.b, side: it.endSide });
+  });
+
+  portGroups.forEach((list) => {
+    const isHorizSide = list[0].side === "top" || list[0].side === "bottom";
+    list.sort((u, v) => {
+      const primary = isHorizSide ? (u.other.cx - v.other.cx) : (u.other.cy - v.other.cy);
+      if (Math.abs(primary) > 4) return primary;
+      return (u.isStart ? 0 : 1) - (v.isStart ? 0 : 1);
+    });
+    const n = list.length;
+    list.forEach((entry, i) => {
+      const box = entry.self;
+      let off = 0;
+      if (n === 1) {
+        off = isHorizSide
+          ? clamp((entry.other.cx - box.cx) * 0.16, -box.w * 0.22, box.w * 0.22)
+          : 0;
+      } else {
+        const span = isHorizSide ? box.w * 0.64 : box.h * 0.44;
+        off = -span / 2 + (span * i) / (n - 1);
+      }
+      if (entry.isStart) entry.it.startOffset = off;
+      else entry.it.endOffset = off;
+    });
+  });
+
+  // 3. 计算每条边的精确贝塞尔路径
+  const pointOnSide = (box, side, offset, pad) => {
+    if (side === "top") return { x: box.cx + offset, y: box.top - pad };
+    if (side === "bottom") return { x: box.cx + offset, y: box.bottom + pad };
+    if (side === "left") return { x: box.left - pad, y: box.cy + offset };
+    return { x: box.right + pad, y: box.cy + offset };
+  };
+
+  const bgPaths = [];
+  const fgHalos = [];
+  const fgLines = [];
+  const fgDots = [];
+
+  items.forEach((it) => {
+    const { e, idx, a, b, dx, dy, kind, startSide, endSide, hasBidirectional, isActive, startOffset, endOffset } = it;
+    const p1 = pointOnSide(a, startSide, isActive ? startOffset : 0, isActive ? 2 : 1);
+    const p2 = pointOnSide(b, endSide, isActive ? endOffset : 0, isActive ? 3.5 : 1);
+
+    let mx = (p1.x + p2.x) / 2;
+    let my = (p1.y + p2.y) / 2;
+
+    if (kind === "arch") {
+      const archH = Math.abs(dx) > a.w * 1.5 ? 17 : 15;
+      my = startSide === "top" ? Math.min(p1.y, p2.y) - archH : Math.max(p1.y, p2.y) + archH;
+      my = clamp(my, 5, h - 5);
+    } else if (kind === "gutter") {
+      const gutterShift = startSide === "left" ? -16 : 16;
+      mx = clamp((p1.x + p2.x) / 2 + gutterShift, 4, w - 4);
+    } else {
+      const pdx = p2.x - p1.x;
+      const pdy = p2.y - p1.y;
+      const dist = Math.hypot(pdx, pdy) || 1;
+      const nx = -pdy / dist;
+      const ny = pdx / dist;
+      let curve = 0;
+      if (hasBidirectional) {
+        curve = 14;
+      } else if (Math.abs(dx) > a.w * 0.9) {
+        // 跨列斜线轻微朝水平中心凹弯，尽量绕开中列卡片
+        curve = (dy > 0 ? -1 : 1) * (dx > 0 ? -12 : 12);
+      } else {
+        curve = (idx % 2 === 0 ? 1 : -1) * Math.min(14, Math.max(7, dist * 0.06));
+      }
+      mx += nx * curve;
+      my += ny * curve;
+    }
+
+    const d = `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+    if (!isActive) {
+      bgPaths.push(`<path class="topo-edge rel-${e.relation_type} is-dim" d="${d}"/>`);
+    } else {
+      const color = REL_META[e.relation_type].color;
+      fgHalos.push(`<path class="topo-edge-halo" d="${d}"/>`);
+      fgLines.push(`<path class="topo-edge rel-${e.relation_type} is-active" d="${d}" marker-end="url(#mk-${e.relation_type})"/>`);
+      fgDots.push(`<circle class="topo-dot" cx="${p1.x.toFixed(1)}" cy="${p1.y.toFixed(1)}" r="3" fill="${color}"/>`);
+    }
+  });
+
+  svgBg.innerHTML = bgPaths.join("");
+  svgFg.innerHTML = defs + fgHalos.join("") + fgLines.join("") + fgDots.join("");
+}
+
+function renderApp() {
+  const headHtml = `<div class="fig-head">
+    <div class="fig-title-row">
+      <h2 class="fig-title">${esc(FIGURE.caption)}</h2>
+      <span class="fig-meta-count">${nodes.length} 角色 · ${edges.length} 关系</span>
+    </div>
+    <p class="fig-note">${esc(FIGURE.reading_note)}</p>
+  </div>
+  <div class="view-tabs-row">
+    <div class="power-view-tabs" role="tablist">
+      <button type="button" role="tab" aria-selected="${state.tab === "map"}" class="${state.tab === "map" ? "active" : ""}" data-tab="map">态势简图</button>
+      <button type="button" role="tab" aria-selected="${state.tab === "list"}" class="${state.tab === "list" ? "active" : ""}" data-tab="list">分层与关系</button>
+    </div>
+    <span class="map-hint">${state.tab === "map" ? "点节点切焦点" : "可按层或关系读"}</span>
+  </div>`;
+
+  const bodyHtml = state.tab === "map"
+    ? renderTopologyShell() +
+      renderRelFilterStrip() +
+      (state.relFilter === "all" ? renderFocusCard() : renderSpotlightCard()) +
+      `<details class="summary-fold"><summary>全章总论（一句话看结构）</summary><p>${esc(FIGURE.summary)}</p></details>`
+    : renderListTab();
+
+  appRoot.innerHTML = headHtml + bodyHtml;
+  if (state.tab === "map") {
+    requestAnimationFrame(drawTopologyEdges);
+  }
+}
+
+function focusNode(id, pushHistory) {
+  if (!nodeMap.has(id)) return;
+  if (pushHistory && state.focusId && state.focusId !== id) {
+    state.navStack.push(state.focusId);
+    if (state.navStack.length > 12) state.navStack.shift();
+  }
+  state.focusId = id;
+  state.relFilter = "all";
+  state.tab = "map";
+  renderApp();
+}
+
+appRoot.addEventListener("click", (e) => {
+  const tabBtn = e.target.closest("[data-tab]");
+  if (tabBtn) {
+    state.tab = tabBtn.dataset.tab;
+    renderApp();
+    return;
+  }
+
+  const nodeBtn = e.target.closest("[data-node-id]");
+  if (nodeBtn) {
+    focusNode(nodeBtn.dataset.nodeId, true);
+    return;
+  }
+
+  const relBtn = e.target.closest("[data-rel-filter]");
+  if (relBtn) {
+    const val = relBtn.dataset.relFilter;
+    state.relFilter = (state.relFilter === val && val !== "all") ? "all" : val;
+    renderApp();
+    return;
+  }
+
+  const jumpNodeBtn = e.target.closest("[data-jump-node]");
+  if (jumpNodeBtn) {
+    focusNode(jumpNodeBtn.dataset.jumpNode, true);
+    return;
+  }
+
+  const spotActor = e.target.closest("[data-focus-from-spot]");
+  if (spotActor) {
+    focusNode(spotActor.dataset.focusFromSpot, true);
+    return;
+  }
+
+  const openInMap = e.target.closest("[data-open-in-map]");
+  if (openInMap) {
+    focusNode(openInMap.dataset.openInMap, true);
+    window.scrollTo({ top: document.getElementById("phoneSheet").offsetTop, behavior: "smooth" });
+    return;
+  }
+
+  if (e.target.closest("[data-nav-back]")) {
+    const prev = state.navStack.pop();
+    if (prev) {
+      state.focusId = prev;
+      state.relFilter = "all";
+      renderApp();
+    }
+    return;
+  }
+
+  const listModeBtn = e.target.closest("[data-list-mode]");
+  if (listModeBtn) {
+    state.listMode = listModeBtn.dataset.listMode;
+    renderApp();
+    return;
+  }
+
+  const jumpBtn = e.target.closest("[data-jump]");
+  if (jumpBtn) {
+    const bid = jumpBtn.dataset.jump;
+    const snippet = (BLOCK_TEXTS[bid] || "").slice(0, 34);
+    showToast(`已定位正文第 ${blockNum(bid)} 段（${bid}）：${snippet}…`);
+  }
+});
+
+document.getElementById("pinBtn").addEventListener("click", (e) => {
+  state.pinned = !state.pinned;
+  e.currentTarget.classList.toggle("pinned", state.pinned);
+  e.currentTarget.textContent = state.pinned ? "已钉住到当前段" : "钉住到段落";
+  showToast(state.pinned ? "原型提示：已模拟钉住到当前阅读段落" : "已取消钉住");
+});
+
+document.getElementById("regenBtn").addEventListener("click", () => {
+  showToast("原型提示：当前展示的是第三章真实缓存数据（104 段）");
+});
+
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => {
+    if (state.tab === "map") drawTopologyEdges();
+  }).observe(appRoot);
+} else {
+  window.addEventListener("resize", () => {
+    if (state.tab === "map") drawTopologyEdges();
+  });
+}
+
+renderApp();
+</script>
+</body>
+</html>

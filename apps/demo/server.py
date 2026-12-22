@@ -629,6 +629,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.api_export(parse_qs(parsed.query))
             elif route == "/api/chapter":
                 self.api_chapter(parse_qs(parsed.query))
+            elif route == "/favicon.svg":
+                fav = os.path.join(os.path.dirname(HERE), "favicon.svg")
+                if os.path.isfile(fav):
+                    with open(fav, "rb") as fh:
+                        self.send(200, fh.read(), "image/svg+xml; charset=utf-8")
+                else:
+                    self.fail(404, "favicon missing")
             elif route == "/favicon.ico":
                 self.send(204, b"", "image/x-icon")
             elif route.startswith("/api/"):

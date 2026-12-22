@@ -71,12 +71,33 @@ def link_name(uid, title, used):
     return name
 
 
+def _make_dir_link(target_dir, link_path):
+    """创建目录软链；Windows 无权限时降级为 Directory Junction，仍失败则跳过。"""
+    try:
+        os.symlink(os.path.relpath(target_dir, os.path.dirname(link_path)), link_path, target_is_directory=True)
+        return True
+    except (OSError, NotImplementedError):
+        if sys.platform != "win32":
+            raise
+    try:
+        import _winapi
+
+        create_junction = getattr(_winapi, "CreateJunction", None)
+        if create_junction is not None:
+            create_junction(os.path.abspath(target_dir), link_path)
+            return True
+    except OSError:
+        return False
+    return False
+
+
 def build_awards():
     final = os.path.join(PATHS.views, "奖项")
     out = final + ".building"
     _reset_dir(out)
     con = None
     total = 0
+    skipped = 0
     try:
         con = _connect_ro(PATHS.library_db)
         rows = list(
@@ -100,8 +121,10 @@ def build_awards():
             lines = ["# %s" % award, "", "共 %d 本。" % len(books), ""]
             for uid, title, year, result in books:
                 name = link_name(uid, title, used)
-                os.symlink(os.path.relpath(PATHS.book(uid), d), os.path.join(d, name))
-                total += 1
+                if _make_dir_link(PATHS.book(uid), os.path.join(d, name)):
+                    total += 1
+                else:
+                    skipped += 1
                 note = " ".join(x for x in (year, result) if x)
                 lines.append("- [[%s]]%s" % (name, (" " + note) if note else ""))
             with open(os.path.join(d, "README.md"), "w", encoding="utf-8") as f:
@@ -116,7 +139,10 @@ def build_awards():
         if con is not None:
             con.close()
     _promote(out, final)
-    print("奖项 %d 个 / 软链 %d 条" % (len(groups), total))
+    if skipped:
+        print("奖项 %d 个 / 软链 %d 条（无软链权限跳过 %d 条）" % (len(groups), total, skipped))
+    else:
+        print("奖项 %d 个 / 软链 %d 条" % (len(groups), total))
 
 
 def main():

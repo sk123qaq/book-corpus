@@ -1,0 +1,23 @@
+{
+  "name": "book-corpus-desktop",
+  "productName": "Book Corpus",
+  "version": "0.2.0",
+  "description": "本地电子书库桌面应用：建库、拆章、全文检索、正文伴读与 AI 问答",
+  "main": "src/main/index.js",
+  "author": "book-corpus contributors",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "check": "node scripts/check-syntax.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "stage:resources": "node scripts/stage-resources.mjs",
+    "stage:python": "node scripts/stage-python.mjs",
+    "stage": "npm run stage:resources && npm run stage:python",
+    "dist:linux": "npm run stage && electron-builder --linux AppImage --config electron-builder.yml",
+    "dist:win": "npm run stage -- --platform win32 && electron-builder --win nsis --config electron-builder.yml"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  }
+}

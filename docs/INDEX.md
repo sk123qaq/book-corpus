@@ -20,6 +20,7 @@
 | [docs/design/操作台重构-事件驱动全自动同步方案-2026-11-19.md](design/操作台重构-事件驱动全自动同步方案-2026-11-19.md) | implemented | 2026-11-19 | 书库操作台重新规划方案（V2 · 事件驱动全自动同步版） |
 | [docs/design/文档治理方案-2026-11-20.md](design/文档治理方案-2026-11-20.md) | implemented | 2026-11-20 | book-corpus 文档治理方案 |
 | [docs/design/窗口参数-决策记录-2026-11-02.md](design/窗口参数-决策记录-2026-11-02.md) | accepted | 2026-11-02 | 窗口参数决策记录（2026-11-02） |
+| [docs/design/桌面应用架构与打包方案-2026-12-17.md](design/桌面应用架构与打包方案-2026-12-17.md) | draft | 2026-12-17 | book-corpus 桌面应用架构与打包方案（Electron · Linux AppImage 先行） |
 | [docs/design/四读信息深度-方案-2026-11-08.md](design/四读信息深度-方案-2026-11-08.md) | superseded | 2026-11-11 | 四读信息深度方案 |
 | [docs/adr/0001-four-reads-two-body.md](adr/0001-four-reads-two-body.md) | superseded | 2026-11-16 | 四读共用一份逐字正文，只有速览编译 |
 | [docs/adr/0002-three-tier-reading.md](adr/0002-three-tier-reading.md) | superseded | 2026-11-16 | 三档分层读：research 与 citations 退役 |

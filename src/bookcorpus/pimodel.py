@@ -8,9 +8,10 @@
     base_url      自建端点；非空要写进 ~/.pi/agent/models.json 才生效
     api_key_env   放着 API key 的环境变量名；pi 用 --api-key 收下
     api           自建端点的协议，默认 openai-completions
+    session_id    x-opencode-session 会话头（OpenCode Go 必填，须稳定不变）
 
 环境变量 BOOKS_MODEL / BOOKS_MODEL_PROVIDER / BOOKS_THINKING / BOOKS_BASE_URL /
-BOOKS_API_KEY_ENV / BOOKS_MODEL_API 优先于文件。
+BOOKS_API_KEY_ENV / BOOKS_MODEL_API / BOOKS_MODEL_SESSION_ID 优先于文件。
 """
 
 import json
@@ -24,7 +25,7 @@ import tomllib
 LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 FALLBACK = "opencode-go/deepseek-v4.1-flash"
 DEFAULTS = {"thinking": "high"}
-FIELDS = ("provider", "model", "thinking", "base_url", "api_key_env", "api")
+FIELDS = ("provider", "model", "thinking", "base_url", "api_key_env", "api", "session_id")
 ENV_KEYS = {
     "provider": ("BOOKS_MODEL_PROVIDER",),
     "model": ("BOOKS_MODEL",),
@@ -32,6 +33,7 @@ ENV_KEYS = {
     "base_url": ("BOOKS_BASE_URL",),
     "api_key_env": ("BOOKS_API_KEY_ENV",),
     "api": ("BOOKS_MODEL_API",),
+    "session_id": ("BOOKS_MODEL_SESSION_ID",),
 }
 PI_FLAGS = ["-p", "--no-session", "--no-context-files", "--no-skills", "--no-extensions"]
 MANIFEST = "books.toml"
@@ -121,9 +123,40 @@ def argv(values, prompt, extra=(), level=None):
     return pi_head() + PI_FLAGS + list(extra) + model_flags(values, level) + [prompt]
 
 
+def direct_config(values, *, level=None, timeout=90):
+    """若配置了直连端点（OpenAI 兼容或 Anthropic 原生），返回 ``LLMConfig``；否则返回 ``None``。"""
+    from .llm import client as llm_client
+
+    return llm_client.resolve_from_values(values, level=thinking(values, level), timeout=float(timeout))
+
+
 def run(values, prompt, timeout=90, extra=(), level=None):
-    cmd = argv(values, prompt, extra, level)
     began = time.time()
+    if not extra:
+        cfg = direct_config(values, level=level, timeout=timeout)
+        if cfg is not None:
+            from .llm import client as llm_client
+            from .llm import types as llm_types
+
+            try:
+                result = llm_client.complete(cfg, [{"role": "user", "content": prompt}], attempts=2)
+                return {
+                    "ok": True,
+                    "ms": _ms(began),
+                    "text": result.text.strip(),
+                    "backend": "direct",
+                    "api": cfg.api,
+                }
+            except llm_types.LLMError as exc:
+                return {
+                    "ok": False,
+                    "ms": _ms(began),
+                    "error": str(exc),
+                    "backend": "direct",
+                    "api": cfg.api,
+                }
+
+    cmd = argv(values, prompt, extra, level)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -175,6 +208,13 @@ def save(root, changes):
     for field in FIELDS:
         if table.get(field):
             lines.append("%s = %s" % (field, _toml(table[field])))
+    for sub_key, sub_val in table.items():
+        if isinstance(sub_val, dict) and sub_val:
+            lines.append("")
+            lines.append("[model.%s]" % sub_key)
+            for field in FIELDS:
+                if sub_val.get(field):
+                    lines.append("%s = %s" % (field, _toml(sub_val[field])))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return table

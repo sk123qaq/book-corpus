@@ -59,9 +59,9 @@ def init(target, tool_version="0.1.0", force=False, pdf_venv=True):
         f.write("schema = %d\n" % SCHEMA)
         f.write('tool = "book-corpus %s"\n' % tool_version)
     init_ledger(target)
-    if pdf_venv and not pdfenv.disabled():
+    if pdf_venv and not pdfenv.disabled() and not pdfenv.builtin_available():
         _ok, _detail = pdfenv.create(target)
-    if pdf_venv and not docenv.disabled():
+    if pdf_venv and not docenv.disabled() and not docenv.builtin_available():
         _ok, _detail = docenv.create(target)
     return target
 
@@ -155,11 +155,15 @@ def check(root, version="0.1.0"):
 
     if os.path.exists(pdfenv.python(root)):
         add("ok", "PDF 环境", "工作区/.venv-pdf 就绪")
+    elif pdfenv.builtin_available():
+        add("ok", "PDF 环境", "内置 PDF 环境就绪")
     else:
         add("warn", "PDF 环境", "无 工作区/.venv-pdf，跑 book-corpus venv")
 
     if os.path.exists(docenv.python(root)):
         add("ok", "文档环境", "工作区/.venv-docs 就绪")
+    elif docenv.builtin_available():
+        add("ok", "文档环境", "内置文档环境就绪")
     else:
         add("warn", "文档环境", "无 工作区/.venv-docs，跑 book-corpus venv")
 

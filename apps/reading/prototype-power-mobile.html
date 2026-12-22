@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PROTOTYPE · 权力与阵营结构 手机呈现方案（万历十五年第三章）</title>
+<!--
+  PROTOTYPE (throwaway) — 问题：章节批注「权力与阵营结构」树图在手机上缩放不可读，
+  且每节点平铺 Bxx 出处块号占掉大半屏。6 种替代呈现，数据为真实缓存：
+  ~/书库/工作区/阅读/B0019/ch/08/chapter_tools/history_diagram_power_hierarchy.json
+  （10 节点 / 16 边 / 全章 104 段）。切换：底部浮条或 ?variant=A..F，左右键可循环。
+-->
+<style>
+:root{
+  --paper:#faf6ec; --card:#fffdf7; --ink:#2c2620; --muted:#8a7f6e; --line:#e5dac4;
+  --green:#17594a; --green-soft:#e3efe9; --red:#a83a2e; --amber:#b07818; --blue:#34557e;
+  --purple:#6a4a86; --radius:14px;
+  --serif:"Songti SC","STSong","Noto Serif SC","Source Han Serif SC",serif;
+  --sans:-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+}
+*{box-sizing:border-box; -webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0}
+body{background:#ece5d4; color:var(--ink); font-family:var(--sans); font-size:15px; line-height:1.55;
+  padding-bottom:118px}
+button{font:inherit; cursor:pointer; background:none; border:none; color:inherit; padding:0}
+details>summary{list-style:none; cursor:pointer}
+details>summary::-webkit-details-marker{display:none}
+
+/* ---------- prototype chrome (not part of design) ---------- */
+.proto-head{max-width:480px; margin:0 auto; padding:18px 16px 4px}
+.proto-badge{display:inline-block; background:#2c2620; color:#faf6ec; font-size:11px; letter-spacing:.14em;
+  padding:3px 9px; border-radius:99px; font-weight:700}
+.proto-head h1{font-family:var(--serif); font-size:20px; margin:10px 0 4px; line-height:1.35}
+.proto-head p{margin:0 0 8px; color:#5c5344; font-size:13px}
+.proto-chips{display:flex; flex-wrap:wrap; gap:6px}
+.proto-chips span{background:#fffdf7; border:1px solid var(--line); border-radius:99px;
+  font-size:12px; padding:3px 10px; color:#5c5344}
+
+/* ---------- phone sheet ---------- */
+.sheet{max-width:480px; margin:12px auto 0; background:var(--paper);
+  border:1px solid var(--line); border-radius:22px; overflow:hidden;
+  box-shadow:0 10px 34px rgba(60,45,20,.14)}
+@media (max-width:520px){ .sheet{border-radius:0; border-left:none; border-right:none} }
+.sheet-head{display:flex; align-items:center; gap:9px; padding:14px 16px 10px;
+  border-bottom:1px solid var(--line)}
+.sheet-head .tag{background:#f3e3d3; color:#a83a2e; font-weight:700; font-size:13px;
+  border-radius:7px; padding:3px 8px; flex:none}
+.sheet-head h2{font-size:17px; margin:0; flex:1}
+.sheet-head .pinbtn{border:1px solid #cfc3aa; border-radius:99px; padding:6px 13px; font-size:13px; flex:none}
+.sheet-sub{display:flex; justify-content:space-between; align-items:center;
+  padding:10px 16px; font-size:13px; color:#5c5344; border-bottom:1px solid var(--line)}
+.variant{display:none; padding:14px 14px 20px}
+.variant.on{display:block}
+.v-title{font-family:var(--serif); font-size:19px; margin:2px 2px 2px; line-height:1.35}
+.v-desc{font-size:13px; color:#6b6050; margin:0 2px 12px}
+.v-meta{display:flex; gap:6px; flex-wrap:wrap; margin:0 2px 14px}
+.v-meta span{font-size:11.5px; background:var(--green-soft); color:var(--green);
+  border-radius:99px; padding:3px 9px}
+.v-meta span.cost{background:#f7ead9; color:var(--amber)}
+
+/* ---------- shared bits ---------- */
+.src-pill{display:inline-flex; align-items:center; gap:4px; background:#f1e9d5; color:#7a6a4c;
+  font-size:12px; border-radius:99px; padding:3px 10px; flex:none}
+.src-pill::before{content:"原文"; font-size:11px}
+.role-tag{font-size:11px; border-radius:6px; padding:2px 7px; flex:none; font-weight:600}
+.role-sovereign{background:#f6e3e0; color:var(--red)}
+.role-faction{background:var(--green-soft); color:var(--green)}
+.role-ally{background:#f9ecd4; color:var(--amber)}
+.role-constraint{background:#e4e9f4; color:var(--blue)}
+.rel-line{font-size:13.5px; padding:5px 0; line-height:1.5}
+.rel-line .arrow{color:var(--muted)}
+.rel-line b{font-weight:600}
+.rel-line .rl{color:var(--green); font-size:12.5px; margin-left:6px; white-space:nowrap}
+.rel-line .rl.hostile{color:var(--red)} .rel-line .rl.constraint{color:var(--blue)}
+.rel-line .rl.alliance{color:var(--amber)} .rel-line .rl.subordinate{color:var(--purple)}
+.excerpt{position:relative; font-size:13px; color:#55493a; background:#fffdf7; border:1px solid var(--line);
+  border-left:3px solid #d8c9a6; border-radius:0 8px 8px 0; padding:7px 38px 7px 10px; margin:6px 0}
+.excerpt .bno{position:absolute; right:8px; top:7px; font-size:11px; color:#b3a284; font-style:normal}
+.src-head{font-size:12px; color:var(--muted); margin:12px 0 2px; letter-spacing:.06em}
+
+/* ---------- A outline ---------- */
+.grp-head{display:flex; align-items:center; gap:8px; margin:16px 2px 8px}
+.grp-head:first-child{margin-top:2px}
+.grp-head .gname{font-family:var(--serif); font-size:16px; font-weight:700}
+.grp-head .gcount{font-size:12px; color:var(--muted)}
+.grp-head::after{content:""; flex:1; border-top:1px dashed #d9cbae}
+.node-row{background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  margin:0 0 8px}
+.node-row .nmain{display:flex; align-items:flex-start; gap:9px; padding:11px 12px}
+.node-row .nlabel{font-size:16px; font-weight:700; line-height:1.3}
+.node-row .ndetail{font-size:12.5px; color:#6b6050; margin-top:2px}
+.node-row .caret{margin-left:auto; color:var(--muted); transition:transform .18s; flex:none; font-size:13px}
+.node-row[open] .caret{transform:rotate(180deg)}
+.node-body{border-top:1px dotted var(--line); padding:8px 12px 12px}
+.node-body .rels{margin:2px 0 4px}
+
+/* ---------- B focus ---------- */
+.crumb{display:flex; flex-wrap:wrap; gap:4px; align-items:center; font-size:12.5px; color:var(--muted); margin:0 2px 10px}
+.crumb b{color:var(--ink)}
+.focus-card{background:var(--card); border:1.5px solid var(--green); border-radius:18px; padding:18px 16px 14px;
+  box-shadow:0 4px 16px rgba(23,89,74,.12)}
+.focus-card .flabel{font-family:var(--serif); font-size:26px; font-weight:700; line-height:1.3}
+.focus-card .fdetail{color:#55493a; font-size:14.5px; margin:8px 0 0}
+.focus-card .frow{display:flex; gap:8px; align-items:center; margin-top:12px}
+.nav-sec{margin-top:16px}
+.nav-sec h3{font-size:13px; color:var(--muted); letter-spacing:.08em; margin:0 2px 8px; font-weight:600}
+.nav-chips{display:flex; flex-wrap:wrap; gap:8px}
+.nav-chip{border:1.5px solid var(--green); color:var(--green); border-radius:99px;
+  padding:8px 14px; font-size:14px; font-weight:600; background:var(--card); min-height:40px}
+.nav-chip small{font-weight:400; color:var(--muted); font-size:12px}
+.heat{margin-top:18px}
+.heat-strip{display:flex; gap:1.5px; height:16px; align-items:flex-end}
+.heat-strip i{flex:1; background:#e8dcc0; border-radius:2px; height:7px}
+.heat-strip i.hit{background:var(--green); height:16px}
+.heat-cap{font-size:12px; color:var(--muted); margin-top:6px}
+
+/* ---------- C dossier ---------- */
+.rail{display:flex; gap:8px; overflow-x:auto; padding:2px 2px 10px; scrollbar-width:none}
+.rail::-webkit-scrollbar{display:none}
+.rail button{flex:none; border:1.5px solid #cfc3aa; background:var(--card); border-radius:99px;
+  padding:8px 15px; font-size:14px; min-height:40px}
+.rail button.sel{background:var(--green); border-color:var(--green); color:#fff; font-weight:700}
+.dossier{background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px}
+.dossier .dlabel{font-family:var(--serif); font-size:24px; font-weight:700}
+.dossier .ddetail{font-size:14.5px; color:#55493a; margin:8px 0 4px}
+.dossier-cols{display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:10px}
+.dossier-cols h4{font-size:12px; color:var(--muted); margin:0 0 6px; letter-spacing:.06em}
+.dossier-cols .rel-line{font-size:13px; padding:3px 0}
+.empty-note{font-size:12.5px; color:#b3a284; padding:3px 0}
+
+/* ---------- D sentence river ---------- */
+.river-sec{margin-bottom:16px}
+.river-sec h3{font-size:13px; letter-spacing:.08em; margin:0 2px 8px; font-weight:700}
+.river-sec h3 .sw{display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:6px}
+.srow{display:flex; align-items:center; gap:8px; background:var(--card); border:1px solid var(--line);
+  border-radius:12px; padding:10px 12px; margin-bottom:7px; font-size:14.5px}
+.srow .who{font-weight:700}
+.srow .mid{color:var(--muted); font-size:13px; text-align:center; flex:none}
+.srow .mid .arr{display:block; font-size:15px; line-height:1.1}
+.fn-note{font-size:11px; padding:1px 5px; border-radius:99px; background:#f1e9d5; color:#7a6a4c; vertical-align:super}
+.fn-list details{border-top:1px dotted var(--line); padding:8px 2px}
+.fn-list summary{font-size:13.5px}
+.fn-list summary .src-pill{float:right}
+
+/* ---------- E timeline ---------- */
+.chapter-bar{margin:0 2px 16px}
+.chapter-bar .cb-track{position:relative; height:10px; background:#ece0c4; border-radius:99px}
+.chapter-bar .cb-fill{position:absolute; left:0; top:0; bottom:0; width:100%; background:#d9cbae; border-radius:99px}
+.chapter-bar .cb-dot{position:absolute; top:50%; width:9px; height:9px; border-radius:50%;
+  background:var(--green); transform:translate(-50%,-50%); border:1.5px solid var(--paper)}
+.chapter-bar .cb-cap{display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-top:5px}
+.tl{position:relative; margin-left:8px; padding-left:22px; border-left:2px solid #dccdaa}
+.tl-item{position:relative; margin-bottom:10px}
+.tl-item::before{content:""; position:absolute; left:-29px; top:16px; width:12px; height:12px;
+  border-radius:50%; background:var(--paper); border:3px solid var(--green)}
+.tl-when{font-size:12px; color:var(--green); font-weight:600; margin-bottom:3px}
+.tl-card{background:var(--card); border:1px solid var(--line); border-radius:13px; padding:10px 12px}
+.tl-card .tlabel{font-weight:700; font-size:15.5px}
+.tl-card .tdetail{font-size:12.5px; color:#6b6050; margin-top:2px}
+.tl-card .trels{font-size:12.5px; color:var(--muted); margin-top:5px}
+
+/* ---------- F groups board ---------- */
+.gbox{border:1.5px solid var(--line); border-radius:16px; background:var(--card); margin-bottom:14px; overflow:hidden}
+.gbox-head{display:flex; align-items:center; gap:8px; padding:12px 14px 8px}
+.gbox-head .gname{font-family:var(--serif); font-size:17px; font-weight:700}
+.gbox-head .gsrc{margin-left:auto}
+.member{display:flex; gap:9px; padding:8px 14px; align-items:flex-start}
+.member .mname{font-weight:700; font-size:15px; flex:none}
+.member .mwhat{font-size:12.5px; color:#6b6050}
+.member .src-pill{margin-left:auto}
+.gbox .cross{border-top:1px dotted var(--line); padding:8px 14px 11px}
+.gbox-foot{border-top:1px solid var(--line); background:#f8f2e2}
+.gbox-foot>summary{padding:10px 14px; font-size:13px; color:#7a6a4c; display:flex; justify-content:space-between}
+.gbox-foot .inner{padding:0 14px 12px}
+
+/* ---------- switcher ---------- */
+.switcher{position:fixed; left:50%; transform:translateX(-50%); bottom:calc(10px + env(safe-area-inset-bottom));
+  z-index:50; width:min(480px, calc(100vw - 20px)); background:#2c2620; color:#faf6ec; border-radius:18px;
+  box-shadow:0 10px 30px rgba(20,15,5,.35); padding:10px 12px 9px}
+.sw-main{display:flex; align-items:center; gap:10px}
+.sw-arrow{width:44px; height:44px; border-radius:50%; background:#faf6ec; color:#2c2620;
+  font-size:19px; flex:none; display:flex; align-items:center; justify-content:center}
+.sw-arrow:active{background:#d8c9a6}
+.sw-label{flex:1; text-align:center; min-width:0}
+.sw-label .k{font-weight:800; letter-spacing:.1em; font-size:15px}
+.sw-label .n{display:block; font-size:12px; color:#cbbd9d; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.sw-dots{display:flex; gap:6px; overflow-x:auto; padding:9px 2px 1px; scrollbar-width:none}
+.sw-dots::-webkit-scrollbar{display:none}
+.sw-dots button{flex:none; font-size:12px; border:1px solid #5c5344; color:#e8dcc0; border-radius:99px; padding:5px 11px}
+.sw-dots button.sel{background:#faf6ec; color:#2c2620; font-weight:700; border-color:#faf6ec}
+</style>
+</head>
+<body>
+
+<header class="proto-head">
+  <span class="proto-badge">PROTOTYPE · 一次性原型</span>
+  <h1>「权力与阵营结构」手机呈现 · 6 种方案</h1>
+  <p>现状树图在手机上要缩到看不清、Bxx 出处平铺占半屏。下面每版都用同一份真实数据
+     （《万历十五年》第三章，10 节点 · 16 条关系 · 全章 104 段），区别只在呈现与出处收纳。
+     点开任意节点看 Bxx 怎么被收起来；底部浮条或左右键切换方案。</p>
+  <div class="proto-chips"><span>例章：第三章 世间已无张居正</span><span>数据：真实缓存 power_hierarchy</span><span>6 版可直接点</span></div>
+</header>
+
+<main class="sheet" id="sheet">
+  <div class="sheet-head">
+    <span class="tag">批</span><h2>权力与阵营结构</h2>
+    <button class="pinbtn" type="button">钉住到段落</button>
+  </div>
+  <div class="sheet-sub"><span>全章 104 段 · 已缓存</span><span>↻ 重新生成</span></div>
+  <div id="variants"></div>
+</main>
+
+<nav class="switcher" aria-label="方案切换">
+  <div class="sw-main">
+    <button class="sw-arrow" id="swPrev" type="button" aria-label="上一个方案">←</button>
+    <div class="sw-label"><span class="k" id="swKey">A</span><span class="n" id="swName"></span></div>
+    <button class="sw-arrow" id="swNext" type="button" aria-label="下一个方案">→</button>
+  </div>
+  <div class="sw-dots" id="swDots"></div>
+</nav>
+
+<script>
+"use strict";
+/* 真实数据：history_diagram_power_hierarchy.json（B0019/ch08），blocks 为阅读版段号 1..104 */
+const NODES = {
+  H1:{label:"万历皇帝",role:"sovereign",roleLabel:"中枢",detail:"名义中枢，受文官牵制；以留中、不补官消极对抗。",blocks:[4,9,40,65,96],
+      excerpts:["以皇帝的身分向臣僚作长期的消极怠工……出于一种报复的意念","皇帝决心以顽强的意志和臣僚们作持久的对抗，双方坚持达十年之久"]},
+  H2:{label:"文官集团",role:"faction",roleLabel:"派系",detail:"两万锦袍文官，掌道德舆论与行政惯例，内部派系分裂。",blocks:[12,16,18,60,95],
+      excerpts:["文官集团有它多年来形成的自动控制程序……会试、殿试照旧举行","有良心的官员觉得无法执行他们的任务，只好提出辞呈"]},
+  H3:{label:"内阁大学士",role:"faction",roleLabel:"派系",detail:"文渊阁首辅与大学士，充任皇帝与百官联络缓冲。",blocks:[21,22,23,25,36],
+      excerpts:["皇帝的朱批使全体文官为之瞠目咋舌（内阁与皇帝的联络渠道）","1591 年申时行被迫去职，舆论对他已丧失同情"]},
+  H4:{label:"申时行调和派",role:"faction",roleLabel:"派系",detail:"首辅申时行宽京察、调阴阳，遭舆论参劾去职。",blocks:[21,26,28,58,59],
+      excerpts:["即使技术问题送交御前，也要翻译成为道德问题","1590 年：立储之争使首辅的调和空间归零"]},
+  H5:{label:"东林党",role:"faction",roleLabel:"派系",detail:"以道德自许，掌吏部都察院考察弹劾，抨击宽纵。",blocks:[17,18,59],
+      excerpts:["以后被称为东林党的人，发愤要力挽狂澜","他们从小熟读《四书》和朱熹的注释，确认一个有……"]},
+  H6:{label:"郑贵妃福王系",role:"ally",roleLabel:"结盟",detail:"皇帝宠爱郑氏，图立常洵；被文官视为国本祸患。",blocks:[4,13,31,37,41],
+      excerpts:["他的心爱的女人郑贵妃，为废长立幼之愿不能实现而悒郁寡欢","皇三子被封为福王到河南之国（立储之争的结果）"]},
+  H7:{label:"司礼监宦官",role:"faction",roleLabel:"派系",detail:"秉笔太监代作朱批，近侍皇帝，维系例行政务。",blocks:[12,69],
+      excerpts:["皇帝照常批阅其他奏章——例行事务由近侍维系","高级职位出缺，皇帝宁可空着也不派人递补"]},
+  H8:{label:"伦理礼法祖训",role:"constraint",roleLabel:"约束",detail:"四书伦理与立长祖训构成国本原则，约束君臣行为。",blocks:[20,33,35,38,95],
+      excerpts:["立长而不立幼，只是传统的……（国本原则的源头）","以至善或极恶的道德标准评判一切争端"]},
+  H9:{label:"低俸与常例",role:"constraint",roleLabel:"约束",detail:"财政死板、俸禄微薄，常例使文官操守失去实际意义。",blocks:[52,53,54,57],
+      excerpts:["俸禄微薄到不合实际，官员要求额外收入不可避免","地方官的「常例」是一种普遍的……"]},
+  H10:{label:"正德皇帝",role:"sovereign",roleLabel:"殷鉴",detail:"以个性对抗文官体系，遭阻挠；成文官防范后继之君的先例。",blocks:[70,73,83,93,95],
+      excerpts:["在万历之前，他的叔祖正德皇帝曾经试图这样做过","两人相隔约有半个世纪——正德成为万历的镜鉴"]},
+};
+const EDGES = [
+  {f:"H1",t:"H2",label:"消极对抗",type:"balance"},{f:"H2",t:"H1",label:"舆论牵制",type:"constraint"},
+  {f:"H1",t:"H3",label:"统辖内阁",type:"subordinate"},{f:"H2",t:"H3",label:"集体施压",type:"balance"},
+  {f:"H3",t:"H1",label:"群臣代言",type:"balance"},{f:"H4",t:"H2",label:"调和阴阳",type:"balance"},
+  {f:"H5",t:"H4",label:"抨击宽纵",type:"hostile"},{f:"H5",t:"H2",label:"派系对立",type:"hostile"},
+  {f:"H1",t:"H6",label:"宠爱图立",type:"alliance"},{f:"H2",t:"H6",label:"斥为妖孽",type:"hostile"},
+  {f:"H1",t:"H7",label:"控制近侍",type:"subordinate"},{f:"H8",t:"H1",label:"伦理约束",type:"constraint"},
+  {f:"H8",t:"H2",label:"道德标榜",type:"constraint"},{f:"H9",t:"H2",label:"低俸常例",type:"constraint"},
+  {f:"H10",t:"H2",label:"历史殷鉴",type:"constraint"},{f:"H10",t:"H1",label:"前朝殷鉴",type:"constraint"},
+];
+const TOTAL = 104;
+const out = id => EDGES.filter(e => e.f === id);
+const inc = id => EDGES.filter(e => e.t === id);
+const relLine = (e, dir) => {
+  const other = dir === "out" ? e.t : e.f;
+  const pre = dir === "out" ? "影响" : "受";
+  return `<div class="rel-line"><span class="arrow">${dir === "out" ? "→" : "←"}</span>`+
+    `<span>${pre} <b>${NODES[other].label}</b></span><span class="rl ${e.type}">${e.label}</span></div>`;
+};
+const srcPill = n => `<span class="src-pill">${n.blocks.length} 段</span>`;
+const excerptsHtml = n => n.excerpts.map((x,i) =>
+  `<div class="excerpt"><i class="bno">B${String(n.blocks[i]).padStart(2,"0")}</i>${x}</div>`).join("");
+const esc = s => s.replace(/&/g,"&amp;").replace(/</g,"&lt;");
+
+/* ============ A 竖向大纲清单 ============ */
+function variantA(){
+  const groups = [["中枢与君主",["H1","H10"]],["派系与近侍",["H2","H3","H4","H5","H6","H7"]],["约束与制度",["H8","H9"]]];
+  let h = head("A","竖向大纲清单","树压扁成大纲：按角色分组一列排开，关系只在展开单个节点时以句子出现。不缩放、不交叉线。","出处：默认只剩「原文 N 段」徽章，点开才看摘录","代价：一次看不到全图连线");
+  for (const [g,ids] of groups){
+    h += `<div class="grp-head"><span class="gname">${g}</span><span class="gcount">${ids.length} 个节点</span></div>`;
+    for (const id of ids){
+      const n = NODES[id];
+      h += `<details class="node-row"><summary class="nmain">
+        <span class="role-tag role-${n.role}">${n.roleLabel}</span>
+        <span><span class="nlabel">${n.label}</span><div class="ndetail">${n.detail}</div></span>
+        ${srcPill(n)}<span class="caret">⌄</span></summary>
+        <div class="node-body"><div class="rels">
+          ${inc(id).map(e=>relLine(e,"in")).join("")}${out(id).map(e=>relLine(e,"out")).join("")}
+          </div><div class="src-head">原文出处（点段号回原文）</div>${excerptsHtml(n)}
+        </div></details>`;
+    }
+  }
+  return h;
+}
+
+/* ============ B 焦点单卡导航 ============ */
+const focusState = {id:"H8", path:["H8"]};
+function variantB(){
+  const id = focusState.id, n = NODES[id];
+  const crumb = focusState.path.map((p,i,a) =>
+    i === a.length-1 ? `<b>${NODES[p].label}</b>` : `${NODES[p].label}`).join(" › ");
+  const heat = Array.from({length:TOTAL},(_,i) =>
+    `<i class="${n.blocks.includes(i+1) ? "hit" : ""}" title="第${i+1}段"></i>`).join("");
+  const chip = (e,dir) => {
+    const other = dir === "out" ? e.t : e.f;
+    return `<button class="nav-chip" data-focus="${other}" type="button">${NODES[other].label} <small>· ${e.label}</small></button>`;
+  };
+  let h = head("B","焦点单卡 + 关系导航","永远只显示一个节点的大卡，周围是它的入线/出线按钮，点谁跳谁——像在图里步行，不需要缩放全图。","出处：章节热力条标位置 + 计数，Bxx 只在点开时出现","代价：要多点两次才能纵览全局");
+  h += `<div class="crumb">路径：${crumb}</div>
+  <div class="focus-card">
+    <div><span class="role-tag role-${n.role}">${n.roleLabel}</span></div>
+    <div class="flabel">${n.label}</div>
+    <p class="fdetail">${n.detail}</p>
+    <div class="frow">${srcPill(n)}<span style="font-size:12.5px;color:var(--muted)">入线 ${inc(id).length} · 出线 ${out(id).length}</span></div>
+  </div>`;
+  if (inc(id).length) h += `<div class="nav-sec"><h3>谁牵制它（入线）</h3><div class="nav-chips">${inc(id).map(e=>chip(e,"in")).join("")}</div></div>`;
+  if (out(id).length) h += `<div class="nav-sec"><h3>它影响谁（出线）</h3><div class="nav-chips">${out(id).map(e=>chip(e,"out")).join("")}</div></div>`;
+  h += `<details class="heat"><summary class="src-head">在全章中的位置（104 段）点击展开 ▾</summary>
+    <div class="heat-strip">${heat}</div>
+    <div class="heat-cap">绿格 = 出处段：第 ${n.blocks.join(" · ")} 段（原文段号平时隐藏，只在这里以位置出现）</div>
+    ${excerptsHtml(n)}</details>`;
+  return h;
+}
+
+/* ============ C 人物档案 ============ */
+const dossierState = {id:"H2"};
+function variantC(){
+  const id = dossierState.id, n = NODES[id];
+  const rail = Object.keys(NODES).map(k =>
+    `<button class="${k===id?"sel":""}" data-dossier="${k}" type="button">${NODES[k].label}</button>`).join("");
+  const col = es => es.length ? es.map(e=>relLine(e, e.f===id?"out":"in")).join("") : `<div class="empty-note">无</div>`;
+  let h = head("C","人物档案页","顶部横滑选人，下面是一页档案：谁牵制它 / 它牵制谁 分两栏，出处是摘录卡。适合「先查某个人」。","出处：一行摘录卡，段号缩在右上角小字","代价：不点人就看不到别人");
+  h += `<div class="rail">${rail}</div>
+  <div class="dossier">
+    <span class="role-tag role-${n.role}">${n.roleLabel}</span>
+    <div class="dlabel">${n.label}</div>
+    <p class="ddetail">${n.detail}</p>
+    <div class="dossier-cols">
+      <div><h4>谁牵制它</h4>${col(inc(id))}</div>
+      <div><h4>它牵制谁</h4>${col(out(id))}</div>
+    </div>
+    <div class="src-head">原文段落（${n.blocks.length} 段，点摘录回原文）</div>
+    ${excerptsHtml(n)}
+  </div>`;
+  return h;
+}
+
+/* ============ D 关系流水句 ============ */
+function variantD(){
+  const secs = [["constraint","约束 · 谁管着谁","#34557e"],["hostile","对抗 · 互相攻击","#a83a2e"],
+                ["balance","拉锯 · 有来有往","#17594a"],["subordinate","统属 · 上下级","#6a4a86"],["alliance","结盟 · 一伙的","#b07818"]];
+  let h = head("D","关系流水句（纯文本）","把 16 条边写成句子，一行一条，按关系类型分组。从「看图」改成「读话」，手机上最不费眼。","出处：脚注号 ①②…，文末统一收纳","代价：图感最弱，要自己在脑子里拼图");
+  for (const [type,title,color] of secs){
+    const es = EDGES.filter(e=>e.type===type);
+    if (!es.length) continue;
+    h += `<div class="river-sec"><h3><span class="sw" style="background:${color}"></span>${title}（${es.length}）</h3>`;
+    for (const e of es){
+      h += `<div class="srow"><span class="who">${esc(NODES[e.f].label)}</span>
+        <span class="mid">${e.label}<span class="arr">─→</span></span>
+        <span class="who">${esc(NODES[e.t].label)}</span></div>`;
+    }
+    h += `</div>`;
+  }
+  h += `<div class="src-head">出处注（点开看摘录，段号在摘录角标）</div><div class="fn-list">`+
+    Object.keys(NODES).map((k,i)=>{ const n=NODES[k];
+      return `<details><summary>${i+1}. ${n.label}<span class="fn-note">${n.blocks.length} 段</span>${srcPill(n)}</summary>${excerptsHtml(n)}</details>`;
+    }).join("") + `</div>`;
+  return h;
+}
+
+/* ============ E 章节位置时间轴 ============ */
+function variantE(){
+  const order = Object.keys(NODES).sort((a,b)=>Math.min(...NODES[a].blocks)-Math.min(...NODES[b].blocks));
+  const dots = Object.values(NODES).map(n=>{ const p=Math.min(...n.blocks);
+    return `<span class="cb-dot" style="left:${(p/TOTAL*100).toFixed(1)}%" title="${n.label} 第${p}段起"></span>`; }).join("");
+  const when = p => p<=10 ? "开篇即登场" : p<=35 ? "前段进入叙述" : p<=70 ? "中后段才出现" : "后半章作回望/殷鉴";
+  let h = head("E","章节位置时间轴","按节点在本章「第一次出现段」排队，纵轴就是 104 段的阅读进程：谁早谁晚一目了然，正德皇帝压到最后像一句回望。","出处：只显示「第 N 段起」，卡片上零 Bxx 平铺","代价：关系边退成卡片脚注小字");
+  h += `<div class="chapter-bar"><div class="cb-track"><div class="cb-fill"></div>${dots}</div>
+    <div class="cb-cap"><span>第 1 段 · 开篇</span><span>绿点 = 节点首次出现</span><span>第 104 段</span></div></div><div class="tl">`;
+  for (const id of order){
+    const n = NODES[id], p = Math.min(...n.blocks);
+    const rels = [...inc(id).map(e=>`受${NODES[e.f].label}「${e.label}」`), ...out(id).map(e=>`${NODES[e.t].label}「${e.label}」`)];
+    h += `<div class="tl-item"><div class="tl-when">第 ${p} 段起 · ${when(p)}</div>
+      <div class="tl-card"><span class="role-tag role-${n.role}">${n.roleLabel}</span>
+      <div class="tlabel">${n.label}</div><div class="tdetail">${n.detail}</div>
+      <div class="trels">${rels.slice(0,3).join("　·　")}${rels.length>3?`　·　等 ${rels.length} 条关系`:""}</div>
+      </div></div>`;
+  }
+  return h + `</div>`;
+}
+
+/* ============ F 阵营分组看板 ============ */
+function variantF(){
+  const groups = [
+    {name:"皇权中枢", ids:["H1","H6","H7"], cross:[["H1","H2","消极对抗"],["H2","H6","斥为妖孽"]]},
+    {name:"文官系统", ids:["H2","H3","H4","H5"], cross:[["H5","H4","抨击宽纵"],["H2","H3","集体施压"]]},
+    {name:"约束与殷鉴", ids:["H8","H9","H10"], cross:[["H8","H1","伦理约束"],["H9","H2","低俸常例"],["H10","H1","前朝殷鉴"]]},
+  ];
+  let h = head("F","阵营分组看板","先分三组再看组内成员，组间关系单独收在每组底部一条。出处按组聚合，不再逐节点平铺。","出处：组级汇总「本组 N 段」点开看摘录","代价：组界切分要人工定义");
+  for (const g of groups){
+    const total = g.ids.reduce((s,id)=>s+NODES[id].blocks.length,0);
+    const uniq = new Set(g.ids.flatMap(id=>NODES[id].blocks)).size;
+    h += `<div class="gbox"><div class="gbox-head"><span class="gname">${g.name}</span>
+      <span class="role-tag" style="background:#f1e9d5;color:#7a6a4c">${g.ids.length} 个节点</span></div>`;
+    for (const id of g.ids){
+      const n = NODES[id];
+      h += `<div class="member"><span><span class="mname">${n.label}</span>
+        <div class="mwhat">${n.detail}</div></span>${srcPill(n)}</div>`;
+    }
+    h += `<div class="cross"><div class="src-head" style="margin-top:0">组间 / 组内关键关系</div>`+
+      g.cross.map(([a,b,l])=>`<div class="rel-line"><span class="arrow">→</span><span><b>${NODES[a].label}</b></span><span class="rl">${l}</span><span><b>${NODES[b].label}</b></span></div>`).join("")+
+      `</div>
+      <details class="gbox-foot"><summary><span>本组出处摘录（去重 ${uniq} 段）</span><span>展开 ⌄</span></summary>
+      <div class="inner">${g.ids.map(id=>`<div class="src-head">${NODES[id].label} · ${NODES[id].blocks.length} 段</div>${excerptsHtml(NODES[id])}`).join("")}</div></details></div>`;
+  }
+  return h;
+}
+
+function head(key,title,desc,src,cost){
+  return `<section class="variant on" data-v="${key}">
+    <h3 class="v-title">${key} · ${title}</h3><p class="v-desc">${desc}</p>
+    <div class="v-meta"><span>出处收纳：${src}</span><span class="cost">${cost}</span></div>`;
+}
+
+/* ============ switcher ============ */
+const VARIANTS = [
+  ["A","竖向大纲清单", variantA],["B","焦点单卡导航", variantB],["C","人物档案页", variantC],
+  ["D","关系流水句", variantD],["E","章节位置时间轴", variantE],["F","阵营分组看板", variantF],
+];
+const wrap = document.getElementById("variants");
+const dotsEl = document.getElementById("swDots");
+let cur = 0;
+function render(){
+  const [k,name,fn] = VARIANTS[cur];
+  wrap.innerHTML = fn() + `</section>`;
+  document.getElementById("swKey").textContent = k;
+  document.getElementById("swName").textContent = name;
+  dotsEl.querySelectorAll("button").forEach((b,i)=>b.classList.toggle("sel", i===cur));
+  history.replaceState(null,"","?variant="+k);
+  window.scrollTo({top: document.getElementById("sheet").offsetTop - 8, behavior:"instant"});
+}
+function go(d){ cur = (cur + d + VARIANTS.length) % VARIANTS.length; render(); }
+VARIANTS.forEach(([k,name],i)=>{
+  const b = document.createElement("button"); b.type="button"; b.textContent = k+" "+name;
+  b.onclick = ()=>{ cur=i; render(); }; dotsEl.appendChild(b);
+});
+document.getElementById("swPrev").onclick = ()=>go(-1);
+document.getElementById("swNext").onclick = ()=>go(1);
+document.addEventListener("keydown", e=>{
+  const t = e.target;
+  if (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName || "")) return;
+  if (e.key === "ArrowLeft") go(-1);
+  if (e.key === "ArrowRight") go(1);
+});
+wrap.addEventListener("click", e=>{
+  const f = e.target.closest("[data-focus]");
+  if (f){ focusState.id = f.dataset.focus; focusState.path.push(f.dataset.focus); render(); return; }
+  const d = e.target.closest("[data-dossier]");
+  if (d){ dossierState.id = d.dataset.dossier; render(); }
+});
+const start = new URLSearchParams(location.search).get("variant");
+const si = VARIANTS.findIndex(v=>v[0]===start);
+if (si >= 0) cur = si;
+render();
+</script>
+</body>
+</html>

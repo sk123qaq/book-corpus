@@ -27,12 +27,10 @@ import pathlib
 import re
 import shlex
 import shutil
-import signal
 import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import suppress
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -43,6 +41,7 @@ import lib_common as L
 import pdf_ocr_to_md as A
 
 from bookcorpus.md.normalize import normalize_book_md
+from bookcorpus.platform import proc as platform_proc
 
 ROOT = L.ROOT
 TEXT_FORMATS = ("txt", "md")
@@ -282,7 +281,7 @@ def worker_argv(root):
     raw = os.environ.get(WORKER_ENV, "").strip()
     if raw:
         return shlex.split(raw)
-    return [docenv.python(root), str(HERE / "docs_to_md.py"), "worker"]
+    return [docenv.resolved_python(root), str(HERE / "docs_to_md.py"), "worker"]
 
 
 def run_worker(root, src, fmt, out_dir):
@@ -294,15 +293,14 @@ def run_worker(root, src, fmt, out_dir):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            start_new_session=True,
+            **platform_proc.detached_popen_kwargs(),
         )
     except OSError as exc:
         return None, f"convert-error: {exc}"
     try:
         out, err = proc.communicate(timeout=WORKER_TIMEOUT)
     except subprocess.TimeoutExpired:
-        with suppress(OSError):
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        platform_proc.terminate_tree(proc.pid, force_only=True)
         proc.communicate()
         return None, "timeout"
     payload = None

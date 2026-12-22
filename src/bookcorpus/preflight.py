@@ -158,22 +158,36 @@ def _check_books_model(root: str | None) -> Status:
 
     if not root:
         return _status("books.model", MISSING, "没有工作区（找不到 books.toml）")
-    head = pimodel.pi_head()
-    if len(head) == 1 and shutil.which(head[0]) is None:
-        return _status("books.model", MISSING, "PATH 里找不到 pi，也没有设 PI_BIN")
     info = pimodel.load(root)
     values = info["values"]
     key_env = values.get("api_key_env") or ""
-    if key_env and not (os.environ.get(key_env) or "").strip():
+    if (
+        key_env
+        and not (os.environ.get(key_env) or "").strip()
+        and not (os.environ.get("BOOKS_MODEL_API_KEY") or "").strip()
+    ):
         return _status("books.model", MISSING, "books.toml 指定了 api_key_env=%s，但环境里没有这个变量" % key_env)
+    direct = pimodel.direct_config(values)
+    if direct is not None:
+        return _status("books.model", OK, "%s（直连 %s）" % (direct.model, direct.api))
+    head = pimodel.pi_head()
+    if len(head) == 1 and shutil.which(head[0]) is None:
+        return _status("books.model", MISSING, "PATH 里找不到 pi，也没有配置直连 base_url / API Key")
     return _status("books.model", OK, "%s（pi 管 key）" % (info.get("ref") or "内置默认"))
 
 
 def _check_reading_model() -> Status:
+    from .llm.types import ANTHROPIC_API, normalize_api
+
     if (os.environ.get("OPENCODE_GO_API_KEY") or "").strip():
         return _status("reading.model", OK, "OPENCODE_GO_API_KEY 已设置")
     if _auth_entry("opencode-go"):
         return _status("reading.model", OK, "用 pi 里已登录的 opencode-go")
+    if (os.environ.get("READING_MODEL_API_KEY") or os.environ.get("BOOKS_MODEL_API_KEY") or "").strip():
+        return _status("reading.model", OK, "已配置直连阅读模型密钥")
+    api_kind = normalize_api(os.environ.get("READING_MODEL_API") or os.environ.get("BOOKS_MODEL_API"))
+    if api_kind == ANTHROPIC_API and (os.environ.get("ANTHROPIC_API_KEY") or "").strip():
+        return _status("reading.model", OK, "已配置 Anthropic API Key")
     return _status("reading.model", MISSING, "没有 OPENCODE_GO_API_KEY，pi 的 auth.json 里也没有 opencode-go")
 
 
