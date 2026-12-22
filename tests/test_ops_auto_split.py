@@ -239,6 +239,7 @@ print(json.dumps({"batch": batch, "status_counts": status_counts, "pending_revie
     fake_bpi = types.ModuleType("build_para_index")
     fake_bpi.diff_index = lambda indexdb, root=None: {"added": ["B0001"], "modified": [], "removed": []}
     monkeypatch.setitem(sys.modules, "build_para_index", fake_bpi)
+    monkeypatch.setattr(sys, "path", list(sys.path))
 
     env = server.Env(str(root), scripts=str(scripts))
     env.prepare()
