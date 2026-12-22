@@ -17,6 +17,7 @@ import os
 import select
 import socket
 import ssl
+import sys
 import threading
 import time
 import uuid
@@ -25,9 +26,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+_SRC_DIR = Path(__file__).resolve().parents[2] / "src"
+if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
 import answer_tools
 import model_call
 import runlog
+
+from bookcorpus.llm import anthropic_adapter, openai_adapter
+from bookcorpus.llm import client as llm_client
+from bookcorpus.llm.types import ANTHROPIC_API, OPENAI_API, LLMConfig, LLMError, StreamEvent, normalize_api
 
 SYSTEM_PROMPT = (
     "你是书库原文问答助手，只根据给出的书库候选原文与只读工具（book_grep、read）作答。\n"
@@ -129,24 +138,26 @@ def resolve_config(
         pass
     ref = os.environ.get("ANSWER_MODEL", "").strip() or ref or "opencode-go/deepseek-v4.1-flash"
 
-    # 1. 项目 books.toml / 环境变量显式配置的 OpenAI 兼容端点优先
-    base_url = values.get("base_url", "").strip()
-    api_kind = values.get("api", "").strip()
-    if base_url and api_kind in ("", "openai-completions"):
-        key_env = values.get("api_key_env", "").strip()
-        api_key = os.environ.get(key_env, "").strip() if key_env else ""
-        model_id = values.get("model", "").strip() or ref
-        if "/" in model_id and values.get("provider") and model_id.startswith(values["provider"] + "/"):
-            model_id = model_id.split("/", 1)[1]
+    # 1. 项目 books.toml / 环境变量显式配置的直连端点（兼容 OpenAI 与 Anthropic）优先
+    direct_cfg = llm_client.resolve_from_values(values, level=str(thinking or ""))
+    if direct_cfg is not None:
+        url = (
+            anthropic_adapter.messages_url(direct_cfg.base_url)
+            if direct_cfg.api == ANTHROPIC_API
+            else openai_adapter.chat_url(direct_cfg.base_url)
+        )
+        effort_val = direct_cfg.thinking
         return {
-            "provider": values.get("provider", "") or "custom",
+            "api": direct_cfg.api,
+            "provider": direct_cfg.provider or "custom",
             "model_ref": ref,
-            "model": model_id,
-            "url": _chat_url(base_url),
-            "api_key": api_key,
-            "headers": {},
+            "model": direct_cfg.model,
+            "url": url,
+            "api_key": direct_cfg.api_key,
+            "headers": {"x-opencode-session": direct_cfg.session_id} if direct_cfg.session_id else {},
+            "session_id": direct_cfg.session_id,
             "send_session_affinity": False,
-            "reasoning_effort": None if str(thinking).lower() in ("", "off") else str(thinking).lower(),
+            "reasoning_effort": None if effort_val in ("", "off") else effort_val,
             "cost": {},
             "thinking": str(thinking or ""),
         }
@@ -173,9 +184,12 @@ def resolve_config(
         pcfg = providers.get(pname)
         if not isinstance(pcfg, dict):
             continue
-        if pcfg.get("api") not in (None, "", "openai-completions"):
+        raw_api = pcfg.get("api")
+        if raw_api not in (None, "", OPENAI_API, ANTHROPIC_API):
             continue
-        url = _chat_url(str(pcfg.get("baseUrl") or ""))
+        p_api = normalize_api(str(raw_api or ""))
+        raw_base = str(pcfg.get("baseUrl") or "")
+        url = anthropic_adapter.messages_url(raw_base) if p_api == ANTHROPIC_API else _chat_url(raw_base)
         if not url:
             continue
         raw_models = pcfg.get("models") if isinstance(pcfg.get("models"), list) else []
@@ -204,6 +218,7 @@ def resolve_config(
             or compat.get("requiresReasoningContentOnAssistantMessages")
         )
         return {
+            "api": p_api,
             "provider": pname,
             "model_ref": ref,
             "model": str(matched.get("id") or ref),
@@ -449,6 +464,147 @@ def _wait_sock_or_cancel(
             return "ok"
 
 
+def _http_stream_turn_anthropic(
+    cfg: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    deadline: float,
+    on_delta: Callable[[str, str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[dict[str, Any], str]:
+    """发一轮 Anthropic Messages API 流式请求并转为与 OpenAI 同构的结果字典。"""
+    if cancel_event is not None and cancel_event.is_set():
+        return {}, "PAUSED"
+
+    llm_cfg = LLMConfig(
+        api=ANTHROPIC_API,
+        base_url=str(cfg.get("url") or ""),
+        model=str(cfg.get("model") or ""),
+        api_key=str(cfg.get("api_key") or ""),
+        provider=str(cfg.get("provider") or "anthropic"),
+        thinking=str(cfg.get("thinking") or ""),
+        max_tokens=8192,
+        timeout=max(1.0, deadline - time.monotonic()),
+        connect_timeout=float(CONNECT_TIMEOUT),
+        extra_headers=dict(cfg.get("headers") or {}),
+        session_id=str(cfg.get("session_id") or ""),
+    )
+    url, headers, body = anthropic_adapter.build_request(
+        llm_cfg,
+        list(payload.get("messages") or []),
+        tools=payload.get("tools"),
+        stream=True,
+    )
+    parsed = urlsplit(url)
+    is_https = parsed.scheme.lower() == "https"
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if is_https else 80)
+    target = parsed.path or "/v1/messages"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+
+    remaining = max(1.0, deadline - time.monotonic())
+    conn_timeout = min(float(CONNECT_TIMEOUT), remaining)
+    conn: http.client.HTTPConnection
+    if is_https:
+        conn = http.client.HTTPSConnection(host, port, timeout=conn_timeout, context=ssl.create_default_context())
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=conn_timeout)
+
+    raw_body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    t0 = time.monotonic()
+
+    def _convert_usage(u: dict[str, int]) -> dict[str, Any]:
+        out_u = {
+            "input": int(u.get("input") or 0),
+            "output": int(u.get("output") or 0),
+            "cacheRead": int(u.get("cache_read") or 0),
+            "cacheWrite": int(u.get("cache_write") or 0),
+            "reasoning": 0,
+            "totalTokens": int(u.get("total") or 0),
+        }
+        out_u["cost"] = _compute_cost(out_u, cfg.get("cost") or {})
+        return out_u
+
+    def _on_event(ev: StreamEvent) -> None:
+        if on_delta is None:
+            return
+        if ev.kind == "thinking" and ev.text:
+            on_delta("reasoning", ev.text, "")
+        elif ev.kind == "text_delta" and ev.text:
+            on_delta("content", ev.text, "")
+        elif ev.kind == "tool_start" and ev.tool_call is not None:
+            on_delta("tool_name", ev.tool_call.name, ev.tool_call.id)
+
+    try:
+        conn.request("POST", target, body=raw_body, headers=headers)
+        if cancel_event is not None:
+            wait_st = _wait_sock_or_cancel(conn.sock, cancel_event, deadline, CHUNK_READ_TIMEOUT)
+            if wait_st != "ok":
+                return {}, wait_st
+        if conn.sock is not None:
+            conn.sock.settimeout(min(float(CHUNK_READ_TIMEOUT), max(1.0, deadline - time.monotonic())))
+        resp = conn.getresponse()
+        ctype = (resp.getheader("Content-Type") or "").lower()
+        if resp.status >= 400:
+            err_body = resp.read(2048).decode("utf-8", errors="replace").strip()
+            return {}, f"HTTP {resp.status}: {err_body[:240]}"
+
+        if "text/event-stream" not in ctype:
+            raw_json = resp.read().decode("utf-8", errors="replace")
+            doc = json.loads(raw_json)
+            res = anthropic_adapter.parse_json_response(doc, default_model=llm_cfg.model)
+            if res.thinking and on_delta:
+                on_delta("reasoning", res.thinking, "")
+            if res.text and on_delta:
+                on_delta("content", res.text, "")
+            for tc in res.tool_calls:
+                if on_delta:
+                    on_delta("tool_name", tc.name, tc.id)
+        else:
+            res = anthropic_adapter.parse_sse_stream(
+                resp,
+                default_model=llm_cfg.model,
+                on_event=_on_event,
+                cancel_event=cancel_event,
+                deadline=deadline,
+            )
+    except LLMError as exc:
+        if exc.kind == "paused":
+            partial = exc.partial_result
+            return (
+                {
+                    "content": partial.text if partial else "",
+                    "reasoning": partial.thinking if partial else "",
+                    "tool_calls": [],
+                    "usage": _convert_usage(partial.usage if partial else {}),
+                    "stop_reason": partial.stop_reason if partial else "",
+                    "duration_ms": round(runlog.ms_since(t0), 1),
+                    "raw_stream": partial.raw_stream if partial else "",
+                },
+                "PAUSED",
+            )
+        if exc.kind == "transport":
+            return {}, "TIMED_OUT"
+        return {}, str(exc)
+    except TimeoutError:
+        return {}, "TIMED_OUT"
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return {}, f"{exc.__class__.__name__}: {exc}"
+    finally:
+        conn.close()
+
+    return {
+        "content": res.text,
+        "reasoning": res.thinking,
+        "tool_calls": [tc.as_openai_dict() for tc in res.tool_calls],
+        "usage": _convert_usage(res.usage),
+        "stop_reason": res.stop_reason,
+        "duration_ms": round(runlog.ms_since(t0), 1),
+        "raw_stream": res.raw_stream,
+    }, ""
+
+
 def _http_stream_turn(
     cfg: dict[str, Any],
     payload: dict[str, Any],
@@ -458,7 +614,15 @@ def _http_stream_turn(
     on_delta: Callable[[str, str, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """发一轮 OpenAI-compatible SSE 请求，返回 `(turn_result, error)`。"""
+    """发一轮直连 SSE 请求（OpenAI 兼容或 Anthropic 原生），返回 `(turn_result, error)`。"""
+    if normalize_api(cfg.get("api")) == ANTHROPIC_API:
+        return _http_stream_turn_anthropic(
+            cfg,
+            payload,
+            deadline=deadline,
+            on_delta=on_delta,
+            cancel_event=cancel_event,
+        )
     if cancel_event is not None and cancel_event.is_set():
         return {}, "PAUSED"
     parsed = urlsplit(cfg["url"])

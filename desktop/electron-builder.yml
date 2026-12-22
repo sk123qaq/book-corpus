@@ -1,0 +1,32 @@
+appId: io.github.bookcorpus.desktop
+productName: Book Corpus
+copyright: Copyright © 2026 book-corpus
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - package.json
+  - src/**/*
+  - resources/**/*
+extraResources:
+  - from: stage/runtime
+    to: runtime
+linux:
+  target:
+    - AppImage
+  category: Education;Office
+  icon: resources/icon.png
+  artifactName: book-corpus-${version}-${arch}.${ext}
+  executableName: book-corpus
+  synopsis: 本地电子书库与阅读问答桌面应用
+win:
+  target:
+    - nsis
+  icon: resources/icon.png
+  artifactName: book-corpus-Setup-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Book Corpus

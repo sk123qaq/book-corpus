@@ -15,7 +15,6 @@ CLI:
 
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -32,10 +31,14 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
+SRC_DIR = HERE.parent.parent / "src"
+for path in (str(SRC_DIR), str(HERE)):
+    if path not in sys.path:
+        sys.path.insert(0, path)
 
 from context import build_paths as _build_demo_paths
+
+from bookcorpus.platform import lock as platform_lock
 
 _DEFAULT_PATHS = _build_demo_paths()
 DEFAULT_ROOT = _DEFAULT_PATHS.runlog_dir
@@ -178,15 +181,14 @@ def _atomic_write(path, text):
 def _append_locked(path, text):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with LOCK_PATH.open("a+", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            with path.open("a", encoding="utf-8") as fh:
-                fh.write(text)
-                fh.flush()
-                os.fsync(fh.fileno())
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
+    with (
+        LOCK_PATH.open("a+", encoding="utf-8") as lock,
+        platform_lock.lock_fileobj(lock),
+        path.open("a", encoding="utf-8") as fh,
+    ):
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def _read_jsonl(path):

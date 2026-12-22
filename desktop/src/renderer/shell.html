@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Book Corpus</title>
+  <link rel="icon" type="image/svg+xml" href="../../resources/icon.svg" />
+  <link rel="stylesheet" href="./shell.css" />
+</head>
+<body>
+  <!-- 左侧 56px 极简图标轨道（1.5px Lucide 风格线性 SVG） -->
+  <aside class="rail" aria-label="主导航">
+    <div class="rail-group">
+      <button class="rail-logo" id="btn-workspace" title="书库工作区（Ctrl+,）" aria-label="书库工作区">
+        <img src="../../resources/icon.svg" alt="" aria-hidden="true" />
+      </button>
+      <div class="rail-divider"></div>
+      <nav class="rail-group" id="nav-tabs" aria-label="功能视图">
+        <button class="rail-btn" data-tab="home" title="首页 (Ctrl+1)" aria-label="首页">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>
+          </svg>
+        </button>
+        <button class="rail-btn" data-tab="search" title="找一段 (Ctrl+2)" aria-label="找一段">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+          </svg>
+        </button>
+        <button class="rail-btn" data-tab="reading" title="翻开书 (Ctrl+3)" aria-label="翻开书">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 5a2 2 0 0 1 2-2h6v18H4a2 2 0 0 1-2-2Z"/><path d="M22 5a2 2 0 0 0-2-2h-6v18h6a2 2 0 0 0 2-2Z"/>
+          </svg>
+        </button>
+        <button class="rail-btn" data-tab="daily" title="往期日课 (Ctrl+4)" aria-label="往期日课">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>
+          </svg>
+        </button>
+        <button class="rail-btn" data-tab="ops" title="操作台 (Ctrl+5)" aria-label="操作台">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--rail-bg)"/><circle cx="15" cy="17" r="2.2" fill="var(--rail-bg)"/>
+          </svg>
+        </button>
+      </nav>
+    </div>
+
+    <div class="rail-spine-text" aria-hidden="true">书库</div>
+
+    <div class="rail-group">
+      <button class="rail-btn" id="btn-import" title="导入电子书 (Ctrl+O)" aria-label="导入电子书">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>
+        </svg>
+      </button>
+      <button class="rail-btn" id="btn-settings" title="设置与环境体检 (Ctrl+,)" aria-label="设置与环境体检">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+        </svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- 右侧主舞台 -->
+  <div class="stage">
+    <!-- 冷启动加载遮罩 -->
+    <div class="loading-stage" id="loading-stage" hidden>
+      <span class="loading-mark">
+        <img src="../../resources/icon.svg" alt="" aria-hidden="true" />
+      </span>
+      <div class="loading-brand">Book Corpus</div>
+      <div class="spinner"></div>
+      <div class="loading-text" id="loading-text">正在启动服务…</div>
+    </div>
+
+    <!-- 首次启动：居中双栏精装迎宾卡 -->
+    <main class="overlay wizard-overlay" id="wizard-overlay" hidden>
+      <div class="wizard-card">
+        <aside class="wiz-aside">
+          <div>
+            <div class="wiz-brand">
+              <span class="wiz-brand-mark">
+                <img src="../../resources/icon.svg" alt="" aria-hidden="true" />
+              </span>
+              <div>
+                <div class="wiz-brand-title">Book Corpus</div>
+                <div class="wiz-brand-sub">个人电子书库</div>
+              </div>
+            </div>
+
+            <div class="wiz-timeline">
+              <div class="wiz-step-item" id="wiz-chip-1">
+                <span class="wiz-step-dot" id="wiz-dot-1">1</span>
+                <div>
+                  <div class="wiz-step-title">选择书库位置</div>
+                  <div class="wiz-step-sub">新建目录或接入已有书库</div>
+                </div>
+              </div>
+              <div class="wiz-step-item" id="wiz-chip-2">
+                <span class="wiz-step-dot" id="wiz-dot-2">2</span>
+                <div>
+                  <div class="wiz-step-title">连接 AI（可选）</div>
+                  <div class="wiz-step-sub">兼容 OpenAI 与 Anthropic</div>
+                </div>
+              </div>
+              <div class="wiz-step-item" id="wiz-chip-3">
+                <span class="wiz-step-dot" id="wiz-dot-3">3</span>
+                <div>
+                  <div class="wiz-step-title">导入第一本书</div>
+                  <div class="wiz-step-sub">拖入电子书即可拆章</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="wiz-aside-foot">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+            <span>电子书与索引全部留在本地</span>
+          </div>
+        </aside>
+
+        <section class="wiz-main">
+          <!-- Step 1 -->
+          <div id="wiz-step-1">
+            <h1 class="wiz-heading">设置你的本地书库</h1>
+            <p class="wiz-lead">选择新建一个书库文件夹，或直接打开电脑上已有的书库。</p>
+
+            <div class="choice-grid">
+              <button type="button" class="choice-card is-selected" id="wiz-mode-new">
+                <span class="choice-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                </span>
+                <span class="choice-title">新建个人书库</span>
+                <span class="choice-desc">创建标准书库结构，可附带样书体验</span>
+              </button>
+              <button type="button" class="choice-card" id="wiz-mode-open">
+                <span class="choice-icon">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                </span>
+                <span class="choice-title">打开已有书库</span>
+                <span class="choice-desc">接入包含 books.toml 的现有目录</span>
+              </button>
+            </div>
+
+            <div id="wiz-new-panel">
+              <div class="field">
+                <label for="wiz-root-input">存放目录</label>
+                <div class="row-inline">
+                  <input id="wiz-root-input" type="text" style="flex: 1;" />
+                  <button type="button" class="btn" id="wiz-browse-new">更改…</button>
+                </div>
+              </div>
+              <label class="switch-row">
+                <span class="switch-text">
+                  <span class="switch-title">装入样书《阿Q正传》</span>
+                  <span class="switch-desc">自动建好检索索引，打开即可试读和搜索</span>
+                </span>
+                <span class="switch">
+                  <input id="wiz-sample-check" type="checkbox" checked />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </span>
+              </label>
+            </div>
+
+            <div id="wiz-open-panel" hidden>
+              <div class="drop-box drop-box-compact" id="wiz-open-trigger">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ink-2);"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                <div style="font-weight: 600;">点击选择电脑上的书库目录</div>
+                <div class="switch-desc">目录内需包含 books.toml 清单文件</div>
+              </div>
+            </div>
+
+            <div class="diag-box" id="wiz-step1-msg" hidden></div>
+          </div>
+
+          <!-- Step 2 -->
+          <div id="wiz-step-2" hidden>
+            <h1 class="wiz-heading">连接 AI 助手（可选）</h1>
+            <p class="wiz-lead">仅用于「找一段」带引文问答与伴读；跳过仍可离线阅读和全文检索。</p>
+
+            <div class="provider-grid" id="wiz-provider-grid">
+              <button type="button" class="provider-pill is-selected" data-preset="anthropic"><span>Claude</span><span class="provider-tag">Anthropic</span></button>
+              <button type="button" class="provider-pill" data-preset="openai"><span>OpenAI</span><span class="provider-tag">GPT</span></button>
+              <button type="button" class="provider-pill" data-preset="deepseek"><span>DeepSeek</span><span class="provider-tag">深度求索</span></button>
+              <button type="button" class="provider-pill" data-preset="ollama"><span>Ollama</span><span class="provider-tag">本地</span></button>
+              <button type="button" class="provider-pill" data-preset="custom-openai"><span>自定义</span><span class="provider-tag">兼容/中转</span></button>
+            </div>
+
+            <div class="field-grid">
+              <div class="field">
+                <label for="wiz-model">模型名称</label>
+                <input id="wiz-model" type="text" placeholder="claude-sonnet-4-20250514" />
+              </div>
+              <div class="field">
+                <label for="wiz-key">API Key（本机加密存储）</label>
+                <input id="wiz-key" type="password" placeholder="sk-..." />
+              </div>
+            </div>
+
+            <details class="adv-details" id="wiz-adv-details">
+              <summary>
+                <span>高级连接选项（协议、Base URL）</span>
+                <span style="font-size: 11px; color: var(--ink-muted);">展开</span>
+              </summary>
+              <div class="field-grid">
+                <div class="field">
+                  <label for="wiz-api">接口协议</label>
+                  <select id="wiz-api">
+                    <option value="anthropic-messages">Anthropic 原生 (/v1/messages)</option>
+                    <option value="openai-completions">OpenAI 兼容 (/chat/completions)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="wiz-base-url">Base URL</label>
+                  <input id="wiz-base-url" type="text" placeholder="https://api.anthropic.com" />
+                </div>
+                <div class="field full">
+                  <label for="wiz-session">会话头 x-opencode-session（OpenCode Go 必填，须稳定不变）</label>
+                  <input id="wiz-session" type="text" placeholder="ses_…（留空：保存时自动生成固定值）" />
+                </div>
+              </div>
+            </details>
+
+            <div class="diag-box" id="wiz-step2-msg" hidden></div>
+          </div>
+
+          <!-- Step 3 -->
+          <div id="wiz-step-3" hidden>
+            <h1 class="wiz-heading">放入第一本书（可选）</h1>
+            <p class="wiz-lead">支持 EPUB、文本 PDF、DOCX、MOBI、AZW3、TXT 与 Markdown，开箱自动拆章。</p>
+
+            <div class="drop-box" id="wiz-drop-box">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color: var(--ink-2);"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <div style="font-weight: 600;">拖入电子书文件，或点击选择</div>
+              <div class="switch-desc">文件会安全复制到书库收件箱，不改动原始文件</div>
+            </div>
+            <div class="diag-box" id="wiz-step3-msg" hidden></div>
+          </div>
+
+          <!-- 底部统一操作栏 -->
+          <div class="wiz-actions" id="wiz-actions-1">
+            <span class="switch-desc">随时可在设置中切换或新建书库</span>
+            <button type="button" class="btn btn-primary" id="wiz-create-btn">创建书库并继续</button>
+          </div>
+          <div class="wiz-actions" id="wiz-actions-2" hidden>
+            <button type="button" class="btn btn-ghost" id="wiz-skip-ai">暂不配置，跳过</button>
+            <div class="row-inline">
+              <button type="button" class="btn" id="wiz-test-ai">测试连接</button>
+              <button type="button" class="btn btn-primary" id="wiz-save-ai">保存并下一步</button>
+            </div>
+          </div>
+          <div class="wiz-actions" id="wiz-actions-3" hidden>
+            <span class="switch-desc">之后也可随时把书拖进主窗口</span>
+            <button type="button" class="btn btn-primary" id="wiz-finish">进入书库</button>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- 设置与环境体检中心（双栏） -->
+    <main class="overlay" id="settings-overlay" hidden>
+      <div class="settings-layout">
+        <aside class="settings-nav">
+          <div>
+            <div class="settings-title">
+              <h2>设置与体检</h2>
+              <div class="muted mono" id="set-nav-ws">未选择书库</div>
+            </div>
+            <div class="snav-list" id="settings-nav-list">
+              <button type="button" class="snav-btn is-active" data-pane="workspace">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+                <span>书库与常规</span>
+              </button>
+              <button type="button" class="snav-btn" data-pane="ai">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2m6-2v2M9 20v2m6-2v2M2 9h2m-2 6h2M20 9h2m-2 6h2"/></svg>
+                <span>AI 模型与密钥</span>
+              </button>
+              <button type="button" class="snav-btn" data-pane="doctor">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                <span>环境体检</span>
+              </button>
+            </div>
+          </div>
+
+          <button type="button" class="btn btn-block" id="btn-close-settings">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+            <span>返回书库</span>
+          </button>
+        </aside>
+
+        <section class="settings-body">
+          <!-- 分类 1：书库与常规 -->
+          <div class="settings-pane" id="pane-workspace">
+            <div class="pane-head">
+              <h3>书库与常规</h3>
+              <p>管理当前打开的本地书库目录，以及桌面托盘行为。</p>
+            </div>
+
+            <div class="scard">
+              <div class="scard-head">
+                <span class="scard-title">当前工作区</span>
+                <div class="row-inline">
+                  <button type="button" class="btn btn-sm" id="set-open-ws">打开已有…</button>
+                  <button type="button" class="btn btn-sm btn-primary" id="set-new-ws">新建向导</button>
+                </div>
+              </div>
+              <div class="mono ws-path" id="set-current-ws">未选择</div>
+              <div class="recent-list" id="set-recent-list"></div>
+            </div>
+
+            <div class="scard">
+              <div class="scard-head">
+                <span class="scard-title">窗口与托盘</span>
+              </div>
+              <label class="switch-row">
+                <span class="switch-text">
+                  <span class="switch-title">关闭窗口时最小化到系统托盘</span>
+                  <span class="switch-desc">后台正在拆章或建立索引时不会中断，可从托盘彻底退出</span>
+                </span>
+                <span class="switch">
+                  <input type="checkbox" id="set-tray-pref" />
+                  <span class="switch-track"><span class="switch-thumb"></span></span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 分类 2：AI 模型与密钥 -->
+          <div class="settings-pane" id="pane-ai" hidden>
+            <div class="pane-head row-between">
+              <div>
+                <h3>AI 模型与密钥</h3>
+                <p>一套配置同时驱动问答、伴读地图与自动分类，密钥本机加密存储。</p>
+              </div>
+              <span class="status-pill" id="set-key-badge">
+                <span class="dot dot-warn"></span>
+                <span>未存密钥</span>
+              </span>
+            </div>
+
+            <div class="scard">
+              <div class="scard-head">
+                <span class="scard-title">选择服务商</span>
+              </div>
+              <div class="provider-grid" id="set-provider-grid">
+                <button type="button" class="provider-pill" data-preset="anthropic"><span>Claude</span><span class="provider-tag">Anthropic</span></button>
+                <button type="button" class="provider-pill" data-preset="openai"><span>OpenAI</span><span class="provider-tag">GPT</span></button>
+                <button type="button" class="provider-pill" data-preset="deepseek"><span>DeepSeek</span><span class="provider-tag">深度求索</span></button>
+                <button type="button" class="provider-pill" data-preset="ollama"><span>Ollama</span><span class="provider-tag">本地</span></button>
+                <button type="button" class="provider-pill" data-preset="custom-openai"><span>自定义</span><span class="provider-tag">兼容/中转</span></button>
+              </div>
+
+              <div class="field-grid">
+                <div class="field">
+                  <label for="set-model">模型 ID</label>
+                  <input id="set-model" type="text" placeholder="例如 claude-sonnet-4-20250514" />
+                </div>
+                <div class="field">
+                  <label for="set-key">API Key（留空则保留原密钥）</label>
+                  <div class="row-inline">
+                    <input id="set-key" type="password" style="flex: 1;" placeholder="输入新密钥以更新…" />
+                    <button type="button" class="btn" id="set-clear-key">清除</button>
+                  </div>
+                </div>
+              </div>
+
+              <details class="adv-details" id="set-adv-details">
+                <summary>
+                  <span>高级参数（接口协议 OpenAI/Anthropic、Base URL、思考深度）</span>
+                  <span style="font-size: 11px; color: var(--ink-muted);">展开</span>
+                </summary>
+                <div class="field-grid">
+                  <div class="field">
+                    <label for="set-api">接口协议</label>
+                    <select id="set-api">
+                      <option value="openai-completions">OpenAI 兼容 (/chat/completions)</option>
+                      <option value="anthropic-messages">Anthropic 原生 (/v1/messages)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="set-thinking">思考深度</label>
+                    <select id="set-thinking">
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high">high</option>
+                      <option value="off">off</option>
+                      <option value="minimal">minimal</option>
+                      <option value="xhigh">xhigh</option>
+                      <option value="max">max</option>
+                    </select>
+                  </div>
+                  <div class="field full">
+                    <label for="set-base-url">接口地址 (Base URL)</label>
+                    <input id="set-base-url" type="text" />
+                  </div>
+                  <div class="field full">
+                    <label for="set-provider">Provider 标识</label>
+                    <input id="set-provider" type="text" />
+                  </div>
+                  <div class="field full">
+                    <label for="set-session">会话头 x-opencode-session（OpenCode Go 必填，须稳定不变）</label>
+                    <input id="set-session" type="text" placeholder="ses_…（留空：保存时自动生成固定值）" />
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="scard">
+              <div class="scard-head">
+                <span class="scard-title">扫描版 PDF OCR（可选）</span>
+              </div>
+              <div class="field">
+                <label for="set-mineru-key">MinerU API Token（仅处理纯图片扫描件时需要，留空保留原值）</label>
+                <input id="set-mineru-key" type="password" placeholder="粘贴 MinerU Token…" />
+              </div>
+            </div>
+
+            <div class="row-between">
+              <span class="switch-desc">保存后会自动更新后台服务环境变量</span>
+              <div class="row-inline">
+                <button type="button" class="btn" id="set-test-ai">测试连接</button>
+                <button type="button" class="btn btn-primary" id="set-save-ai">保存并应用</button>
+              </div>
+            </div>
+            <div class="diag-box" id="set-ai-msg" hidden></div>
+          </div>
+
+          <!-- 分类 3：环境体检 -->
+          <div class="settings-pane" id="pane-doctor" hidden>
+            <div class="pane-head row-between">
+              <div>
+                <h3>环境体检</h3>
+                <p>核查当前工作区索引、内置文档解析工具与可选系统依赖。</p>
+              </div>
+              <button type="button" class="btn btn-sm" id="set-refresh-doctor">重新体检</button>
+            </div>
+
+            <div class="format-grid" id="set-format-grid"></div>
+
+            <div class="scard">
+              <div class="scard-head">
+                <span class="scard-title">检查明细</span>
+              </div>
+              <div class="doctor-list" id="set-doctor-list"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 全局文件拖放遮罩 -->
+  <div class="drop-curtain" id="drop-curtain" hidden>
+    <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    <div class="drop-title">松手即可把电子书放进收件箱</div>
+    <div class="drop-sub">支持 EPUB / PDF / DOCX / MOBI / AZW3 / TXT / MD</div>
+  </div>
+
+  <div class="toast" id="toast" hidden>
+    <span id="toast-text"></span>
+    <button type="button" class="btn btn-sm btn-on-dark" id="toast-ops-btn" hidden>去操作台入库</button>
+  </div>
+
+  <script src="./shell.js"></script>
+</body>
+</html>

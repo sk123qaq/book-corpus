@@ -60,8 +60,68 @@ def sample_pages(pages, n=5):
     return sorted(set(picks))
 
 
+def _probe_with_pymupdf(abspath, pages, sample=5):
+    """优先用 PyMuPDF 内存灰度渲染；缺 pymupdf 时返回 None 回退 pdftoppm。"""
+    try:
+        import numpy as np
+        import pymupdf
+    except ImportError:
+        return None
+
+    out = {"relpath": os.path.relpath(abspath, ROOT), "sampled": [], "errors": []}
+    try:
+        doc = pymupdf.open(abspath)
+    except Exception as exc:
+        out["errors"].append("open %s: %s" % (type(exc).__name__, exc))
+        return out
+
+    try:
+        total_pages = len(doc)
+        for p in sample_pages(pages, sample):
+            if total_pages <= 0:
+                out["errors"].append("empty pdf")
+                break
+            idx = max(0, min(total_pages - 1, p - 1))
+            pix = doc[idx].get_pixmap(dpi=70, colorspace=pymupdf.csGRAY)
+            n_chan = max(1, int(getattr(pix, "n", 1)))
+            arr = np.frombuffer(pix.samples, dtype=np.uint8)
+            if n_chan == 1:
+                gray = arr.reshape(pix.height, pix.width).astype(np.float32) / 255.0
+            else:
+                gray = arr.reshape(pix.height, pix.width, n_chan)[:, :, 0].astype(np.float32) / 255.0
+            dark = gray < 0.62
+            ink = float(dark.mean())
+            bands_r = _bands(dark.mean(axis=1))
+            bands_c = _bands(dark.mean(axis=0))
+            out["sampled"].append(
+                {
+                    "page": p,
+                    "ink": round(ink, 4),
+                    "bands_row": bands_r,
+                    "bands_col": bands_c,
+                    "text_page": bool(MIN_INK <= ink <= MAX_INK and max(bands_r, bands_c) >= MIN_BANDS),
+                }
+            )
+    finally:
+        close_fn = getattr(doc, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    n = len(out["sampled"])
+    if n:
+        out["ink_median"] = round(statistics.median(s["ink"] for s in out["sampled"]), 4)
+        out["bands_median"] = statistics.median(max(s["bands_row"], s["bands_col"]) for s in out["sampled"])
+        out["text_page_share"] = round(sum(s["text_page"] for s in out["sampled"]) / n, 2)
+    return out
+
+
 def probe(relpath, pages, sample=5):
     abspath = os.path.join(ROOT, relpath)
+    if os.environ.get("BOOKS_PDF_PROBE_BACKEND", "").strip().lower() != "poppler":
+        fast = _probe_with_pymupdf(abspath, pages, sample)
+        if fast is not None:
+            fast["relpath"] = relpath
+            return fast
     tmp = tempfile.mkdtemp()
     out = {"relpath": relpath, "sampled": [], "errors": []}
     try:

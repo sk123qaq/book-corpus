@@ -4,6 +4,7 @@ docs_to_md.py 的 worker 在这个解释器里跑 markitdown，不碰系统 Pyth
 requirements-docs.txt 是同一份清单的人读副本；tests/test_docenv.py 对着它查漂移。
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -21,7 +22,24 @@ def venv_dir(root):
 
 
 def python(root):
+    if sys.platform == "win32":
+        return str(Path(venv_dir(root)) / "Scripts" / "python.exe")
     return str(Path(venv_dir(root)) / "bin" / "python")
+
+
+def builtin_available() -> bool:
+    """检查当前解释器是否已内置 markitdown（桌面打包态无需再建 .venv-docs）。"""
+    return importlib.util.find_spec("markitdown") is not None
+
+
+def resolved_python(root) -> str:
+    """优先使用工作区 .venv-docs；不存在但当前解释器已内置时回退 sys.executable。"""
+    py = python(root)
+    if Path(py).exists():
+        return py
+    if builtin_available():
+        return sys.executable
+    return py
 
 
 def disabled():
@@ -63,10 +81,15 @@ def create(root, packages=REQUIREMENTS, timeout=TIMEOUT):
 
 
 def versions(root, timeout=120):
-    """在 venv 里导入一遍 markitdown，返回 (ok, detail)。不装包，只验。"""
+    """在 venv（或内置运行时）里导入一遍 markitdown，返回 (ok, detail)。不装包，只验。"""
     py = python(root)
+    is_builtin = False
     if not Path(py).exists():
-        return False, f"没有 {venv_dir(root)}"
+        if builtin_available():
+            py = sys.executable
+            is_builtin = True
+        else:
+            return False, f"没有 {venv_dir(root)}"
     code = "import markitdown;print(getattr(markitdown, '__version__', '?'))"
     try:
         proc = subprocess.run([py, "-c", code], capture_output=True, text=True, timeout=timeout)
@@ -74,15 +97,16 @@ def versions(root, timeout=120):
         return False, f"导入失败：{exc}"
     if proc.returncode != 0:
         return False, f"导入失败：{_tail(proc)}"
-    return True, f"markitdown {proc.stdout.strip() or '?'}"
+    detail = f"markitdown {proc.stdout.strip() or '?'}"
+    return True, f"{detail}（内置）" if is_builtin else detail
 
 
 def ensure(root):
     """venv 在且能 import 就用，缺了才建（建 venv 900s 上限）。返回 (ok, detail)。"""
-    if Path(python(root)).exists():
-        ok, _detail = versions(root)
+    if Path(python(root)).exists() or builtin_available():
+        ok, detail = versions(root)
         if ok:
-            return True, f"{venv_dir(root)} 就绪"
+            return True, detail if builtin_available() and not Path(python(root)).exists() else f"{venv_dir(root)} 就绪"
     if disabled():
         return False, f"没有 {venv_dir(root)}，且 {DISABLE_ENV} 已禁用"
     ok, detail = create(root)

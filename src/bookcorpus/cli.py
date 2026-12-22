@@ -257,7 +257,7 @@ def _model_check(root):
 
     cfg = pimodel.load(root)
     result = pimodel.run(cfg["values"], "只回复两个字：ok", timeout=120)
-    cmd = " ".join(result["argv"])
+    cmd = " ".join(result.get("argv") or [f"direct:{result.get('api', 'openai-completions')}"])
     key = cfg["values"]["api_key_env"]
     if key and os.environ.get(key):
         cmd = cmd.replace(os.environ[key], "****")

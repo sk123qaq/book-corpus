@@ -95,3 +95,10 @@ __pycache__/
 
 # ---- README 展示动图 ----
 !/docs/assets/*.webp
+
+# ---- 桌面应用构建产物与依赖 ----
+/desktop/node_modules/
+/desktop/dist/
+/desktop/stage/
+/desktop/out/
+!/desktop/resources/icon.png

@@ -58,6 +58,131 @@ def page_size_pt(info):
     return (float(m.group(1)), float(m.group(2))) if m else (None, None)
 
 
+def _measure_with_pymupdf(abspath, row):
+    """优先用 PyMuPDF 统计文本层、字体与图片；未装 pymupdf 时返回 None 回退 Poppler。"""
+    try:
+        import pymupdf
+    except ImportError:
+        return None
+
+    try:
+        doc = pymupdf.open(abspath)
+    except Exception as exc:
+        row["errors"].append("pymupdf_open:%s" % type(exc).__name__)
+        return row
+
+    try:
+        pages = len(doc)
+        meta = getattr(doc, "metadata", None) or {}
+        row["info"] = {str(k): str(v) for k, v in meta.items() if v}
+        row["pages"] = pages
+        row["encrypted"] = "yes" if getattr(doc, "is_encrypted", False) else "no"
+        row["producer"] = str(meta.get("producer") or "")
+        row["creator"] = str(meta.get("creator") or "")
+        row["tagged"] = ""
+        row["pdf_version"] = str(meta.get("format") or "").replace("PDF ", "")
+
+        pw = ph = None
+        if pages > 0:
+            rect0 = doc[0].rect
+            pw, ph = float(rect0.width), float(rect0.height)
+        row["page_w_pt"], row["page_h_pt"] = pw, ph
+
+        if getattr(doc, "needs_pass", False):
+            row["errors"].append("encrypted_needs_pass")
+            return row
+
+        pages_txt = []
+        font_seen = set()
+        font_types = set()
+        embedded_fonts = 0
+        pages_img = {}
+        ppis = []
+        full = 0
+        colors, bpcs, types = {}, {}, {}
+
+        for pg_idx in range(pages):
+            page = doc[pg_idx]
+            txt = page.get_text("text") or ""
+            pages_txt.append(txt)
+
+            for font in page.get_fonts(full=True) or ():
+                if isinstance(font, (tuple, list)) and len(font) >= 4:
+                    xref, ext, ftype, fname = font[0], font[1], font[2], font[3]
+                    key = (xref, fname)
+                    if key not in font_seen:
+                        font_seen.add(key)
+                        if ftype:
+                            font_types.add(str(ftype))
+                        if ext and str(ext) != "n/a":
+                            embedded_fonts += 1
+
+            prect = getattr(page, "rect", None)
+            page_area_pt = (
+                float(prect.width) * float(prect.height) if prect is not None else ((pw * ph) if (pw and ph) else None)
+            )
+            for img in page.get_image_info(xrefs=True) or ():
+                if not isinstance(img, dict):
+                    continue
+                w = int(img.get("width") or 0)
+                h = int(img.get("height") or 0)
+                if w <= 0 or h <= 0:
+                    continue
+                pg_num = pg_idx + 1
+                pages_img[pg_num] = pages_img.get(pg_num, 0) + w * h
+                xppi = float(img.get("xres") or 0.0)
+                yppi = float(img.get("yres") or 0.0)
+                if xppi > 0 or yppi > 0:
+                    ppis.append((xppi + yppi) / 2.0 if (xppi > 0 and yppi > 0) else max(xppi, yppi))
+                cs = str(img.get("cs-name") or img.get("colorspace") or "unknown")
+                bpc = int(img.get("bpc") or 0)
+                colors[cs] = colors.get(cs, 0) + 1
+                if bpc:
+                    bpcs[bpc] = bpcs.get(bpc, 0) + 1
+                types["image"] = types.get("image", 0) + 1
+                if page_area_pt:
+                    bbox = img.get("bbox")
+                    area_pt = 0.0
+                    if isinstance(bbox, (tuple, list)) and len(bbox) == 4:
+                        area_pt = max(0.0, float(bbox[2]) - float(bbox[0])) * max(0.0, float(bbox[3]) - float(bbox[1]))
+                    elif xppi > 0 and yppi > 0:
+                        area_pt = (w / xppi * 72.0) * (h / yppi * 72.0)
+                    if area_pt >= 0.8 * page_area_pt:
+                        full += 1
+    finally:
+        close_fn = getattr(doc, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+    text = "\f".join(pages_txt)
+    per_page = [len(p.strip()) for p in pages_txt]
+    total = sum(per_page)
+    row["n_fonts"] = len(font_seen)
+    row["n_fonts_embedded"] = embedded_fonts
+    row["font_types"] = sorted(font_types)
+    row["text_chars"] = total
+    row["cjk_chars"] = len(CJK_RE.findall(text))
+    row["pages_with_text"] = sum(1 for n in per_page if n >= 30)
+    row["chars_per_page"] = round(total / pages, 1) if pages else None
+    row["text_page_ratio"] = round(row["pages_with_text"] / len(per_page), 3) if per_page else 0.0
+    with_text = [n for n in per_page if n >= 30]
+    row["chars_per_text_page_median"] = round(statistics.median(with_text), 1) if with_text else 0
+    row["text_head"] = re.sub(r"\s+", " ", text[:400]).strip()
+    mid = len(pages_txt) // 2
+    row["text_mid"] = re.sub(r"\s+", " ", " ".join(pages_txt[mid : mid + 2]))[:300].strip()
+
+    row["n_images"] = (sum(pages_img.values()) and len(pages_img)) or 0
+    row["image_objs"] = sum(types.values())
+    row["pages_with_image"] = len(pages_img)
+    row["full_page_images"] = full
+    row["img_page_ratio"] = round(len(pages_img) / pages, 3) if pages else 0.0
+    row["img_ppi_median"] = round(statistics.median(ppis), 1) if ppis else None
+    row["img_colors"] = colors
+    row["img_bpc"] = bpcs
+    row["img_types"] = types
+    return row
+
+
 def measure(uid, title, subj1, subj2, relpath, size):
     row = {
         "uid": uid,
@@ -72,6 +197,11 @@ def measure(uid, title, subj1, subj2, relpath, size):
     if not os.path.exists(abspath):
         row["errors"].append("missing_file")
         return row
+
+    if os.environ.get("BOOKS_PDF_CENSUS_BACKEND", "").strip().lower() != "poppler":
+        fast = _measure_with_pymupdf(abspath, row)
+        if fast is not None:
+            return fast
 
     rc, out, _err = run(["pdfinfo", abspath])
     info = parse_info(out)
