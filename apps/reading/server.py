@@ -36,12 +36,14 @@ ROUTES = [
     (re.compile(r"^/api/catalog$"), "catalog"),
     (re.compile(r"^/api/book/([A-Za-z0-9_-]+)$"), "book"),
     (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)/cached-tools$"), "chapter_cached_tools"),
+    (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)/companion$"), "chapter_companion"),
     (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)$"), "chapter"),
     (re.compile(r"^/api/assist$"), "assist"),
     (re.compile(r"^/api/assist/pin$"), "assist_pin"),
     (re.compile(r"^/api/assist/pin/([A-Za-z0-9_-]+)/(\d+)/([A-Za-z0-9_-]+)$"), "assist_unpin_full"),
     (re.compile(r"^/api/assist/pin/([A-Za-z0-9_-]+)$"), "assist_unpin"),
     (re.compile(r"^/api/chapter-map/([A-Za-z0-9_-]+)/(\d+)$"), "chapter_map"),
+    (re.compile(r"^/api/chapter-companion/([A-Za-z0-9_-]+)/(\d+)$"), "chapter_companion_gen"),
     (re.compile(r"^/api/records$"), "records"),
     (re.compile(r"^/api/asset$"), "asset"),
 ]
@@ -173,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
                 if name == "chapter_map":
                     self._post_chapter_map(match.group(1), int(match.group(2)))
                     return
+                if name == "chapter_companion_gen":
+                    self._post_chapter_companion(match.group(1), int(match.group(2)))
+                    return
                 self._json(405, {"error": "该路由不支持 POST"})
                 return
             self._error(404, "没有这个接口")
@@ -279,6 +284,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, data, head)
             elif name == "chapter_cached_tools":
                 data = self.service.cached_chapter_tools(match.group(1), int(match.group(2)))
+                if data is None:
+                    self._json(404, {"error": "没有这一章"}, head)
+                else:
+                    self._json(200, data, head)
+            elif name == "chapter_companion":
+                data = self.service.companion(match.group(1), int(match.group(2)))
                 if data is None:
                     self._json(404, {"error": "没有这一章"}, head)
                 else:
@@ -478,6 +489,32 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": "找不到章节"})
         except SourceTooLarge as exc:
             self._json(422, exc.to_dict())
+        except MissingConfigError as exc:
+            self._json(400, exc.as_payload())
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            self._json(502, {"error": str(exc)})
+        else:
+            self._json(200, result)
+
+    def _post_chapter_companion(self, uid, n):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            data = self._body(required=False)
+            force = data.get("force", False)
+            if not isinstance(force, bool):
+                raise ValueError("force 必须是布尔值")
+            model = str(data.get("model") or DEFAULT_MODEL).strip()
+            effort = str(data.get("effort") or "medium").strip().lower()
+            if not model or len(model) > 80:
+                raise ValueError("模型名非法")
+            if effort not in EFFORTS:
+                raise ValueError("reasoning_effort 只能是 %s" % "/".join(EFFORTS))
+            result = self.service.generate_companion(uid, n, force=force, model=model, effort=effort)
+        except FileNotFoundError:
+            self._json(404, {"error": "找不到章节"})
         except MissingConfigError as exc:
             self._json(400, exc.as_payload())
         except (TypeError, ValueError) as exc:

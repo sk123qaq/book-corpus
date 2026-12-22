@@ -361,30 +361,81 @@ def _normalize_chunk_refs(payload, id_prefix="", chunk=None):
                     entry["block"] = _strip_chunk_prefix(entry.get("block"), id_prefix)
 
     block_map = {block.get("id"): block for block in (chunk or []) if isinstance(block, dict)}
+    norm_texts = {bid: normalize_verbatim(blk.get("text") or "") for bid, blk in block_map.items()}
     for unit in data.get("units") or []:
         if not isinstance(unit, dict):
             continue
         source_blocks = unit.get("source_blocks") or []
         if not isinstance(source_blocks, list):
             continue
-        for quote in unit.get("quotes") or []:
+        raw_quotes = unit.get("quotes") or []
+        if not isinstance(raw_quotes, list):
+            continue
+        kept_quotes = []
+        for quote in raw_quotes:
             if not isinstance(quote, dict):
                 continue
             block_id = quote.get("block")
             text = quote.get("text")
-            if not isinstance(block_id, str) or not isinstance(text, str):
+            if not isinstance(block_id, str) or not isinstance(text, str) or not text.strip():
+                events.current().emit("quote_dropped", unit=unit.get("id"), block=str(block_id or ""), reason="empty")
                 continue
-            cited = block_map.get(block_id)
-            if cited is not None and normalize_verbatim(text) in normalize_verbatim(cited.get("text") or ""):
+            norm_q = normalize_verbatim(text)
+            if block_id in source_blocks and block_id in norm_texts and norm_q in norm_texts[block_id]:
+                kept_quotes.append(quote)
                 continue
             candidates = [
-                candidate
-                for candidate in source_blocks
-                if candidate in block_map
-                and normalize_verbatim(text) in normalize_verbatim(block_map[candidate].get("text") or "")
+                candidate for candidate in source_blocks if candidate in norm_texts and norm_q in norm_texts[candidate]
             ]
-            if len(candidates) == 1:
+            if candidates:
                 quote["block"] = candidates[0]
+                kept_quotes.append(quote)
+                continue
+            events.current().emit(
+                "quote_dropped",
+                unit=unit.get("id"),
+                block=block_id,
+                text=text[:60],
+                reason="not_verbatim",
+            )
+        if len(kept_quotes) != len(raw_quotes):
+            unit["quotes"] = kept_quotes
+            if unit.get("hard_info") is True and not kept_quotes:
+                unit["hard_info"] = False
+                unit.pop("hard_info_note", None)
+            elif unit.get("hard_info_note"):
+                norm_note = normalize_verbatim(unit.get("hard_info_note") or "")
+                if not any(norm_note in normalize_verbatim(q.get("text") or "") for q in kept_quotes):
+                    unit.pop("hard_info_note", None)
+
+    if isinstance(data.get("terms"), list):
+        kept_terms = []
+        for term in data.get("terms") or []:
+            if not isinstance(term, dict):
+                continue
+            t_bid = term.get("source_block", term.get("block_id"))
+            t_quote = term.get("quote")
+            if not isinstance(t_bid, str) or not isinstance(t_quote, str) or not t_quote.strip():
+                events.current().emit("term_dropped", term=str(term.get("term") or ""), reason="empty")
+                continue
+            norm_tq = normalize_verbatim(t_quote)
+            if t_bid in norm_texts and norm_tq in norm_texts[t_bid]:
+                kept_terms.append(term)
+                continue
+            match_bid = next((bid for bid, btxt in norm_texts.items() if norm_tq in btxt), None)
+            if match_bid:
+                term["source_block"] = match_bid
+                term.pop("block_id", None)
+                kept_terms.append(term)
+                continue
+            events.current().emit(
+                "term_dropped",
+                term=str(term.get("term") or ""),
+                block=t_bid,
+                text=t_quote[:60],
+                reason="not_verbatim",
+            )
+        data["terms"] = kept_terms
 
     for unit in data.get("units") or []:
         if not isinstance(unit, dict) or unit.get("hard_info") is not True:

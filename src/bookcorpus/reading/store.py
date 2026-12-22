@@ -208,6 +208,27 @@ class Store:
         self._write(self.chapter_map_path(uid, n), json.dumps(payload, ensure_ascii=False, indent=1))
         return payload
 
+    # ---- 三态伴读稿（companion.json） ----------------------------------
+    def companion_path(self, uid, n):
+        return os.path.join(self.pack_dir(uid, n), "companion.json")
+
+    def companion(self, uid, n, source_sha=None):
+        doc = self._read_json(self.companion_path(uid, n))
+        if not isinstance(doc, dict):
+            return None
+        if _payload_stale(doc, source_sha):
+            copy = dict(doc)
+            copy["stale"] = True
+            return copy
+        return doc
+
+    def save_companion(self, uid, n, payload):
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["block_version"] = BLOCK_VERSION
+        self._write(self.companion_path(uid, n), json.dumps(payload, ensure_ascii=False, indent=2))
+        return payload
+
     # ---- 全章书型工具缓存（chapter_tools/<key>.json） ------------------
     def chapter_tool_path(self, uid, n, key):
         safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(key or "tool")).strip("_") or "tool"

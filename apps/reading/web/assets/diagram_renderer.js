@@ -182,31 +182,56 @@
     return RD.esc ? RD.esc(s) : String(s == null ? '' : s);
   }
 
+  let _blockLookup = null;
+
+  function setBlockLookup(fn) {
+    _blockLookup = typeof fn === 'function' ? fn : null;
+  }
+
+  function resolveAnchorMeta(bid) {
+    if (!_blockLookup || !bid) return null;
+    try {
+      return _blockLookup(bid) || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function anchorTitle(bid, idx) {
+    const meta = resolveAnchorMeta(bid);
+    if (!meta) return '第 ' + (idx + 1) + ' 处原文 · 点击定位';
+    const parts = [];
+    if (meta.section) parts.push('§ ' + meta.section);
+    if (meta.pct != null) parts.push('全文 ' + meta.pct + '%');
+    const head = parts.length ? parts.join(' · ') : ('第 ' + (idx + 1) + ' 处原文');
+    return meta.quote ? head + ' — “' + meta.quote + '”' : head + ' · 点击定位原文';
+  }
+
   function renderAnchorPills(blocks, maxCount) {
     const list = Array.isArray(blocks) ? blocks.filter(Boolean) : [];
     if (!list.length) return '';
     const cap = maxCount && maxCount > 0 ? maxCount : list.length;
-    const pill = (b) =>
+    const pill = (b, idx) =>
       '<button type="button" class="blk-anchor" data-jump="' +
       esc(b) +
-      '" title="点击定位原文 ' +
-      esc(b) +
-      '">↗ ' +
-      esc(b) +
+      '" title="' +
+      esc(anchorTitle(b, idx)) +
+      '" aria-label="' +
+      esc(anchorTitle(b, idx)) +
+      '">' +
+      (idx + 1) +
       '</button>';
-    if (list.length <= cap) return list.map(pill).join(' ');
-    const head = list.slice(0, cap).map(pill).join(' ');
+    if (list.length <= cap) return list.map((b, i) => pill(b, i)).join(' ');
+    const head = list.slice(0, cap).map((b, i) => pill(b, i)).join(' ');
     const rest = list.slice(cap);
     return (
       head +
       ' <button type="button" class="blk-anchor blk-anchor-more" data-expand-anchors title="展开其余 ' +
       rest.length +
-      ' 个块号：' +
-      esc(rest.join(', ')) +
-      '">+' +
+      ' 处原文定位">+' +
       rest.length +
       '</button><span class="blk-anchor-extra" hidden>' +
-      rest.map(pill).join(' ') +
+      rest.map((b, i) => pill(b, cap + i)).join(' ') +
       '</span>'
     );
   }
@@ -5351,6 +5376,49 @@
     return report;
   }
 
+  let _anchorTipEl = null;
+
+  function ensureAnchorTip() {
+    if (typeof document === 'undefined') return null;
+    if (_anchorTipEl && document.body.contains(_anchorTipEl)) return _anchorTipEl;
+    _anchorTipEl = document.createElement('div');
+    _anchorTipEl.className = 'anchor-tip-popover';
+    _anchorTipEl.setAttribute('role', 'tooltip');
+    _anchorTipEl.hidden = true;
+    document.body.appendChild(_anchorTipEl);
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && _anchorTipEl) _anchorTipEl.hidden = true;
+    });
+    return _anchorTipEl;
+  }
+
+  function showAnchorTip(btn) {
+    const bid = btn.getAttribute('data-jump');
+    const meta = resolveAnchorMeta(bid);
+    if (!meta) return;
+    const tip = ensureAnchorTip();
+    if (!tip) return;
+    tip.innerHTML =
+      '<div class="anchor-tip-head">' +
+        '<span>' + esc(meta.section ? ('§ ' + meta.section) : '原文位置') + '</span>' +
+        (meta.pct != null ? '<span class="anchor-tip-pct">' + esc(meta.pct) + '%</span>' : '') +
+      '</div>' +
+      (meta.quote ? '<div class="anchor-tip-quote">“' + esc(meta.quote) + '”</div>' : '') +
+      '<div class="anchor-tip-foot">点击跳转定位</div>';
+    tip.hidden = false;
+    const r = btn.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    let top = r.top - tr.height - 8;
+    if (top < 8) top = r.bottom + 8;
+    const left = Math.max(8, Math.min(window.innerWidth - tr.width - 8, r.left + r.width / 2 - tr.width / 2));
+    tip.style.top = top + 'px';
+    tip.style.left = left + 'px';
+  }
+
+  function hideAnchorTip() {
+    if (_anchorTipEl) _anchorTipEl.hidden = true;
+  }
+
   function bindStageInteractions(rootEl, onFocusBlock, optsOrZoom) {
     if (!rootEl) return;
     const opts = typeof optsOrZoom === 'function' ? { onZoomRequest: optsOrZoom } : optsOrZoom || {};
@@ -5398,6 +5466,14 @@
     bindCardFilter('[data-lineage-bar]', 'data-lineage-filter', '.lineage-card[data-lineage-group]', 'data-lineage-group', '.lineage-filter-empty');
     bindCardFilter('[data-decision-bar]', 'data-decision-filter', '.decision-card[data-decision-group]', 'data-decision-group', '.lineage-filter-empty');
     bindCardFilter('[data-quad-bar]', 'data-quad-filter', '.quad-narrow-card[data-quad-pos]', 'data-quad-pos', '');
+
+    rootEl.querySelectorAll('.blk-anchor[data-jump]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => showAnchorTip(btn));
+      btn.addEventListener('mouseleave', hideAnchorTip);
+      btn.addEventListener('focus', () => showAnchorTip(btn));
+      btn.addEventListener('blur', hideAnchorTip);
+      btn.addEventListener('click', hideAnchorTip);
+    });
 
     rootEl.querySelectorAll('[data-jump]').forEach((el) => {
       el.addEventListener('click', (e) => {
@@ -5922,7 +5998,7 @@
                   '<span class="tree-leaf-txt">' +
                   esc(node.summary || node.id) +
                   '</span>' +
-                  (target ? '<span class="tree-leaf-ref">' + esc(target) + '</span>' : '') +
+                  (target ? '<span class="tree-leaf-ref" aria-hidden="true">↗</span>' : '') +
                   '</button>'
                 );
               })
@@ -5939,5 +6015,6 @@
     renderChapterMapTree,
     openZoomModal,
     runCollisionAudit,
+    setBlockLookup,
   };
 })();

@@ -392,21 +392,22 @@ EXTENSION_PROMPT_SPECS: dict[str, dict[str, str]] = {
     },
     "compare_context": {
         "blueprint": "extension_dossier",
-        "title": "多史家视角对照",
+        "title": "他书对照",
         "instruction": (
-            '输出严格 JSON：{"blueprint":"extension_dossier","caption":"≤18字史学对照题",'
-            '"reading_note":"≤40字史料视角提醒","summary":"2句多视角摘要",'
+            '输出严格 JSON：{"blueprint":"extension_dossier","caption":"≤18字他书对照题",'
+            '"reading_note":"≤40字对照提示","summary":"2句总体印证与分歧摘要",'
             '"sections":['
-            '{"id":"historiography","title":"史观与归因对撞","items":[{"stance":"立场方/学派","title":"≤18字核心论断",'
-            '"body":"≤70字核心说法与隐含前提/局限","blocks":["B01"],"source":"原文"}]},'
-            '{"id":"blindspots","title":"作者视角与史料盲区","items":[{"title":"≤18字盲区/偏重焦点",'
-            '"body":"≤70字指出本章史料偏重与省略的声音","blocks":["B01"],"source":"原文|补充"}]},'
-            '{"id":"world_anchors","title":"同代世界史横向锚点","items":[{"title":"≤20字精确年份与域外坐标",'
-            '"body":"≤70字横向对照意义","blocks":["B01"],"source":"补充"}]}'
+            '{"id":"cross_books","title":"他书印证与分歧","items":[{"stance":"印证|补充|分歧","title":"《书名》：≤16字要点",'
+            '"body":"≤85字对照该书摘录与本章表述的异同（只引用上方已召回他书，严禁编造书名或年份）","blocks":["B01"],"source":"补充"}]},'
+            '{"id":"blindspots","title":"本章视角边界与未展开处","items":[{"title":"≤18字边界/偏重焦点",'
+            '"body":"≤75字指出本章史料偏重、未展开的视角或局限","blocks":["B01"],"source":"原文|补充"}]}'
             "]}\n"
-            "要求：三段总计严格控制在 6–9 条（分区一 3–4 条、分区二 1–2 条、分区三 2–3 条），"
-            "严禁塞入普通章内事实复述或流水账；"
-            '同代世界史锚点必须保证年份准确，且 source 为"补充"时 body 开头禁止重复写"补充："二字。'
+            "要求：\n"
+            "1. 只能引用下方「本地书库召回的他书摘录」中实际出现的书名与内容做对照；"
+            "严禁凭记忆编造未召回的书目或史家观点。\n"
+            "2. 若下方未提供任何他书摘录（无命中或索引缺失），cross_books 必须返回空数组 []，"
+            "并在 reading_note 如实说明。\n"
+            '3. 当 source 为"补充"时，body 开头禁止重复写"补充："或"补充对照："。'
         ),
     },
     "concept_glossary": {
@@ -554,9 +555,10 @@ EXTENSION_PROMPT_SPECS: dict[str, dict[str, str]] = {
 
 BLUEPRINT_GUIDANCE: dict[str, str] = {
     "parallel_timeline": (
-        "专项约束（多线平行时间轴）：\n"
-        "- lanes 必须按并行的历史行为体、阵营或地区划分（2–4 条），"
-        "严禁把“作者评说/后世议论”当成一条时间行塞进年表中间。\n"
+        "专项约束（时间轴，单/多线自适应）：\n"
+        '- lanes 为 1–4 条：单主线章节直接用 1 条（如 ["主线"]），'
+        "确实存在多方并行时再按行为体、阵营或地区拆成 2–4 条，严禁为了凑多线而硬拆；\n"
+        "- 严禁把“作者评说/后世议论”当成一条时间行塞进年表中间。\n"
         "- 每行必须给出整数 sort_year（公元前用负数，例如 -221）与展示 time，并严格按时间从早到晚排列。\n"
         "- 史家评断或后世影响统一放在可选末尾 aftermath 数组，不要破坏时间线顺次。"
     ),
@@ -828,6 +830,9 @@ def prompt_for_extension(
     scope: str = "selection",
     covered_blocks: int = 0,
     sampled: bool = False,
+    external_context: str = "",
+    external_empty: bool = False,
+    external_reason: str = "",
 ) -> list[dict[str, str]]:
     """构建书型专属扩展动作的 JSON 结构化 Prompt。"""
     spec = EXTENSION_PROMPT_SPECS[action]
@@ -867,6 +872,14 @@ def prompt_for_extension(
         if context_text:
             user += f"\n相邻上下文：\n{context_text}\n"
         user += f"\n重点原文：\n{selected_text}" if selected_text else "\n请围绕上述章节片段输出卡片。"
+    if external_context:
+        user += f"\n\n【本地书库召回的他书摘录（仅供对照，严禁捏造列表以外的书名或作者）】\n{external_context}"
+    elif external_empty:
+        reason_txt = external_reason or "本地书库未命中相关他书段落"
+        user += (
+            f"\n\n【本地书库召回结果：{reason_txt}】\n"
+            "严禁编造其他史家或书目；cross_books 必须留空 []，仅梳理本章自身的视角边界。"
+        )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 

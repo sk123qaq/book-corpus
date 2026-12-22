@@ -84,7 +84,7 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
         adler_category="3. 历史书",
         goal="多线并行时空对照、权力阵营拆解、历史因果演进与跨史家视角比对",
         blueprints=(
-            BlueprintHint("parallel_timeline", "多线平行时间轴", "同一时期不同行为体、阵营或地区并置对照"),
+            BlueprintHint("parallel_timeline", "时间轴", "按时间顺次梳理本章节点；多方并行时自动分泳道对照"),
             BlueprintHint("power_hierarchy", "权力与阵营结构", "拆解中枢、派系、盟友、敌对与制度约束"),
             BlueprintHint("spatial_route", "地理与空间态势", "展示真实地理方位、行军动线与地缘格局"),
             BlueprintHint("historical_causality", "历史因果演进图", "拆解深层结构、触发事件、催化机制与转折"),
@@ -98,8 +98,8 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
             ),
             ExtensionHint(
                 "compare_context",
-                "多史家视角对照",
-                "三段式对照史观归因、史料盲区与同代世界史锚点",
+                "他书对照",
+                "检索本地书库其他书的相关段落，对照印证、分歧与本章视角边界",
                 cross_search=True,
             ),
         ),

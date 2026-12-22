@@ -193,7 +193,7 @@ def test_reading_open_and_go_search_bridge(reading_root: Path):
         assert "本书查这段" not in chapter_js
         assert 'data-action="search-book"' not in chapter_js
         assert "全库查这段" not in chapter_js
-        assert "跨书找相关 ↗" in chapter_js
+        assert "他书提及 ↗" in chapter_js
         assert "mode', 'related'" in chapter_js
         assert "exclude', UID" in chapter_js
 
