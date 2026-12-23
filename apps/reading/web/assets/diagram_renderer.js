@@ -816,6 +816,7 @@
       '<button type="button" class="lineage-zoom-inline" data-bp-zoom title="宽屏全览条件决策树">全览图谱 ⤢</button>' +
       '</div>';
 
+    const stripLeadIf = (s) => String(s || '').replace(/^(?:如果|倘若|若是|若)\s*/, '').trim() || String(s || '');
     const cards = ordered
       .map((n) => {
         const grp = groupOf(n.role);
@@ -825,7 +826,7 @@
           ? '<div class="decision-cond-in">' +
             ins
               .slice(0, 2)
-              .map((ic) => '<span class="decision-if-pill">如果「' + esc(ic.label) + '」← ' + esc(ic.peer) + '</span>')
+              .map((ic) => '<span class="decision-if-pill">如果「' + esc(stripLeadIf(ic.label)) + '」← ' + esc(ic.peer) + '</span>')
               .join('') +
             '</div>'
           : '';
@@ -838,7 +839,7 @@
                   '<span class="decision-branch-pill role-' +
                   esc(oc.role) +
                   '">若「' +
-                  esc(oc.label) +
+                  esc(stripLeadIf(oc.label)) +
                   '」→ ' +
                   esc(oc.peer) +
                   '</span>'
@@ -3904,8 +3905,23 @@
   }
 
   function renderRelationGraphHtml(payload, options) {
-    const nodes = (payload.data && payload.data.nodes) || [];
-    const rawEdges = (payload.data && payload.data.edges) || [];
+    const rawData = payload.data || {};
+    if (String(rawData.mode || '').toLowerCase() === 'not_applicable') {
+      const reason =
+        rawData.not_applicable_reason ||
+        rawData.reason ||
+        payload.summary ||
+        '本章属抒情诗、意象拼贴或非叙事议论散文，缺乏真实互动的人物关系网。';
+      return (
+        '<div class="lineage-na" data-qa-target="relation-na">' +
+        '<strong>本章无显著互动人物关系网</strong>' +
+        '<p>' +
+        esc(reason) +
+        '</p></div>'
+      );
+    }
+    const nodes = rawData.nodes || [];
+    const rawEdges = rawData.edges || [];
     if (!nodes.length) return '<div class="wb-sub">暂无人物关系数据</div>';
     const wideMode = Boolean(options && options.wide);
     const hasCamps = nodes.some((n) => String(n.camp || '').trim());

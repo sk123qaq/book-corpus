@@ -508,11 +508,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("force 必须是布尔值")
             model = str(data.get("model") or DEFAULT_MODEL).strip()
             effort = str(data.get("effort") or "medium").strip().lower()
+            read_type = str(data.get("read_type") or "").strip()
+            sub_kind = str(data.get("sub_kind") or "").strip()
             if not model or len(model) > 80:
                 raise ValueError("模型名非法")
             if effort not in EFFORTS:
                 raise ValueError("reasoning_effort 只能是 %s" % "/".join(EFFORTS))
-            result = self.service.generate_companion(uid, n, force=force, model=model, effort=effort)
+            result = self.service.generate_companion(
+                uid, n, force=force, model=model, effort=effort, read_type=read_type, sub_kind=sub_kind
+            )
         except FileNotFoundError:
             self._json(404, {"error": "找不到章节"})
         except MissingConfigError as exc:

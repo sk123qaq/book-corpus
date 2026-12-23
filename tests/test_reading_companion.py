@@ -358,14 +358,15 @@ def test_corpus_recall_real_fts_and_missing_index(tmp_path: Path):
         limit_books=5,
     )
     assert res["available"] is True
-    assert [h["uid"] for h in res["hits"]] == ["B0003", "B0002"]
+    assert [h["uid"] for h in res["hits"]] == ["B0003"]
+    assert res["filtered_out"] == 1
     assert res["hits"][0]["title"] == "明史札记"
     assert res["hits"][0]["author"] == ""  # junk domain author stripped
     assert "明史专著分析" in res["hits"][0]["excerpt"]
 
     ctx = corpus_recall.format_recall_context(res["hits"])
     assert "《明史札记》" in ctx
-    assert "《历史演义》" in ctx
+    assert "《历史演义》" not in ctx
 
 
 def test_compare_context_uses_recall_and_bypasses_legacy_cache(tmp_path: Path):
@@ -640,3 +641,757 @@ console.log(JSON.stringify(wrapped));
     )
     res = subprocess.run(["node", "-e", node_script, str(COMPANION_JS)], capture_output=True, text=True, check=True)
     assert json.loads(res.stdout) == ["军户"]
+
+
+def test_companion_prompts_and_post_tools_follow_read_type():
+    from bookcorpus.reading import book_types, companion_gen
+
+    social_prof = book_types.resolve_read_profile(["人文社科", "社会与经济"], title="置身事内")
+    assert [t["key"] for t in social_prof["post_tools"]] == ["causal_loop", "metric_chart", "compare_context"]
+    assert [t["label"] for t in social_prof["post_tools"]] == ["因果回路", "实证数据", "他书对照"]
+    assert social_prof["debunked_label"] == "误区澄清"
+
+    hist_prof = book_types.resolve_read_profile(["人文社科", "历史"], title="万历十五年")
+    assert [t["key"] for t in hist_prof["post_tools"]] == ["parallel_timeline", "compare_context"]
+    assert hist_prof["debunked_label"] == "史料辨伪"
+
+    blocks = [{"id": "B01", "text": "分税制改革改变了地方政府的财政激励。"}]
+    social_msgs = companion_gen.build_messages(
+        {"uid": "B0001", "title": "置身事内", "author": "兰小欢", "subjects": ["人文社科", "社会与经济"]},
+        {"n": 2, "title": "财税与政府行为"},
+        blocks,
+    )
+    joined_social = social_msgs[0]["content"] + "\n" + social_msgs[1]["content"]
+    assert "官制、典故" not in joined_social
+    assert "史料证伪" not in joined_social
+    assert "社会科学" in joined_social
+
+    lit_msgs = companion_gen.build_messages(
+        {"uid": "B0002", "title": "红楼梦", "author": "曹雪芹", "subjects": ["文学", "严肃文学小说"]},
+        {"n": 1, "title": "第一回"},
+        blocks,
+    )
+    joined_lit = lit_msgs[0]["content"] + "\n" + lit_msgs[1]["content"]
+    assert "严禁剧透" in joined_lit
+    assert "史料证伪" not in joined_lit
+
+
+def test_companion_js_renders_dynamic_post_tools_and_labels():
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const host = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
+const ctx = {
+  window: { RD: {} },
+  document: {
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return { setAttribute() {}, addEventListener() {} }; },
+    addEventListener() {},
+    body: { contains() { return false; }, appendChild() {} },
+  },
+  console, Math, Number, String, Array, Object, Set, Map, RegExp, setTimeout, clearTimeout,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+const clicked = [];
+const bodyEl = {
+  innerHTML: '',
+  querySelectorAll(sel) {
+    if (sel === '[data-cp-tool-idx]') {
+      return [0, 1, 2].map((i) => ({
+        getAttribute() { return String(i); },
+        addEventListener(_ev, fn) { if (i === 1) fn(); },
+      }));
+    }
+    return [];
+  },
+};
+host.querySelector = (sel) => (sel === '.cp-body-wrap' ? bodyEl : null);
+const postTools = [
+  { kind: 'diagram', key: 'causal_loop', label: '因果回路' },
+  { kind: 'diagram', key: 'metric_chart', label: '实证数据' },
+  { kind: 'extension', key: 'compare_context', label: '他书对照' },
+];
+ctx.window.RD.companion.createController({
+  container: host,
+  initialStage: 'post',
+  chapterData: {
+    blocks: [{ id: 'B01', text: '正文。' }],
+    reading_profile: {
+      read_type: 'social',
+      debunked_label: '误区澄清',
+      debunked_badge: '作者实证',
+      uncertain_label: '作者没下死话的地方',
+    },
+  },
+  companion: {
+    post: {
+      hooks: [{ kind_label: '核心观点', kind: 'primary', headline: '要点', quote: '正文。', block_id: 'B01' }],
+      debunked: [{ claim: '常见误解', finding: '实际如此', quote: '正文。', block_id: 'B01' }],
+    },
+  },
+  postTools,
+  onRunPostTool(tool) { clicked.push(tool.key); },
+});
+console.log(JSON.stringify({ html: bodyEl.innerHTML, clicked }));
+"""
+    res = subprocess.run(["node", "-e", node_script, str(COMPANION_JS)], capture_output=True, text=True, check=True)
+    data = json.loads(res.stdout)
+    assert "史料辨伪" not in data["html"]
+    assert "误区澄清" in data["html"]
+    assert "因果回路" in data["html"]
+    assert "实证数据" in data["html"]
+    assert "他书对照" in data["html"]
+    assert "时间轴" not in data["html"]
+    assert data["clicked"] == ["metric_chart"]
+
+
+def test_recall_concepts_first_and_preserves_middle_dot():
+    from bookcorpus.reading.corpus_recall import extract_chapter_queries
+
+    comp = {
+        "people": [{"name": "维克多·雨果"}, {"name": "乔治·W.布什"}],
+        "concept_terms": ["框架效应", "严父道德"],
+    }
+    social_q = extract_chapter_queries({"title": "框架的力量"}, companion=comp, read_type="social")
+    assert social_q[:2] == ["框架效应", "严父道德"]
+    assert "维克多·雨果" in social_q
+    assert "维克多" not in social_q
+    assert "乔治" not in social_q
+
+    hist_q = extract_chapter_queries({"title": "法国议会"}, companion=comp, read_type="history")
+    assert hist_q[0] == "维克多·雨果"
+
+
+def test_diagram_audit_strips_inline_bxx_from_prose():
+    from bookcorpus.reading.diagram_audit import audit_blueprint_payload
+
+    raw = {
+        "blueprint": "metric_chart",
+        "caption": "测试图【B01】",
+        "reading_note": "看这里 [B02]",
+        "summary": "议员十五分钟反转【B09】，再次表决【B44】。",
+        "data": {"mode": "not_applicable", "reason": "无实证数据", "highlights": []},
+    }
+    res = audit_blueprint_payload(raw, {"B01", "B02", "B09", "B44"}, requested_blueprint="metric_chart")
+    assert "B01" not in res["caption"]
+    assert "B02" not in res["reading_note"]
+    assert "B09" not in res["summary"]
+    assert "B44" not in res["summary"]
+
+
+def test_corpus_recall_dedups_titles_excludes_self_edition_and_gates_bm25(tmp_path: Path, monkeypatch):
+    import sqlite3
+
+    from bookcorpus.reading import corpus_recall
+    from bookcorpus.scripts import lib_fts_cjk as cjk
+
+    assert corpus_recall._norm_title("以利为利：财政关系与地方政府行为") == corpus_recall._norm_title(
+        "以利为利 财政关系与地方政府行为"
+    )
+    assert corpus_recall._norm_title("思考, 快与慢") == corpus_recall._norm_title("思考，快与慢")
+    assert corpus_recall._norm_title("对白的解剖 (二版) 副标题") == corpus_recall._norm_title("对白的解剖：别版")
+
+    idx_dir = tmp_path / "build" / "检索"
+    idx_dir.mkdir(parents=True)
+    idx_con = sqlite3.connect(idx_dir / "index.db")
+    idx_con.execute(
+        "CREATE TABLE para (id INTEGER PRIMARY KEY, path TEXT, book TEXT, line INTEGER, "
+        "chars INTEGER, tok TEXT, text TEXT)"
+    )
+    idx_con.execute("CREATE VIRTUAL TABLE para_fts USING fts5(tok, content='para', content_rowid='id')")
+    samples = [
+        (1, "books/B0002/md/01.md", "B0002", 1, 100, "分税制改革改变了中央和地方的财政分成。" * 3),
+        (2, "books/B0003/md/01.md", "B0003", 1, 100, "分税制改革改变了中央和地方的财政分成。" * 3),
+        (3, "books/B0004/md/01.md", "B0004", 1, 100, "分税制改革改变了中央和地方的财政分成。" * 3),
+        (4, "books/B0005/md/01.md", "B0005", 1, 100, "小说里偶然提到了分税制改革四个字。" * 4),
+    ]
+    for pid, pth, bk, ln, ch, tx in samples:
+        tok = cjk.index_text(tx)
+        idx_con.execute("INSERT INTO para VALUES (?, ?, ?, ?, ?, ?, ?)", (pid, pth, bk, ln, ch, tok, tx))
+        idx_con.execute("INSERT INTO para_fts(rowid, tok) VALUES (?, ?)", (pid, tok))
+    idx_con.commit()
+    idx_con.close()
+
+    lib_con = sqlite3.connect(tmp_path / "build" / "library.db")
+    lib_con.execute("CREATE TABLE book (uid TEXT PRIMARY KEY, title TEXT, author TEXT, subject1 TEXT, subject2 TEXT)")
+    lib_con.executemany(
+        "INSERT INTO book VALUES (?, ?, ?, ?, ?)",
+        [
+            ("B0001", "置身事内：中国政府与经济发展", "兰小欢", "人文社科", "社会与经济"),
+            ("B0002", "置身事内（精装版）", "兰小欢", "人文社科", "社会与经济"),
+            ("B0003", "以利为利：财政关系与地方政府行为", "周飞舟", "人文社科", "社会与经济"),
+            ("B0004", "以利为利 财政关系与地方政府行为", "周飞舟", "人文社科", "社会与经济"),
+            ("B0005", "官场小说", "丙", "文学", "严肃文学小说"),
+        ],
+    )
+    lib_con.commit()
+    lib_con.close()
+
+    # Dedup: self-edition B0002 dropped, duplicate B0004 dropped, fiction B0005 dropped -> only B0003
+    res = corpus_recall.recall_other_books(
+        str(tmp_path),
+        exclude_uid="B0001",
+        query_terms=["分税制"],
+        preferred_read_type="social",
+        limit_books=5,
+    )
+    assert [h["uid"] for h in res["hits"]] == ["B0003"]
+    assert res["filtered_out"] == 3
+
+    # BM25 gate active -> weak single-match hit dropped honestly (0 hits, no forced padding)
+    monkeypatch.setattr(corpus_recall, "MIN_PARAS_FOR_BM25_GATE", 1)
+    gated = corpus_recall.recall_other_books(
+        str(tmp_path),
+        exclude_uid="B0001",
+        query_terms=["分税制"],
+        preferred_read_type="social",
+        limit_books=5,
+    )
+    assert gated["hits"] == []
+    assert gated["filtered_out"] == 4
+    assert "阈值" in gated["reason"]
+
+
+def test_strip_inline_bxx_inside_section_items_and_dedup_during_terms():
+    from bookcorpus.reading.companion_gen import audit_and_normalize_companion
+    from bookcorpus.reading.diagram_audit import audit_blueprint_payload
+
+    raw_ext = {
+        "blueprint": "extension_dossier",
+        "caption": "对照题",
+        "reading_note": "导读",
+        "summary": "总评",
+        "sections": [
+            {
+                "id": "cross_books",
+                "title": "他书印证与分歧",
+                "items": [
+                    {
+                        "stance": "印证",
+                        "title": "《他书》：观点",
+                        "body": "本章以程序约束界定负责制[B04]，他书亦然[B37][B44]。",
+                        "blocks": ["B04", "B37"],
+                        "source": "补充",
+                    }
+                ],
+            }
+        ],
+    }
+    res = audit_blueprint_payload(raw_ext, {"B04", "B37", "B44"}, requested_action="compare_context")
+    item = res["sections"][0]["items"][0]
+    assert "B04" not in item["body"]
+    assert "B37" not in item["body"]
+    assert "B44" not in item["detail"]
+    assert item["blocks"] == ["B04", "B37"]
+
+    blocks = [{"id": "B01", "text": "分税制改革与两个比重。"}, {"id": "B02", "text": "再次提到分税制与两个比重。"}]
+    comp = audit_and_normalize_companion(
+        {
+            "during": {
+                "notes": [
+                    {
+                        "block_ids": ["B01"],
+                        "title": "站一",
+                        "terms": [{"key": "两个比重", "def": "释义一"}, {"key": "分税制", "def": "释义二"}],
+                    },
+                    {
+                        "block_ids": ["B02"],
+                        "title": "站二",
+                        "terms": [{"key": "两个比重", "def": "重复"}, {"key": "税收返还", "def": "新词"}],
+                    },
+                ]
+            }
+        },
+        uid="B0001",
+        n=1,
+        source_sha="abc",
+        blocks=blocks,
+    )
+    assert [t["key"] for t in comp["during"]["notes"][0]["terms"]] == ["两个比重", "分税制"]
+    assert [t["key"] for t in comp["during"]["notes"][1]["terms"]] == ["税收返还"]
+
+
+def test_practical_option_a_tensions_label_and_decision_prefix_dedup():
+    from bookcorpus.reading import book_types, companion_gen
+
+    prac = book_types.resolve_read_profile(["生活与实用", "求职与职业"], title="深度工作")
+    assert [t["key"] for t in prac["post_tools"]] == ["checklist", "decision_tree"]
+    assert prac["tensions_label"] == ""
+    msgs = companion_gen.build_messages(
+        {"uid": "B1897", "title": "深度工作", "subjects": ["生活与实用", "求职与职业"]},
+        {"n": 22, "title": "选定你的深度哲学"},
+        [{"id": "B01", "text": "正文。"}],
+    )
+    assert "本书型不要输出 post.tensions" in msgs[1]["content"]
+
+    social = book_types.resolve_read_profile(["人文社科", "社会与经济"], title="置身事内")
+    assert social["tensions_label"] == "核心张力"
+
+    # companion.js hides tensions when tensions_label === ""
+    comp_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const bodyEl = { innerHTML: '', querySelectorAll() { return []; } };
+const host = {
+  innerHTML: '',
+  querySelector(s) { return s === '.cp-body-wrap' ? bodyEl : null; },
+  querySelectorAll() { return []; },
+};
+const ctx = {
+  window: { RD: {} },
+  document: {
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return { setAttribute() {}, addEventListener() {} }; },
+    addEventListener() {},
+    body: { contains() { return false; }, appendChild() {} },
+  },
+  console, Math, Number, String, Array, Object, Set, Map, RegExp, setTimeout, clearTimeout,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+ctx.window.RD.companion.createController({
+  container: host,
+  initialStage: 'post',
+  chapterData: {
+    blocks: [{ id: 'B01', text: '正文。' }],
+    reading_profile: { read_type: 'practical', tensions_label: '' },
+  },
+  companion: {
+    post: {
+      hooks: [{ kind_label: '要点', kind: 'primary', headline: 'h', quote: '正文。', block_id: 'B01' }],
+      tensions: [{
+        title: '① A vs B', tag: '对决', left_title: 'A', left_body: 'x',
+        right_title: 'B', right_body: 'y', deadlock: 'z', block_id: 'B01',
+      }],
+    },
+  },
+  postTools: [
+    { kind: 'extension', key: 'checklist', label: '自检清单' },
+    { kind: 'diagram', key: 'decision_tree', label: '决策树' },
+  ],
+  profileLabels: {
+    debunked_label: '常见误区',
+    debunked_badge: '反例警示',
+    uncertain_label: '适用边界与待验证处',
+    tensions_label: '',
+  },
+  onRunPostTool() {},
+});
+console.log(bodyEl.innerHTML);
+"""
+    res = subprocess.run(["node", "-e", comp_script, str(COMPANION_JS)], capture_output=True, text=True, check=True)
+    assert "A vs B" not in res.stdout
+    assert "核心张力" not in res.stdout
+    assert "自检清单" in res.stdout
+    assert "决策树" in res.stdout
+
+    # diagram_renderer.js does not double-prefix 若「若...」 / 如果「若...」
+    ren_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const makeEl = () => ({
+  innerHTML: '', style: {}, setAttribute() {}, getAttribute() { return ''; },
+  addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+  getBoundingClientRect() { return { width: 200, height: 100 }; },
+});
+const container = makeEl();
+const escMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => escMap[c]);
+const ctx = {
+  window: { RD: { esc } },
+  document: {
+    getElementById() { return null; },
+    createElement() { return makeEl(); },
+    querySelector() { return null; },
+    addEventListener() {},
+    body: { contains() { return false; }, appendChild() {} },
+  },
+  console, Math, Number, String, Array, Object, Set, Map, RegExp,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+ctx.window.RD.diagrams.renderBlueprintCard(container, {
+  blueprint: 'decision_tree',
+  caption: '测试决策树',
+  reading_note: '导读',
+  data: {
+    nodes: [
+      { id: 'D1', role: 'diagnosis', label: '怎么选？', detail: '说明', blocks: ['B01'], source: '原文' },
+      { id: 'D2', role: 'strategy', label: '策略A', detail: '说明', blocks: ['B01'], source: '原文' },
+    ],
+    edges: [{ from: 'D1', to: 'D2', label: '若能消失' }],
+  },
+}, {});
+console.log(container.innerHTML);
+"""
+    r2 = subprocess.run(["node", "-e", ren_script, str(RENDERER_JS)], capture_output=True, text=True, check=True)
+    assert "若「若能消失」" not in r2.stdout
+    assert "如果「若能消失」" not in r2.stdout
+    assert "若「能消失」" in r2.stdout
+    assert "如果「能消失」" in r2.stdout
+
+
+def test_social_only_companion_upgrades_and_during_glossary_dedup():
+    from bookcorpus.reading import book_types, companion_gen
+
+    social = book_types.resolve_read_profile(["人文社科", "社会与经济"], title="置身事内")
+    assert social["people_label"] == "关键行动者 / 学者"
+    assert social["debunked_badge"] == "作者辨析"
+    assert social["show_core_thesis"] is True
+    assert social["show_evidence_note"] is True
+
+    hist = book_types.resolve_read_profile(["人文社科", "历史"], title="万历十五年")
+    assert hist["people_label"] == "出场人物"
+    assert hist["show_core_thesis"] is False
+    assert hist["show_evidence_note"] is False
+
+    blocks = [{"id": "B01", "text": "土地财政与建设用地指标。"}]
+    s_msgs = companion_gen.build_messages(
+        {"uid": "B0366", "title": "置身事内", "subjects": ["人文社科", "社会与经济"]},
+        {"n": 13, "title": "土地财政"},
+        blocks,
+    )
+    assert '"core_thesis"' in s_msgs[1]["content"]
+    assert '"evidence"' in s_msgs[1]["content"]
+
+    h_msgs = companion_gen.build_messages(
+        {"uid": "B0019", "title": "万历十五年", "subjects": ["人文社科", "历史"]},
+        {"n": 8, "title": "世间已无张居正"},
+        blocks,
+    )
+    assert '"core_thesis"' not in h_msgs[1]["content"]
+    assert '"evidence"' not in h_msgs[1]["content"]
+
+    # companion.js renders core_thesis + evidence only when enabled, renames people, skips pre.glossary dup in during
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const bodyEl = { innerHTML: '', querySelectorAll() { return []; } };
+const host = {
+  innerHTML: '',
+  querySelector(s) { return s === '.cp-body-wrap' ? bodyEl : null; },
+  querySelectorAll() { return []; },
+};
+const ctx = {
+  window: { RD: {} },
+  document: {
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return { setAttribute() {}, addEventListener() {} }; },
+    addEventListener() {},
+    body: { contains() { return false; }, appendChild() {} },
+  },
+  console, Math, Number, String, Array, Object, Set, Map, RegExp, setTimeout, clearTimeout,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+const doc = {
+  people: [{ name: '地方政府', stance: '主体', role: '招商', block_id: 'B01' }],
+  pre: { opening: '开', glossary: [{ term: '建设用地指标', def: '额度' }] },
+  during: {
+    notes: [{
+      block_ids: ['B01'], title: '站一', move: '立论',
+      terms: [{ key: '建设用地指标', def: '重复定义' }, { key: '招拍挂', def: '新词' }],
+    }],
+  },
+  post: {
+    core_thesis: '土地财政实质是房地产财政。',
+    hooks: [{ kind_label: '核心观点', kind: 'primary', headline: '要点', quote: '土地财政', block_id: 'B01' }],
+    debunked: [{ claim: '误区', finding: '辨析', quote: '土地财政', block_id: 'B01' }],
+    evidence: { method: '宏观统计与跨国对比。', limits: ['未区分东西部差异。'] },
+  },
+};
+const ctrl = ctx.window.RD.companion.createController({
+  container: host,
+  initialStage: 'pre',
+  chapterData: {
+    blocks: [{ id: 'B01', text: '土地财政与建设用地指标。' }],
+    reading_profile: { read_type: 'social' },
+  },
+  companion: doc,
+  profileLabels: {
+    people_label: '关键行动者 / 学者',
+    debunked_label: '误区澄清',
+    debunked_badge: '作者辨析',
+    uncertain_label: '作者没下死话的地方',
+    tensions_label: '核心张力',
+    show_core_thesis: true,
+    show_evidence_note: true,
+  },
+});
+const preHtml = bodyEl.innerHTML;
+ctrl.setStage('during');
+const duringHtml = bodyEl.innerHTML;
+ctrl.setStage('post');
+const postHtml = bodyEl.innerHTML;
+console.log(JSON.stringify({ preHtml, duringHtml, postHtml }));
+"""
+    res = subprocess.run(["node", "-e", script, str(COMPANION_JS)], capture_output=True, text=True, check=True)
+    out = json.loads(res.stdout)
+    assert "关键行动者 / 学者" in out["preHtml"]
+    assert "出场人物" not in out["preHtml"]
+    assert "招拍挂" in out["duringHtml"]
+    assert "重复定义" not in out["duringHtml"]
+    assert "核心论点" in out["postHtml"]
+    assert "土地财政实质是房地产财政。" in out["postHtml"]
+    assert "证据与方法" in out["postHtml"]
+    assert "未区分东西部差异。" in out["postHtml"]
+    assert "作者辨析" in out["postHtml"]
+    assert "三天后还能记住的锚点" in out["postHtml"]
+    assert "3 个锚点" not in out["postHtml"]
+
+
+def test_history_specific_companion_switches_are_isolated():
+    from bookcorpus.reading import book_types, companion_gen
+
+    blocks = [{"id": "B01", "text": "万历皇帝怠政。"}]
+    hist = book_types.resolve_read_profile(["人文社科", "历史"], title="万历十五年")
+    assert hist["term_badge"] == "背景与典故"
+    assert hist["questions_badge"] == "默认不剧透"
+    assert hist["tensions_label"] == "核心张力对决"
+    assert hist["debunked_label"] == "史料辨伪"
+    assert hist["debunked_badge"] == "作者实证"
+    assert hist["uncertain_label"] == "作者没下死话的地方"
+
+    h_msgs = companion_gen.build_messages(
+        {"uid": "B0019", "title": "万历十五年", "subjects": ["人文社科", "历史"]},
+        {"n": 8, "title": "世间已无张居正"},
+        blocks,
+    )
+    assert "对决标题" in h_msgs[1]["content"]
+    assert "共同困局或史论结论" in h_msgs[1]["content"]
+    assert "史料辨伪" in h_msgs[1]["content"]
+
+    p_msgs = companion_gen.build_messages(
+        {"uid": "B1897", "title": "深度工作", "subjects": ["生活与实用", "求职与职业"]},
+        {"n": 22, "title": "选定你的深度哲学"},
+        blocks,
+    )
+    assert '"tensions"' not in p_msgs[1]["content"]
+    assert "对决标题" not in p_msgs[1]["content"]
+    assert "史料辨伪" not in p_msgs[1]["content"]
+
+    s_msgs = companion_gen.build_messages(
+        {"uid": "B0366", "title": "置身事内", "subjects": ["人文社科", "社会与经济"]},
+        {"n": 13, "title": "土地财政"},
+        blocks,
+    )
+    assert '"tensions"' in s_msgs[1]["content"]
+    assert "对决标题" not in s_msgs[1]["content"]
+    assert "史料辨伪" not in s_msgs[1]["content"]
+
+
+def test_literature_option_a_people_hint_and_relation_graph_not_applicable():
+    from bookcorpus.reading import book_types, companion_gen, diagram_audit
+
+    lit = book_types.resolve_read_profile(["文学", "诗歌"], title="荒原")
+    assert [t["key"] for t in lit["post_tools"]] == ["relation_graph", "imagery"]
+    assert [t["label"] for t in lit["post_tools"]] == ["人物关系", "意象与细读"]
+
+    blocks = [{"id": "B01", "text": "四月是最残忍的月份。"}]
+    l_msgs = companion_gen.build_messages(
+        {"uid": "B1243", "title": "荒原", "subjects": ["文学", "诗歌"]},
+        {"n": 28, "title": "一死者的葬礼"},
+        blocks,
+    )
+    assert "不含译注人物与仅作论据顺带提及的历史/文学典故" in l_msgs[0]["content"]
+    assert "只列出正文实际出场或直接对话的角色" in l_msgs[0]["content"]
+
+    h_msgs = companion_gen.build_messages(
+        {"uid": "B0019", "title": "万历十五年", "subjects": ["人文社科", "历史"]},
+        {"n": 8, "title": "世间已无张居正"},
+        blocks,
+    )
+    assert "不含译注人物" not in h_msgs[0]["content"]
+
+    audited = diagram_audit.audit_blueprint_payload(
+        {
+            "blueprint": "relation_graph",
+            "caption": "本章无互动人物网",
+            "reading_note": "抒情诗无须强画人物关系。",
+            "summary": "全诗由意象拼贴推进。",
+            "data": {
+                "mode": "not_applicable",
+                "not_applicable_reason": "全章为抒情诗意象拼贴，缺乏真实互动人物群。",
+                "nodes": [],
+                "edges": [],
+            },
+        },
+        {"B01"},
+        fallback_block_ids=["B01"],
+        requested_blueprint="relation_graph",
+    )
+    assert audited["blueprint"] == "relation_graph"
+    assert audited["data"]["mode"] == "not_applicable"
+    assert audited["data"]["nodes"] == []
+    assert audited["data"]["edges"] == []
+
+    ren_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const makeEl = () => ({
+  innerHTML: '', style: {}, setAttribute() {}, getAttribute() { return ''; },
+  addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+  getBoundingClientRect() { return { width: 200, height: 100 }; },
+});
+const container = makeEl();
+const escMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => escMap[c]);
+const ctx = {
+  window: { RD: { esc } },
+  document: {
+    getElementById() { return null; },
+    createElement() { return makeEl(); },
+    querySelector() { return null; },
+    addEventListener() {},
+    body: { contains() { return false; }, appendChild() {} },
+  },
+  console, Math, Number, String, Array, Object, Set, Map, RegExp,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+ctx.window.RD.diagrams.renderBlueprintCard(container, {
+  blueprint: 'relation_graph',
+  caption: '本章无互动人物网',
+  reading_note: '说明',
+  data: { mode: 'not_applicable', not_applicable_reason: '抒情诗无真实互动人物群。', nodes: [], edges: [] },
+}, {});
+console.log(container.innerHTML);
+"""
+    res = subprocess.run(["node", "-e", ren_script, str(RENDERER_JS)], capture_output=True, text=True, check=True)
+    assert 'data-qa-target="relation-na"' in res.stdout
+    assert "本章无显著互动人物关系网" in res.stdout
+    assert "抒情诗无真实互动人物群。" in res.stdout
+
+
+def test_science_option_a_switches_and_labels():
+    from bookcorpus.reading import book_types, companion_gen
+
+    sci = book_types.resolve_read_profile(["科学技术", "物理与天文"], title="时间的秩序")
+    assert [t["key"] for t in sci["post_tools"]] == ["derivation_dag", "sensitivity_chart"]
+    assert [t["label"] for t in sci["post_tools"]] == ["推导链", "临界与参数"]
+    assert sci["show_core_thesis"] is True
+    assert sci["show_evidence_note"] is True
+    assert sci["core_thesis_label"] == "核心结论 / 规律"
+    assert sci["evidence_note_label"] == "理想化前提与检验依据"
+    assert sci["evidence_method_label"] == "关键前提与检验方式"
+    assert sci["evidence_limits_label"] == "成立条件与失效边界"
+
+    social = book_types.resolve_read_profile(["人文社科", "社会与经济"], title="置身事内")
+    assert social["core_thesis_label"] == "核心论点"
+    assert social["evidence_note_label"] == "证据与方法"
+    assert social["evidence_method_label"] == "主要证据与方法"
+    assert social["evidence_limits_label"] == "识别与样本局限"
+
+    blocks = [{"id": "B01", "text": "孤立系统中 ΔS≥0。"}]
+    s_msgs = companion_gen.build_messages(
+        {"uid": "B0241", "title": "时间的秩序", "subjects": ["科学技术", "物理与天文"]},
+        {"n": 5, "title": "2. 方向的消失"},
+        blocks,
+    )
+    assert "严禁收录分子、蒸汽机" in s_msgs[0]["content"]
+    assert "不含顺带引用的非科学历史人物" in s_msgs[0]["content"]
+    assert "概括本章最终推出的科学结论" in s_msgs[1]["content"]
+    assert "点明本章依赖哪些理想化前提" in s_msgs[1]["content"]
+    assert "成立" not in s_msgs[1]["content"] or "失效" in s_msgs[1]["content"]
+
+    comp_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync(process.argv[1], 'utf8');
+const bodyEl = { innerHTML: '', querySelectorAll() { return []; } };
+const host = {
+  innerHTML: '',
+  querySelector(s) { return s === '.cp-body-wrap' ? bodyEl : null; },
+  querySelectorAll() { return []; },
+};
+const ctx = {
+  window: { RD: {} },
+  document: {
+    getElementById() { return null; },
+    querySelector() { return null; },
+    createElement() { return { setAttribute() {}, addEventListener() {} }; },
+    addEventListener() {},
+    body: { contains() { return false; }, appendChild() {} },
+  },
+  console, Math, Number, String, Array, Object, Set, Map, RegExp, setTimeout, clearTimeout,
+};
+ctx.globalThis = ctx;
+vm.runInNewContext(code, ctx);
+ctx.window.RD.companion.createController({
+  container: host,
+  initialStage: 'post',
+  chapterData: {
+    blocks: [{ id: 'B01', text: '孤立系统中 ΔS≥0。' }],
+    reading_profile: { read_type: 'science', show_core_thesis: true, show_evidence_note: true },
+  },
+  companion: {
+    post: {
+      core_thesis: '时间方向仅在热量参与处显现。',
+      evidence: {
+        method: '热力学第二定律与玻尔兹曼洗牌类比',
+        limits: ['仅限孤立系统与宏观粗粒化视角'],
+      },
+      hooks: [],
+    },
+  },
+  postTools: [
+    { kind: 'diagram', key: 'derivation_dag', label: '推导链' },
+    { kind: 'diagram', key: 'sensitivity_chart', label: '临界与参数' },
+  ],
+  profileLabels: {
+    debunked_label: '旧说澄清',
+    debunked_badge: '科学依据',
+    uncertain_label: '适用边界与未解处',
+    tensions_label: '',
+    show_core_thesis: true,
+    show_evidence_note: true,
+    core_thesis_label: '核心结论 / 规律',
+    evidence_note_label: '理想化前提与检验依据',
+    evidence_method_label: '关键前提与检验方式',
+    evidence_limits_label: '成立条件与失效边界',
+  },
+  onRunPostTool() {},
+});
+console.log(bodyEl.innerHTML);
+"""
+    out = subprocess.run(["node", "-e", comp_script, str(COMPANION_JS)], capture_output=True, text=True, check=True)
+    assert "核心结论 / 规律" in out.stdout
+    assert "理想化前提与检验依据" in out.stdout
+    assert "关键前提与检验方式" in out.stdout
+    assert "成立条件与失效边界" in out.stdout
+    assert "推导链" in out.stdout
+    assert "临界与参数" in out.stdout
+
+
+def test_philosophy_switches_and_labels():
+    from bookcorpus.reading import book_types, companion_gen
+
+    phil = book_types.resolve_read_profile(["人文社科", "思想与哲学"], title="人生的智慧")
+    assert [t["key"] for t in phil["post_tools"]] == ["argument_map", "lineage_dag", "term_contrast"]
+    assert [t["label"] for t in phil["post_tools"]] == ["论证树", "思想谱系", "词义辨析"]
+    assert phil["show_core_thesis"] is True
+    assert phil["show_evidence_note"] is True
+    assert phil["core_thesis_label"] == "核心命题 / 立场"
+    assert phil["evidence_note_label"] == "论证路径与隐含前提"
+    assert phil["evidence_method_label"] == "主要论证方式 / 思想实验"
+    assert phil["evidence_limits_label"] == "隐含前提与潜在反驳"
+
+    msgs = companion_gen.build_messages(
+        {"uid": "B0127", "title": "人生的智慧", "subjects": ["人文社科", "思想与哲学"]},
+        {"n": 3, "title": "第一章基本的划分"},
+        [{"id": "B01", "text": "人的幸福首先取决于自身的构成。"}],
+    )
+    assert "不收整句引文" in msgs[0]["content"]
+    assert "排除自然科学" in msgs[0]["content"]
+    assert "勿把“地位衰落但影响仍大”" in msgs[1]["content"]
+    assert "概括作者本章到底立了什么核心命题与立场" in msgs[1]["content"]
+    assert "隐含未言明前提、潜在反例" in msgs[1]["content"]

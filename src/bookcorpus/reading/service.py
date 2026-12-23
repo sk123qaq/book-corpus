@@ -25,7 +25,7 @@ ACTION_LABELS = {
     "translate": "词义/译注",
     "critique": "拆解前提",
     "ask": "问这段",
-    "checklist": "行动自检清单",
+    "checklist": "自检清单",
     "failure_postmortem": "反例与失效复盘",
     "narrative_clues": "叙事视角与伏笔线索",
     "imagery": "意象、潜台词与细读",
@@ -877,7 +877,7 @@ class ReadingService:
             "companion": self.store.companion(uid, n, source_sha=source_sha),
         }
 
-    def generate_companion(self, uid, n, *, force=False, model=None, effort="medium"):
+    def generate_companion(self, uid, n, *, force=False, model=None, effort="medium", read_type="", sub_kind=""):
         """生成并缓存当前章节的三态伴读稿（读前/读中/读后）。"""
         book = self.library.book(uid)
         chapter = self.library.chapter(uid, n)
@@ -893,6 +893,9 @@ class ReadingService:
                 return dict(cached, cached=True)
 
         self._require_model_client()
+        profile = book_types.resolve_read_profile(book.get("subjects"), title=book.get("title") or "")
+        effective_rt = str(read_type or profile.get("read_type") or "").strip()
+        effective_sub = str(sub_kind or profile.get("sub_kind") or "").strip()
         requested_model = str(model or getattr(self.client, "model", None) or DEFAULT_MODEL).strip()
         requested_effort = str(effort or "medium").strip().lower()
         op_id = f"op-{uuid.uuid4().hex[:10]}"
@@ -908,6 +911,8 @@ class ReadingService:
                         blocks,
                         model=requested_model,
                         effort=requested_effort,
+                        read_type=effective_rt,
+                        sub_kind=effective_sub,
                     )
                 except Exception as exc:
                     events.record_exception(exc, layer="companion")
@@ -1067,6 +1072,7 @@ class ReadingService:
                 companion=cur_companion,
                 chapter_map=cur_cmap,
                 question=clean_q or (clean_text[:80] if effective_scope != "chapter" else ""),
+                read_type=effective_rt,
             )
             recall_info = corpus_recall.recall_other_books(
                 self.root,
@@ -1251,6 +1257,7 @@ class ReadingService:
                     "queries": list(recall_info.get("queries") or []),
                     "reason": str(recall_info.get("reason") or ""),
                     "hit_count": len(recall_sources),
+                    "filtered_out": int(recall_info.get("filtered_out") or 0),
                 }
                 if recall_info is not None
                 else None

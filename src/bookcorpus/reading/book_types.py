@@ -28,8 +28,17 @@ class ExtensionHint:
 
 
 @dataclass(frozen=True)
+class PostToolHint:
+    """读后阶段保留的全章按需工具入口。"""
+
+    kind: str  # "diagram" | "extension"
+    key: str  # blueprint name or extension action
+    label: str
+
+
+@dataclass(frozen=True)
 class ReadProfileMeta:
-    """某一类阅读策略的规则、置顶蓝图与扩展动作定义。"""
+    """某一类阅读策略的规则、置顶蓝图、扩展动作与三态伴读文案配置。"""
 
     read_type: str
     name: str
@@ -37,6 +46,32 @@ class ReadProfileMeta:
     goal: str
     blueprints: tuple[BlueprintHint, ...]
     extensions: tuple[ExtensionHint, ...]
+    post_tools: tuple[PostToolHint, ...] = ()
+    debunked_label: str = "误区澄清"
+    debunked_badge: str = "作者实证"
+    uncertain_label: str = "作者没下死话的地方"
+    tensions_label: str = "核心张力"
+    tensions_hint: str = "确有核心张力或立场冲突时写 1–3 组，纯概念分类或无冲突可返回 []"
+    tensions_title_hint: str = "张力标题，如：① A vs B"
+    tensions_deadlock_hint: str = "核心两难或结论"
+    people_label: str = "出场人物"
+    term_badge: str = "背景与术语"
+    questions_badge: str = "先想再读"
+    show_core_thesis: bool = False
+    show_evidence_note: bool = False
+    core_thesis_label: str = "核心论点"
+    core_thesis_hint: str = "1–2句（≤90字），概括本章到底想证明什么（前提 → 机制 → 结论）"
+    evidence_note_label: str = "证据与方法"
+    evidence_method_label: str = "主要证据与方法"
+    evidence_limits_label: str = "识别与样本局限"
+    evidence_method_hint: str = (
+        "≤75字，标明本章主要依赖哪类证据与方法（宏观统计/田野访谈/历史比较/政策文本/思辨推演等）"
+    )
+    evidence_limits_hint: str = "≤65字，1–2条最关键的识别偏差、样本/地域局限或时代前提（无则 []）"
+    term_bg_hint: str = "生僻专名、背景术语、缩略语或典故等需要扫障的词"
+    action_examples: str = "提出问题/概念界定/推进论证/案例举证/反例限定/收束总结"
+    people_hint: str = "本章实际出场或被重点讨论的核心人物/关键群体（4–8 位）"
+    extra_rule: str = ""
 
 
 READ_PROFILES: dict[str, ReadProfileMeta] = {
@@ -46,14 +81,28 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
         adler_category="1. 实用型书",
         goal="锁定「目的 → 手段 → 成立条件 → 避坑边界」，提炼可执行 SOP、条件决策与失效复盘",
         blueprints=(
-            BlueprintHint("flow_swimlane", "SOP 流程图", "提炼可复用的先后执行步骤与避坑门禁"),
-            BlueprintHint("decision_tree", "条件决策树", "明确什么场景用哪一招与止损红线"),
+            BlueprintHint("flow_swimlane", "执行步骤", "提炼可复用的先后执行步骤与避坑门禁"),
+            BlueprintHint("decision_tree", "决策树", "明确什么场景用哪一招与止损红线"),
             BlueprintHint("quadrant_matrix", "优先级四象限", "精选高杠杆动作并标明行动口诀"),
         ),
         extensions=(
-            ExtensionHint("checklist", "行动自检清单", "按启动前、执行中、踩坑红线三区提纯可勾选清单"),
+            ExtensionHint("checklist", "自检清单", "按启动前、执行中、踩坑红线三区提纯可勾选清单"),
             ExtensionHint("failure_postmortem", "反例与失效复盘", "拆解书内反面案例、常见执行误区与纠偏动作"),
         ),
+        post_tools=(
+            PostToolHint("extension", "checklist", "自检清单"),
+            PostToolHint("diagram", "decision_tree", "决策树"),
+        ),
+        debunked_label="常见误区",
+        debunked_badge="反例警示",
+        uncertain_label="适用边界与待验证处",
+        tensions_label="",
+        tensions_hint="实用型书无需强造对决，返回空数组 []",
+        people_label="核心主体 / 角色",
+        term_badge="术语与工具",
+        term_bg_hint="专业术语、指标缩略语、工具名或行业黑话等需要扫障的词",
+        action_examples="定义目标/步骤拆解/决策分流/案例复盘/避坑警示/收束总结",
+        people_hint="本章涉及的核心案例主体、角色或代表人物（无具体人物则返回 []）",
     ),
     "literature": ReadProfileMeta(
         read_type="literature",
@@ -77,6 +126,26 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
                 "分三区提纯核心意象、舞台潜台词与声景名句细读",
             ),
         ),
+        post_tools=(
+            PostToolHint("diagram", "relation_graph", "人物关系"),
+            PostToolHint("extension", "imagery", "意象与细读"),
+        ),
+        debunked_label="误读提醒",
+        debunked_badge="文本依据",
+        uncertain_label="留白与未解处",
+        tensions_label="核心冲突",
+        tensions_hint="戏剧/小说有真实人物或价值冲突时写 1–3 组，抒情诗或散文无明显冲突返回 []",
+        tensions_title_hint="冲突标题，如：① A vs B",
+        tensions_deadlock_hint="冲突焦点或未解张力",
+        term_badge="背景与典故",
+        questions_badge="默认不剧透",
+        term_bg_hint="典故、方言旧词、器物名、地名或时代文化背景词",
+        action_examples="铺陈起势/视角切换/冲突升级/伏笔埋设/意象呼应/情绪骤转/留白收束",
+        people_hint=(
+            "正文实际出场或直接对话的角色（4–8 位，严禁剧透后续命运）；"
+            "不含译注人物与仅作论据顺带提及的历史/文学典故，无则 []"
+        ),
+        extra_rule="严禁剧透本章之后尚未揭晓的真凶、秘密、结局或反转，所有分析严格限定在本章原文范围内。",
     ),
     "history": ReadProfileMeta(
         read_type="history",
@@ -103,6 +172,22 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
                 cross_search=True,
             ),
         ),
+        post_tools=(
+            PostToolHint("diagram", "parallel_timeline", "时间轴"),
+            PostToolHint("extension", "compare_context", "他书对照"),
+        ),
+        debunked_label="史料辨伪",
+        debunked_badge="作者实证",
+        uncertain_label="作者没下死话的地方",
+        tensions_label="核心张力对决",
+        tensions_hint="确有权力/史观/路径对决时写 2–4 组，无则 []",
+        tensions_title_hint="对决标题，如：① A vs B",
+        tensions_deadlock_hint="共同困局或史论结论",
+        term_badge="背景与典故",
+        questions_badge="默认不剧透",
+        term_bg_hint="生僻历史名词、官制、典故、年号等需要扫障的词",
+        action_examples="立论/冲突推进/反事实推演/史料证伪/结构溯源/历史镜像/首尾回扣",
+        people_hint="本章实际出场或被重点讨论的核心人物/关键群体（4–8 位）",
     ),
     "science": ReadProfileMeta(
         read_type="science",
@@ -118,6 +203,36 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
             ExtensionHint("concept_glossary", "核心概念与公式词典", "速查核心科学概念、符号量纲、直觉类比与精确定义"),
             ExtensionHint("boundary_check", "演进与适用边界", "分三区梳理旧认知推翻、直观类比与极端失效条件"),
         ),
+        post_tools=(
+            PostToolHint("diagram", "derivation_dag", "推导链"),
+            PostToolHint("diagram", "sensitivity_chart", "临界与参数"),
+        ),
+        debunked_label="旧说澄清",
+        debunked_badge="科学依据",
+        uncertain_label="适用边界与未解处",
+        tensions_label="",
+        tensions_hint="科学推导章无需硬凑对决，返回空数组 []",
+        people_label="涉及学者 / 团队",
+        term_badge="术语与符号",
+        show_core_thesis=True,
+        show_evidence_note=True,
+        core_thesis_label="核心结论 / 规律",
+        core_thesis_hint="1–2句（≤90字），概括本章最终推出的科学结论、定理或物理规律（勿写推导流水账）",
+        evidence_note_label="理想化前提与检验依据",
+        evidence_method_label="关键前提与检验方式",
+        evidence_limits_label="成立条件与失效边界",
+        evidence_method_hint="≤75字，点明本章依赖哪些理想化前提/公理与检验方式（观测/实验/思想实验/数学推导等）",
+        evidence_limits_hint="≤65字，1–2条会让上述结论失效或需修正的极端条件/近似假设（无则 []）",
+        term_bg_hint=(
+            "前置物理/数学/工程专有术语、实验装置专名、符号公式（如 ΔS≥0、F=ma）或物理常数；"
+            "严禁收录分子、蒸汽机、惩罚、减刑、井字棋、猜硬币、我的手表等日常常识词或普通短语"
+        ),
+        action_examples="提出问题/公理假设/观测举证/推导展开/临界分析/实验验证/边界收束",
+        people_hint=(
+            "实质推进理论、实验或工程的学者、学派或研究团队（纯公式/概念无人物则返回 []）；"
+            "不含顺带引用的非科学历史人物或文学典故"
+        ),
+        extra_rule="涉及数值、单位与公式必须忠实于原文，严禁编造原文没有的定量结果或推导结论。",
     ),
     "philosophy": ReadProfileMeta(
         read_type="philosophy",
@@ -133,6 +248,35 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
             ExtensionHint("sparring_dossier", "学术交锋档案", "拆解核心论战交锋并剖析经典思想实验与隐喻"),
             ExtensionHint("counterexample_lab", "反例与现实检验", "揪出隐含前提、构造极端反例并检验当代适用边界"),
         ),
+        post_tools=(
+            PostToolHint("diagram", "argument_map", "论证树"),
+            PostToolHint("diagram", "lineage_dag", "思想谱系"),
+            PostToolHint("diagram", "term_contrast", "词义辨析"),
+        ),
+        debunked_label="常见误读",
+        debunked_badge="论证辨析",
+        uncertain_label="作者未定论与留白",
+        tensions_label="核心论辩",
+        tensions_hint=(
+            "确有实质思想/学派/命题交锋时写 1–3 组；"
+            "勿把“地位衰落但影响仍大”等两面并存或普通并列硬凑成对决，纯词典或考据无交锋返回 []"
+        ),
+        tensions_title_hint="论辩标题，如：① A vs B",
+        tensions_deadlock_hint="核心分歧或结论",
+        people_label="涉及思想家 / 学派",
+        term_badge="原词与背景",
+        show_core_thesis=True,
+        show_evidence_note=True,
+        core_thesis_label="核心命题 / 立场",
+        core_thesis_hint="1–2句（≤90字），概括作者本章到底立了什么核心命题与立场（勿写成章节目录）",
+        evidence_note_label="论证路径与隐含前提",
+        evidence_method_label="主要论证方式 / 思想实验",
+        evidence_limits_label="隐含前提与潜在反驳",
+        evidence_method_hint="≤75字，点明本章主要靠哪些论证路径、概念辨析、经典文本考据或思想实验立论",
+        evidence_limits_hint="≤65字，1–2条最关键的隐含未言明前提、潜在反例或适用边界（无则 []）",
+        term_bg_hint="外文/古文短词术语（不收整句引文）、哲学史专名、学派名或作者特定技术术语；排除自然科学、科学方法、金饭碗等常见学科/日常词",
+        action_examples="概念界定/提出论点/前提铺设/反驳靶子/思想实验/论证推进/边界收束",
+        people_hint="本章实际讨论的思想家、论敌、神话原型或哲学学派（4–8 位，纯词条无焦点人物则 []）",
     ),
     "social": ReadProfileMeta(
         read_type="social",
@@ -140,9 +284,9 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
         adler_category="6. 社会科学",
         goal="以议题为中心：厘清混杂术语、多变量因果反馈与跨作者对照",
         blueprints=(
-            BlueprintHint("causal_loop", "因果反馈回路图", "标出 + / - 反馈、滞后与锁定回路"),
+            BlueprintHint("causal_loop", "因果回路", "标出 + / - 反馈、滞后与锁定回路"),
             BlueprintHint("concept_matrix", "跨学派概念矩阵", "对照不同学派与政策立场对同一概念的界定分歧"),
-            BlueprintHint("metric_chart", "实证数据与指标图", "还原原文真实统计数字，纯定性章节诚实退场"),
+            BlueprintHint("metric_chart", "实证数据", "还原原文真实统计数字，纯定性章节诚实退场"),
         ),
         extensions=(
             ExtensionHint(
@@ -157,6 +301,23 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
                 "拆解各方利益主体的目标激励、约束条件与博弈策略",
             ),
         ),
+        post_tools=(
+            PostToolHint("diagram", "causal_loop", "因果回路"),
+            PostToolHint("diagram", "metric_chart", "实证数据"),
+            PostToolHint("extension", "compare_context", "他书对照"),
+        ),
+        debunked_label="误区澄清",
+        debunked_badge="作者辨析",
+        uncertain_label="作者没下死话的地方",
+        tensions_label="核心张力",
+        tensions_hint="确有制度/立场/因果两难张力时写 1–3 组；单纯概念分类对比不硬凑，无则 []",
+        people_label="关键行动者 / 学者",
+        term_badge="制度与背景",
+        show_core_thesis=True,
+        show_evidence_note=True,
+        term_bg_hint="特定制度名、专有经济/政治/法律/心理术语、缩略语或时代背景词",
+        action_examples="界定问题/机制拆解/数据举证/案例对照/制度分析/局限提示/首尾回扣",
+        people_hint="本章核心行动者/利益主体（写明激励与约束）或被重点引述的学者（写明核心主张）（4–8 位）",
     ),
     "visual": ReadProfileMeta(
         read_type="visual",
@@ -165,6 +326,17 @@ READ_PROFILES: dict[str, ReadProfileMeta] = {
         goal="建立构图元素、文物/工艺原型与时代流派索引",
         blueprints=(BlueprintHint("element_matrix", "构图元素索引表", "整理视觉维度、原型出处与美术气氛"),),
         extensions=(ExtensionHint("craft_notes", "工艺流派考据", "补足图注背后缺少的年代、技法与源流背景"),),
+        debunked_label="常见误读",
+        debunked_badge="图注依据",
+        uncertain_label="图注缺失与待考处",
+        tensions_label="",
+        tensions_hint="图册与设定集无需强造对决，返回空数组 []",
+        people_label="画师 / 工艺与题材",
+        term_badge="技法与名词",
+        term_bg_hint="技法名、材料名词、流派名、器物或典故词",
+        action_examples="主题交代/图注梳理/技法点拨/源流考据/细节对照",
+        people_hint="本章涉及的画师、工匠、流派代表或题材角色（无具体人物则返回 []）",
+        extra_rule="当前仅提供文字与图注，未输入图片像素；严禁臆造画面配色、笔触或构图细节。",
     ),
 }
 
@@ -280,6 +452,63 @@ def get_profile_spec(read_type: str, sub_kind: str = "") -> dict[str, Any]:
         "sub_kind_hint": LITERATURE_SUBKIND_HINTS.get(sub_kind, "") if meta.read_type == "literature" else "",
         "blueprints": [asdict(bp) for bp in meta.blueprints],
         "extensions": [asdict(ext) for ext in meta.extensions],
+        "post_tools": [asdict(pt) for pt in meta.post_tools],
+        "debunked_label": meta.debunked_label,
+        "debunked_badge": meta.debunked_badge,
+        "uncertain_label": meta.uncertain_label,
+        "tensions_label": meta.tensions_label,
+        "people_label": meta.people_label,
+        "term_badge": meta.term_badge,
+        "questions_badge": meta.questions_badge,
+        "show_core_thesis": meta.show_core_thesis,
+        "show_evidence_note": meta.show_evidence_note,
+        "core_thesis_label": meta.core_thesis_label,
+        "evidence_note_label": meta.evidence_note_label,
+        "evidence_method_label": meta.evidence_method_label,
+        "evidence_limits_label": meta.evidence_limits_label,
+    }
+
+
+def companion_prompt_hints(read_type: str = "", sub_kind: str = "") -> dict[str, Any]:
+    """返回三态伴读生成 prompt 所需的书型文案提示；空 read_type 返回中性通用提示。"""
+    meta = READ_PROFILES.get(str(read_type or "").strip())
+    if not meta:
+        return {
+            "read_type": "",
+            "name": "通用",
+            "term_bg_hint": "生僻专名、背景术语、缩略语或典故等需要扫障的词",
+            "action_examples": "提出问题/概念界定/推进论证/案例举证/反例限定/收束总结",
+            "people_hint": "本章实际出场或被重点讨论的核心人物/关键群体（4–8 位）",
+            "debunked_label": "误区澄清",
+            "uncertain_label": "作者没下死话的地方",
+            "tensions_label": "核心张力",
+            "tensions_hint": "确有核心张力或立场冲突时写 1–3 组，纯概念分类或无冲突可返回 []",
+            "tensions_title_hint": "张力标题，如：① A vs B",
+            "tensions_deadlock_hint": "核心两难或结论",
+            "show_core_thesis": False,
+            "show_evidence_note": False,
+            "extra_rule": "",
+        }
+    sub_hint = LITERATURE_SUBKIND_HINTS.get(sub_kind, "") if meta.read_type == "literature" else ""
+    extra = " ".join(part for part in (meta.extra_rule, sub_hint) if part).strip()
+    return {
+        "read_type": meta.read_type,
+        "name": meta.name,
+        "term_bg_hint": meta.term_bg_hint,
+        "action_examples": meta.action_examples,
+        "people_hint": meta.people_hint,
+        "debunked_label": meta.debunked_label,
+        "uncertain_label": meta.uncertain_label,
+        "tensions_label": meta.tensions_label,
+        "tensions_hint": meta.tensions_hint,
+        "tensions_title_hint": meta.tensions_title_hint,
+        "tensions_deadlock_hint": meta.tensions_deadlock_hint,
+        "show_core_thesis": meta.show_core_thesis,
+        "show_evidence_note": meta.show_evidence_note,
+        "core_thesis_hint": meta.core_thesis_hint,
+        "evidence_method_hint": meta.evidence_method_hint,
+        "evidence_limits_hint": meta.evidence_limits_hint,
+        "extra_rule": extra,
     }
 
 
