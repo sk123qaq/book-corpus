@@ -124,14 +124,27 @@
       read_type: 'practical', name: '实用型书', adler_category: '实用型书',
       goal: '锁定「目的 → 手段 → 成立条件 → 避坑边界」，提炼可执行 SOP、条件决策与失效复盘',
       blueprints: [
-        { blueprint: 'flow_swimlane', label: 'SOP 流程图' },
-        { blueprint: 'decision_tree', label: '条件决策树' },
+        { blueprint: 'flow_swimlane', label: '执行步骤' },
+        { blueprint: 'decision_tree', label: '决策树' },
         { blueprint: 'quadrant_matrix', label: '优先级四象限' },
       ],
       extensions: [
-        { action: 'checklist', label: '行动自检清单', cross_search: false },
+        { action: 'checklist', label: '自检清单', cross_search: false },
         { action: 'failure_postmortem', label: '反例与失效复盘', cross_search: false },
       ],
+      post_tools: [
+        { kind: 'extension', key: 'checklist', label: '自检清单' },
+        { kind: 'diagram', key: 'decision_tree', label: '决策树' },
+      ],
+      debunked_label: '常见误区',
+      debunked_badge: '反例警示',
+      uncertain_label: '适用边界与待验证处',
+      tensions_label: '',
+      people_label: '核心主体 / 角色',
+      term_badge: '术语与工具',
+      questions_badge: '先想再读',
+      show_core_thesis: false,
+      show_evidence_note: false,
     },
     literature: {
       read_type: 'literature', name: '想象文学', adler_category: '想象文学',
@@ -145,6 +158,19 @@
         { action: 'narrative_clues', label: '叙事视角与伏笔线索', cross_search: false },
         { action: 'imagery', label: '意象、潜台词与细读', cross_search: false },
       ],
+      post_tools: [
+        { kind: 'diagram', key: 'relation_graph', label: '人物关系' },
+        { kind: 'extension', key: 'imagery', label: '意象与细读' },
+      ],
+      debunked_label: '误读提醒',
+      debunked_badge: '文本依据',
+      uncertain_label: '留白与未解处',
+      tensions_label: '核心冲突',
+      people_label: '出场人物',
+      term_badge: '背景与典故',
+      questions_badge: '默认不剧透',
+      show_core_thesis: false,
+      show_evidence_note: false,
     },
     history: {
       read_type: 'history', name: '历史书', adler_category: '历史书',
@@ -159,6 +185,19 @@
         { action: 'historical_dossier', label: '人物与名物档案', cross_search: false },
         { action: 'compare_context', label: '他书对照', cross_search: true },
       ],
+      post_tools: [
+        { kind: 'diagram', key: 'parallel_timeline', label: '时间轴' },
+        { kind: 'extension', key: 'compare_context', label: '他书对照' },
+      ],
+      debunked_label: '史料辨伪',
+      debunked_badge: '作者实证',
+      uncertain_label: '作者没下死话的地方',
+      tensions_label: '核心张力对决',
+      people_label: '出场人物',
+      term_badge: '背景与典故',
+      questions_badge: '默认不剧透',
+      show_core_thesis: false,
+      show_evidence_note: false,
     },
     science: {
       read_type: 'science', name: '科学与数学', adler_category: '科学与数学',
@@ -172,6 +211,23 @@
         { action: 'concept_glossary', label: '核心概念与公式词典', cross_search: false },
         { action: 'boundary_check', label: '演进与适用边界', cross_search: false },
       ],
+      post_tools: [
+        { kind: 'diagram', key: 'derivation_dag', label: '推导链' },
+        { kind: 'diagram', key: 'sensitivity_chart', label: '临界与参数' },
+      ],
+      debunked_label: '旧说澄清',
+      debunked_badge: '科学依据',
+      uncertain_label: '适用边界与未解处',
+      tensions_label: '',
+      people_label: '涉及学者 / 团队',
+      term_badge: '术语与符号',
+      questions_badge: '先想再读',
+      show_core_thesis: true,
+      show_evidence_note: true,
+      core_thesis_label: '核心结论 / 规律',
+      evidence_note_label: '理想化前提与检验依据',
+      evidence_method_label: '关键前提与检验方式',
+      evidence_limits_label: '成立条件与失效边界',
     },
     philosophy: {
       read_type: 'philosophy', name: '哲学书', adler_category: '哲学书',
@@ -185,22 +241,67 @@
         { action: 'sparring_dossier', label: '学术交锋档案', cross_search: false },
         { action: 'counterexample_lab', label: '反例与现实检验', cross_search: false },
       ],
+      post_tools: [
+        { kind: 'diagram', key: 'argument_map', label: '论证树' },
+        { kind: 'diagram', key: 'lineage_dag', label: '思想谱系' },
+        { kind: 'diagram', key: 'term_contrast', label: '词义辨析' },
+      ],
+      debunked_label: '常见误读',
+      debunked_badge: '论证辨析',
+      uncertain_label: '作者未定论与留白',
+      tensions_label: '核心论辩',
+      people_label: '涉及思想家 / 学派',
+      term_badge: '原词与背景',
+      questions_badge: '先想再读',
+      show_core_thesis: true,
+      show_evidence_note: true,
+      core_thesis_label: '核心命题 / 立场',
+      evidence_note_label: '论证路径与隐含前提',
+      evidence_method_label: '主要论证方式 / 思想实验',
+      evidence_limits_label: '隐含前提与潜在反驳',
     },
     social: {
       read_type: 'social', name: '社会科学', adler_category: '社会科学',
-      goal: '厘清混杂术语、多变量因果反馈与跨作者对照',
+      goal: '以议题为中心：厘清混杂术语、多变量因果反馈与跨作者对照',
       blueprints: [
-        { blueprint: 'causal_loop', label: '因果反馈回路图' },
+        { blueprint: 'causal_loop', label: '因果回路' },
         { blueprint: 'concept_matrix', label: '跨学派概念矩阵' },
-        { blueprint: 'metric_chart', label: '实证趋势图' },
+        { blueprint: 'metric_chart', label: '实证数据' },
       ],
-      extensions: [{ action: 'method_audit', label: '方法与样本局限', cross_search: true }],
+      extensions: [
+        { action: 'method_audit', label: '方法与样本局限', cross_search: true },
+        { action: 'actor_incentives', label: '行动者激励与博弈', cross_search: false },
+      ],
+      post_tools: [
+        { kind: 'diagram', key: 'causal_loop', label: '因果回路' },
+        { kind: 'diagram', key: 'metric_chart', label: '实证数据' },
+        { kind: 'extension', key: 'compare_context', label: '他书对照' },
+      ],
+      debunked_label: '误区澄清',
+      debunked_badge: '作者辨析',
+      uncertain_label: '作者没下死话的地方',
+      tensions_label: '核心张力',
+      people_label: '关键行动者 / 学者',
+      term_badge: '制度与背景',
+      questions_badge: '先想再读',
+      show_core_thesis: true,
+      show_evidence_note: true,
     },
     visual: {
       read_type: 'visual', name: '图册与视觉', adler_category: '图册与设定集',
       goal: '建立构图元素、工艺原型与时代流派索引',
       blueprints: [{ blueprint: 'element_matrix', label: '构图元素索引表' }],
       extensions: [{ action: 'craft_notes', label: '工艺流派考据', cross_search: false }],
+      post_tools: [],
+      debunked_label: '常见误读',
+      debunked_badge: '图注依据',
+      uncertain_label: '图注缺失与待考处',
+      tensions_label: '',
+      people_label: '画师 / 工艺与题材',
+      term_badge: '技法与名词',
+      questions_badge: '先想再读',
+      show_core_thesis: false,
+      show_evidence_note: false,
     },
   };
 
@@ -1474,13 +1575,16 @@
     }, 1000);
 
     try {
+      const prof = activeProfile();
       const res = await RD.api('/api/chapter-companion/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N), {
         method: 'POST',
         signal: companionAbortCtrl.signal,
         body: {
           force: Boolean(force),
           model: settings.model,
-          effort: 'medium',
+          effort: settings.effort || 'medium',
+          read_type: prof.read_type || '',
+          sub_kind: prof.sub_kind || '',
         },
       });
       companionLoading = false;
@@ -1515,11 +1619,28 @@
     const emptyEl = RD.mount('drawer-empty');
     if (emptyEl) emptyEl.hidden = true;
     const stage = initialStage || prevStage || (window.scrollY > 360 || (location.hash || '').startsWith('#blk-') ? 'during' : 'pre');
+    const prof = activeProfile();
     companionCtrl = RD.companion.createController({
       container: host,
       chapterData: data,
       companion: companionDoc,
       initialStage: stage,
+      postTools: Array.isArray(prof.post_tools) ? prof.post_tools : [],
+      profileLabels: {
+        debunked_label: prof.debunked_label || '',
+        debunked_badge: prof.debunked_badge || '',
+        uncertain_label: prof.uncertain_label || '',
+        tensions_label: Object.prototype.hasOwnProperty.call(prof, 'tensions_label') ? prof.tensions_label : '核心张力',
+        people_label: prof.people_label || '出场人物',
+        term_badge: prof.term_badge || '背景与术语',
+        questions_badge: prof.questions_badge || '先想再读',
+        show_core_thesis: Boolean(prof.show_core_thesis),
+        show_evidence_note: Boolean(prof.show_evidence_note),
+        core_thesis_label: prof.core_thesis_label || '核心论点',
+        evidence_note_label: prof.evidence_note_label || '证据与方法',
+        evidence_method_label: prof.evidence_method_label || '主要证据与方法',
+        evidence_limits_label: prof.evidence_limits_label || '识别与样本局限',
+      },
       genState: {
         loading: companionLoading,
         elapsedText: companionLoading ? companionElapsedText() : '',
@@ -1531,13 +1652,13 @@
       },
       onJump: (bid, quoteText) => focusBlock(bid, false, quoteText),
       onOpenDrawer: () => setDrawerOpen(true),
-      onTimeline: () => {
+      onRunPostTool: (tool) => {
         setDrawerOpen(true);
-        runAssist('diagram', '', 'parallel_timeline', 'chapter', false);
-      },
-      onCompareContext: () => {
-        setDrawerOpen(true);
-        runAssist('compare_context', '', '', 'chapter', false);
+        if (tool.kind === 'diagram') {
+          runAssist('diagram', '', tool.key, 'chapter', false);
+        } else {
+          runAssist(tool.key, '', '', 'chapter', false);
+        }
       },
       onFocusGlossaryTerm: (term) => {
         focusedGlossaryTerm = term || '';

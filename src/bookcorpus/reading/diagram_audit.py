@@ -16,6 +16,36 @@ _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _SOURCE_PREFIX_RE = re.compile(
     r"^(?:【(?:原文|补充)】\s*|\[(?:原文|补充)\]\s*|(?:原文|补充对照|补充|延伸)\s*[:：]\s*)+"
 )
+_INLINE_BLOCK_REF_RE = re.compile(r"\s*[【\[]\s*B\d{2,4}(?:\s*[,，、\-–—]\s*B\d{2,4})*\s*[】\]]")
+_BLOCK_REF_KEYS = frozenset(
+    {
+        "block_id",
+        "block_ids",
+        "blocks",
+        "source_block",
+        "source_blocks",
+        "ref_blocks",
+        "target_block",
+        "id",
+        "from",
+        "to",
+    }
+)
+
+
+def _strip_inline_bxx(obj: Any, key: str = "") -> Any:
+    """递归剥离面向读者文本里的 [B04]/【B09】 内联块号，保留结构化锚点字段。"""
+    if key in _BLOCK_REF_KEYS:
+        return obj
+    if isinstance(obj, str):
+        return _INLINE_BLOCK_REF_RE.sub("", obj).strip() if _INLINE_BLOCK_REF_RE.search(obj) else obj
+    if isinstance(obj, list):
+        return [_strip_inline_bxx(item, key) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _strip_inline_bxx(v, k) for k, v in obj.items()}
+    return obj
+
+
 _EMPTY_TERM_VALUES = frozenset({"无", "暂无", "无对应", "无原词", "none", "n/a", "na", "-", "—", "/"})
 _SPARRING_PLACEHOLDER_NOTE = "先看清作者到底在反驳谁"
 _BOUNDARY_PLACEHOLDER_NOTE = "公式/规律失效提示"
@@ -213,7 +243,8 @@ BLUEPRINT_SCHEMA_HINTS: dict[str, str] = {
     ),
     "relation_graph": (
         '"blueprint":"relation_graph","caption":"≤18字图题","reading_note":"≤35字看图引导","summary":"2句核心解读（不与reading_note重复）",'
-        '"data":{"nodes":[{"id":"P1","role":"protagonist|ally|antagonist|catalyst|observer","camp":"阵营/家庭/阶层",'
+        '"data":{"mode":"graph|not_applicable","not_applicable_reason":"仅当mode为not_applicable时写2句原因，否则留空",'
+        '"nodes":[{"id":"P1","role":"protagonist|ally|antagonist|catalyst|observer","camp":"阵营/家庭/阶层",'
         '"label":"≤14字人物与身份","arc":"≤25字本章心理或处境变化","detail":"≤55字行为动机与交互","blocks":["B01"],"source":"原文|补充"}],'
         '"edges":[{"from":"P1","to":"P2","rel_kind":"bond|conflict|asymmetry|family","label":"≤6字关系","note":"≤35字说明"}]}'
     ),
@@ -405,9 +436,11 @@ EXTENSION_PROMPT_SPECS: dict[str, dict[str, str]] = {
             "要求：\n"
             "1. 只能引用下方「本地书库召回的他书摘录」中实际出现的书名与内容做对照；"
             "严禁凭记忆编造未召回的书目或史家观点。\n"
-            "2. 若下方未提供任何他书摘录（无命中或索引缺失），cross_books 必须返回空数组 []，"
-            "并在 reading_note 如实说明。\n"
-            '3. 当 source 为"补充"时，body 开头禁止重复写"补充："或"补充对照："。'
+            "2. 同名异人、同词异义、仅见目录标题/履历名单，或未触及本章核心论点与机制的摘录，"
+            "一律直接跳过不要成卡（尤其严禁标为「分歧」或「补充」）；"
+            "若下方未提供摘录或全部摘录均无关，cross_books 必须返回空数组 []，并在 reading_note 如实说明。\n"
+            '3. 正文严禁出现 [B04]/[B12] 等块号；source 为"补充"时，'
+            'body 开头禁写"补充："或"补充对照："。'
         ),
     },
     "concept_glossary": {
@@ -598,7 +631,11 @@ BLUEPRINT_GUIDANCE: dict[str, str] = {
         "人物与阵营图谱要求：\n"
         "- role 只能用文学人物角色：protagonist(核心人物)、ally(亲近/同阵营)、antagonist(对立/施压方)、"
         "catalyst(关键变数/催化者)、observer(旁观/叙述者/群像)，严禁使用 premise/condition/rebuttal/conclusion。\n"
-        "- 严禁把天气、自然现象或纯事件当成人物节点；建议 6–12 位核心人物或群体。\n"
+        "- 严禁把天气、自然现象、纯事件、纸牌/壁画象征物、读者呼告、译注典故、泛指议论群像"
+        "（如“求用读书人”“自满儒士群”“伪善的读者”）或议论散文中仅作论据的名人/历史人物/寓言角色"
+        "当成人物节点；建议 6–12 位真实互动的核心人物。\n"
+        '- 若本章为抒情诗、意象拼贴或非叙事议论散文，缺乏真实互动的人物群，请诚实设 data.mode="not_applicable"，'
+        "nodes 与 edges 留空 []，并用 2 句 not_applicable_reason 说明原因，绝不硬凑。\n"
         "- 每节点填写 camp（阵营/家庭/阶层，如「鲁家」「周家」）、arc（本章心理/处境变化）"
         "与 1–3 个最关键代表块号 blocks。\n"
         "- 每条边填写 rel_kind：bond(亲情/爱恋)、conflict(冲突/对抗)、asymmetry(隐瞒/错位/不平等)、family(血缘/姻亲)。"
@@ -644,12 +681,15 @@ BLUEPRINT_GUIDANCE: dict[str, str] = {
     ),
     "decision_tree": (
         "专项约束（条件决策树 — 必须呈真正树形分叉）：\n"
-        "- 建议 6–12 个节点（硬上限 16 个）：根节点（diagnosis）为本章「核心决策场景 / 诊断问题」，"
+        "- 建议 6–12 个节点（硬上限 16 个）：根节点（diagnosis）须用本章具体的「决策问题」"
+        "（严禁照抄“本章核心决策场景”占位词），"
         "必须分叉出 ≥2 条明确判断路径（condition），"
         "叶节点落到具体「推荐动作/策略（strategy）」或「止损/回退红线（fallback）」。\n"
         "- 严禁画成 10+ 层无分叉单链叙事或案例流水账！把“某公司/某设计发生了什么”转化为读者可直接套用的"
-        "“若满足 X → 用 Y；否则 → Z 止损”。\n"
-        "- 每条分叉出边 label 必须是 ≤5 字明确判断条件（如 若低成本、破坏性技术、缺失率低、已越红线）。\n"
+        "判断路径。\n"
+        "- 每条分叉出边 label 必须是 ≤5 字具体判断条件，不要以「若」「如果」开头"
+        "（界面会自动补上条件前缀），也严禁用「若属此类」等空泛词"
+        "（如：低成本、破坏性技术、缺失率低、已越红线）。\n"
         "- 每节点 blocks 精选 1–3 个最直接支撑块号。"
     ),
     "quadrant_matrix": (
@@ -728,10 +768,13 @@ BLUEPRINT_GUIDANCE: dict[str, str] = {
         "支持负值（如 -1.1%）与大数（如 3089.7）；必须显式给出 yLabel 与 unit。\n"
         "- 每个 value 必须是原文直接写出的数字：区间（如 40%～50%）不许取中值，缺数不许补「示意/估算」值，"
         "来源一律填「原文」；同一张图只画一种指标与量纲，量纲不一致时只保留证据最硬的一组。\n"
-        "- 图表门槛很低：只要正文出现两组及以上同口径的真实数字（占比、基尼系数、人数、金额、收入倍数、"
-        "城乡或跨国对照，散见例证也算），就必须选 series 或 comparison，不得以「散见」「修辞性举证」"
-        "「以叙事为主」为由退场；能从同一段里凑出前后两个时点就选 series，能凑出两个对象就选 comparison。\n"
-        '- 只有全章除年份与页码外没有任何可比较数字时，才返回 mode="not_applicable"，'
+        "- 只画真正支撑本章论点的**实证/统计/制度定量数据**"
+        "（宏观经济指标、调查或实验结果、财政预算、法规分值/税率/赔偿标准、历史兵力或人口统计等）。\n"
+        "- **严禁把修辞比喻、广告段子或孤立生活举例凑成图表**："
+        "例如「投硬币花/字各50%」「广告重复100次 vs 1000次」"
+        "「一艘失联邮轮 vs 一千艘海船」「两个偶然个案耗时15分钟」「某科室从1个变3个」都不算实证数据。\n"
+        "- 若全章除年份、页码、修辞比喻或零星个案数值外，没有值得画图比较的真实统计/制度数字，"
+        '请诚实返回 mode="not_applicable"，'
         "在 reason 里说明原因，并给出 2–4 条带真实块号的定性史例或观察锚点；绝对禁止捏造数字并标 [原文]。"
     ),
 }
@@ -1138,12 +1181,13 @@ def _audit_dag_data(
     blueprint: str = "",
 ) -> dict[str, Any] | None:
     if (
-        blueprint in {"lineage_dag", "flow_swimlane", "system_flow"}
+        blueprint in {"lineage_dag", "flow_swimlane", "system_flow", "relation_graph"}
         and str(raw_data.get("mode") or "").strip().lower() == "not_applicable"
     ):
         default_na = {
             "flow_swimlane": "本章属理念综述或概念阐发，未包含可复用的先后操作步骤。",
             "system_flow": "本章属纯公理或概念推演，未涉及实体实验装置、物理过程或演化迭代机制。",
+            "relation_graph": "本章属抒情诗、意象拼贴或非叙事议论散文，缺乏真实互动的人物关系网。",
         }.get(blueprint, "本章集中展开内部论证或对话，未涉及外部思想家或学派谱系。")
         reason = str(raw_data.get("not_applicable_reason") or raw_data.get("reason") or default_na).strip()
         logs.append(f"{blueprint} 判定当前章节不适用该流程模型，已返回 not_applicable 提示")
@@ -1280,6 +1324,8 @@ def _audit_dag_data(
     out: dict[str, Any] = {"nodes": nodes, "edges": edges}
     if blueprint == "lineage_dag":
         out["mode"] = "lineage"
+    elif blueprint == "relation_graph":
+        out["mode"] = "graph"
     elif blueprint in {"flow_swimlane", "system_flow"}:
         out["mode"] = "flow"
     elif blueprint == "derivation_dag":
@@ -2465,9 +2511,9 @@ def audit_blueprint_payload(
             logs=logs,
         )
 
-    caption = str(parsed.get("caption") or "").strip()[:36] or "结构图解"
-    reading_note = str(parsed.get("reading_note") or "").strip()[:120]
-    summary = str(parsed.get("summary") or "").strip()
+    caption = _INLINE_BLOCK_REF_RE.sub("", str(parsed.get("caption") or "")).strip()[:36] or "结构图解"
+    reading_note = _INLINE_BLOCK_REF_RE.sub("", str(parsed.get("reading_note") or "")).strip()[:120]
+    summary = _INLINE_BLOCK_REF_RE.sub("", str(parsed.get("summary") or "")).strip()
 
     bp = str(parsed.get("blueprint") or "").strip()
     legacy_family = str(parsed.get("family") or "").strip()
@@ -2540,7 +2586,7 @@ def audit_blueprint_payload(
             if requested_action == "actor_incentives":
                 section_res["variant"] = "actor_incentives"
                 section_res["action"] = requested_action
-            return section_res
+            return _strip_inline_bxx(section_res)
 
         items = _audit_extension_items(
             parsed.get("items") or [],
@@ -2578,7 +2624,7 @@ def audit_blueprint_payload(
         if requested_action == "actor_incentives":
             ext_res["variant"] = "actor_incentives"
             ext_res["action"] = requested_action
-        return ext_res
+        return _strip_inline_bxx(ext_res)
 
     raw_data = parsed.get("data")
     if not isinstance(raw_data, dict):
@@ -2647,4 +2693,4 @@ def audit_blueprint_payload(
     if requested_action == "actor_incentives":
         result["variant"] = "actor_incentives"
         result["action"] = requested_action
-    return result
+    return _strip_inline_bxx(result)

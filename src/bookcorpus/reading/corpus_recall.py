@@ -64,7 +64,28 @@ _QUERY_STOP = frozenset(
         "本书",
     }
 )
-_NON_FICTION_PREF = frozenset({"历史", "人类学与考古", "社会与经济", "政治与法律", "思想与哲学", "宗教与神话"})
+_NON_FICTION_TYPES = frozenset({"history", "social", "philosophy", "science"})
+_NON_FICTION_PREF = frozenset(
+    {"历史", "人类学与考古", "社会与经济", "政治与法律", "心理与认知", "语言与文字", "思想与哲学", "宗教与神话"}
+)
+# SQLite FTS5 bm25() 为负值，越小越相关；两档阈值由真实书库抽样探测确定。
+# 极小索引（测试/刚建库）IDF 远低于千书语料，故只在语料足够大时启用绝对 BM25 门槛。
+MULTI_MATCH_MAX_BM25 = -11.5
+SINGLE_MATCH_MAX_BM25 = -13.0
+MIN_PARAS_FOR_BM25_GATE = 1000
+_TITLE_SUB_SPLIT_RE = re.compile(r"[:：=]|(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])")
+_TITLE_PAREN_SUFFIX_RE = re.compile(r"[（(][^）)]*(?:版|册|卷|译|著|精校|套装|修订|增订|全)[^）)]*[）)]")
+_TITLE_PUNCT_RE = re.compile(r"[\s,，.。;；!！?？·•・'\"“”‘’\-—–_（）()\[\]【】《》/\\|]+")
+
+
+def _norm_title(title: str) -> str:
+    """规范化主书名，合并标点/副标题/版本后缀不同的同书副本。"""
+    raw = str(title or "").strip().lower()
+    if not raw:
+        return ""
+    raw = _TITLE_PAREN_SUFFIX_RE.sub("", raw)
+    raw = _TITLE_SUB_SPLIT_RE.split(raw, maxsplit=1)[0]
+    return _TITLE_PUNCT_RE.sub("", raw)
 
 
 def _clean_author(author: str) -> str:
@@ -94,19 +115,19 @@ def _split_candidates(text: str) -> list[str]:
 
 
 def _clean_entity(text: str) -> list[str]:
-    """拆分 '东林党（含顾宪成）' / '阴、阳' 等复合词为干净检索词。"""
+    """拆分 '东林党（含顾宪成）' / '阴、阳' 等复合词为干净检索词，保留外文译名中的 '·'。"""
     raw = str(text or "").strip()
     if not raw:
         return []
-    parts = re.split(r"[（()）、，,；;/\\·\s]+", raw)
+    parts = re.split(r"[（()）、，,；;/\\\s]+", raw)
     out: list[str] = []
     for p in parts:
-        w = p.strip()
+        w = p.strip().strip("·")
         if w.startswith("含") and len(w) >= 3:
             w = w[1:].strip()
         if w.endswith("皇帝") and len(w) >= 4:
             w = w[:-2].strip()
-        if 2 <= len(w) <= 8 and w not in _QUERY_STOP:
+        if 2 <= len(w) <= 12 and w not in _QUERY_STOP:
             out.append(w)
     return out
 
@@ -117,6 +138,7 @@ def extract_chapter_queries(
     companion: dict[str, Any] | None = None,
     chapter_map: dict[str, Any] | None = None,
     question: str = "",
+    read_type: str = "",
     max_queries: int = 5,
 ) -> list[str]:
     """从读者追问、三态伴读稿、章节地图或章节标题确定性提取 2–5 个检索词。"""
@@ -140,16 +162,28 @@ def extract_chapter_queries(
 
     curated = companion if isinstance(companion, dict) and not companion.get("stale") else None
     if curated:
-        # 优先取核心人物 + 概念词，召回率与学科相关性最高
-        for p in (curated.get("people") or [])[:5]:
-            if isinstance(p, dict):
-                _add(p.get("name") or "")
+        # 历史书人物/专名召回更准；社科/哲学/科学/实用书优先取核心概念词，避免译名首词跑偏
+        concepts_first = read_type in {"social", "philosophy", "science", "practical"}
+        if concepts_first:
+            for t in (curated.get("concept_terms") or [])[:4]:
+                _add(t)
                 if len(picked) >= max_queries:
                     return picked
-        for t in (curated.get("concept_terms") or [])[:4]:
-            _add(t)
-            if len(picked) >= max_queries:
-                return picked
+            for p in (curated.get("people") or [])[:4]:
+                if isinstance(p, dict):
+                    _add(p.get("name") or "")
+                    if len(picked) >= max_queries:
+                        return picked
+        else:
+            for p in (curated.get("people") or [])[:5]:
+                if isinstance(p, dict):
+                    _add(p.get("name") or "")
+                    if len(picked) >= max_queries:
+                        return picked
+            for t in (curated.get("concept_terms") or [])[:4]:
+                _add(t)
+                if len(picked) >= max_queries:
+                    return picked
         for s in ((curated.get("pre") or {}).get("stops") or [])[:3]:
             if isinstance(s, dict):
                 for w in _split_candidates(s.get("title") or "")[:2]:
@@ -199,7 +233,7 @@ def _make_excerpt(text: str, query: str, limit: int = 240) -> str:
 
 def _subject_rank(sub1: str, sub2: str, preferred_read_type: str) -> int:
     """非虚构史学/社科书优先于文学小说，避免「他书对照」被演义/网文占据。"""
-    if preferred_read_type in {"history", "social", "philosophy", "science"}:
+    if preferred_read_type in _NON_FICTION_TYPES:
         if sub2 in _NON_FICTION_PREF:
             return 0
         if sub1 in {"人文社科", "科学技术"} and "小说" not in sub2:
@@ -241,8 +275,14 @@ def recall_other_books(
     idx_con = None
     try:
         idx_con = sqlite3.connect(f"file:{index_db}?mode=ro", uri=True)
+        total_paras = int(idx_con.execute("SELECT COUNT(*) FROM para").fetchone()[0] or 0)
+        use_bm25_gate = total_paras >= MIN_PARAS_FOR_BM25_GATE
+        exclude_norm_title = ""
         if library_db.exists():
             lib_con = sqlite3.connect(f"file:{library_db}?mode=ro", uri=True)
+            erow = lib_con.execute("SELECT title FROM book WHERE uid = ?", (exclude_uid,)).fetchone()
+            if erow and erow[0]:
+                exclude_norm_title = _norm_title(erow[0])
 
         candidates: dict[str, dict[str, Any]] = {}
         for q in queries:
@@ -316,11 +356,40 @@ def recall_other_books(
                 item["bm25"],
             ),
         )
+        # 过滤低相关性与同书副本（宁缺毋滥，不强凑 limit_books）
+        non_fiction_mode = preferred_read_type in _NON_FICTION_TYPES
+        passed: list[dict[str, Any]] = []
+        seen_titles: set[str] = set()
+        if exclude_norm_title:
+            seen_titles.add(exclude_norm_title)
+        filtered_out = 0
+        for item in ranked:
+            ntitle = _norm_title(item["title"])
+            if ntitle and ntitle in seen_titles:
+                filtered_out += 1
+                continue
+            n_hits = len(item["matched_queries"])
+            sr = item["sub_rank"]
+            score = item["bm25"]
+            if non_fiction_mode and sr == 3:
+                filtered_out += 1
+                continue
+            if n_hits >= 2:
+                ok = (not use_bm25_gate) or score <= MULTI_MATCH_MAX_BM25
+            else:
+                ok = sr <= 1 and ((not use_bm25_gate) or score <= SINGLE_MATCH_MAX_BM25)
+            if not ok:
+                filtered_out += 1
+                continue
+            if ntitle:
+                seen_titles.add(ntitle)
+            passed.append(item)
+
         # 优先每个作者最多取 1 本，避免同一套多卷书占满「他书对照」；不足时再补齐
         diverse: list[dict[str, Any]] = []
         overflow: list[dict[str, Any]] = []
         seen_authors: set[str] = set()
-        for item in ranked:
+        for item in passed:
             auth = item["author"].strip().lower()
             if auth and auth in seen_authors:
                 overflow.append(item)
@@ -346,8 +415,9 @@ def recall_other_books(
             )
         return {
             "available": True,
-            "reason": "" if hits else "本地书库暂未命中相关他书段落",
+            "reason": "" if hits else "本地书库未命中高于相关性阈值的他书段落",
             "queries": queries,
+            "filtered_out": filtered_out,
             "hits": hits,
         }
     except sqlite3.Error as exc:

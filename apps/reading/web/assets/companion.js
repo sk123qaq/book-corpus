@@ -197,9 +197,11 @@
     return String(s || '').replace(/[\s·、，。；：“”"'`（）()]/g, '').toLowerCase();
   }
 
-  function buildUnifiedGlossary(chapterData, companionDoc) {
+  function buildUnifiedGlossary(chapterData, companionDoc, termBadge) {
     const cmap = (chapterData && chapterData.chapter_map) || null;
     const curated = companionDoc && !companionDoc.stale ? companionDoc : null;
+    const profMeta = (chapterData && chapterData.reading_profile) || {};
+    const bgBadge = termBadge || profMeta.term_badge || '背景与术语';
     const conceptSet = new Set(
       ((curated && Array.isArray(curated.concept_terms)) ? curated.concept_terms : []).map(normalizeTermKey)
     );
@@ -217,7 +219,7 @@
           group: entry.group === 'concept' ? 'concept' : 'background',
           blocks: [...new Set(incomingBlocks)],
           noteIdx: typeof entry.noteIdx === 'number' ? entry.noteIdx : -1,
-          badgeText: entry.badgeText || (entry.group === 'concept' ? '核心概念' : '背景与典故'),
+          badgeText: entry.badgeText || (entry.group === 'concept' ? '核心概念' : bgBadge),
           inlineAllowed: entry.inlineAllowed !== false,
           preferCurated: Boolean(entry.curated),
         });
@@ -262,7 +264,7 @@
           group: isConcept ? 'concept' : 'background',
           blocks: bids,
           noteIdx: nIdx,
-          badgeText: t.label || (isConcept ? '核心概念' : '背景与典故'),
+          badgeText: t.label || (isConcept ? '核心概念' : bgBadge),
           inlineAllowed: !isConcept && t.inline !== false,
           curated: true,
         });
@@ -281,7 +283,7 @@
         group: isConcept ? 'concept' : 'background',
         blocks: t.source_block ? [t.source_block] : [],
         noteIdx: -1,
-        badgeText: isConcept ? '核心概念' : '背景与典故',
+        badgeText: isConcept ? '核心概念' : bgBadge,
         inlineAllowed: !isConcept,
         curated: false,
       });
@@ -306,7 +308,8 @@
     const curated = opts.companion && !opts.companion.stale ? opts.companion : null;
     const isStale = Boolean(opts.companion && opts.companion.stale);
     const doc = curated || synthesizeFallback(chapterData, metaMap);
-    const unifiedGlossary = buildUnifiedGlossary(chapterData, opts.companion);
+    const termBadge = (opts.profileLabels && opts.profileLabels.term_badge) || (chapterData.reading_profile && chapterData.reading_profile.term_badge) || '背景与术语';
+    const unifiedGlossary = buildUnifiedGlossary(chapterData, opts.companion, termBadge);
 
     const state = {
       stage: opts.initialStage || 'pre', // 'pre' | 'during' | 'post'
@@ -372,7 +375,7 @@
           needle: item.term,
           blockIds: item.blocks.length ? item.blocks : allBlocks,
           kind: 'context',
-          badgeText: item.badgeText || '背景与典故',
+          badgeText: item.badgeText || termBadge,
           labelText: item.term,
           def: item.def || '',
           stage: item.noteIdx >= 0 ? 'during' : 'glossary',
@@ -548,10 +551,13 @@
       }
 
       const people = Array.isArray(doc.people) ? doc.people.filter((p) => p && p.name) : [];
+      const profMetaPre = (chapterData && chapterData.reading_profile) || {};
+      const lblsPre = opts.profileLabels || profMetaPre;
+      const peopleTitle = lblsPre.people_label || profMetaPre.people_label || '出场人物';
       if (people.length) {
         html +=
           '<div class="cp-card">' +
-            '<div class="cp-kicker-row"><span class="cp-kicker">出场人物</span><span class="cp-muted">' + people.length + ' 位</span></div>' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">' + esc(peopleTitle) + '</span><span class="cp-muted">' + people.length + ' 位</span></div>' +
             '<div class="cp-people-list">' +
               people.map((p) =>
                 '<button type="button" class="cp-person-row" data-cp-jump="' + esc(p.block_id || '') + '" data-cp-stage="during">' +
@@ -567,9 +573,10 @@
       }
 
       if (questions.length) {
+        const qBadge = lblsPre.questions_badge || profMetaPre.questions_badge || '先想再读';
         html +=
           '<div class="cp-card">' +
-            '<div class="cp-kicker-row"><span class="cp-kicker">带着问题读</span><span class="cp-muted">默认不剧透</span></div>' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">带着问题读</span><span class="cp-muted">' + esc(qBadge) + '</span></div>' +
             '<div class="cp-q-list">' +
               questions.map((item, i) => {
                 const open = state.revealedHints.has(i);
@@ -637,7 +644,7 @@
             '<span class="cp-badge cp-badge-context">补充</span>' +
           '</div>' +
           '<div class="cp-bar-acts">' +
-            '<button type="button" class="cp-mini-btn" data-cp-marks aria-pressed="' + state.marksEnabled + '" title="在正文中以细虚线标记生僻术语与典故">' +
+            '<button type="button" class="cp-mini-btn" data-cp-marks aria-pressed="' + state.marksEnabled + '" title="在正文中以细虚线标记需扫障的背景词">' +
               (state.marksEnabled ? '标线：开' : '标线：关') +
             '</button>' +
             '<button type="button" class="cp-mini-btn" data-cp-quiet aria-pressed="' + state.quiet + '">' +
@@ -647,6 +654,17 @@
         '</div>';
 
       // Note card
+      const preGlossKeys = new Set(
+        ((doc.pre && Array.isArray(doc.pre.glossary)) ? doc.pre.glossary : [])
+          .map((g) => normalizeTermKey(g && g.term))
+          .filter(Boolean)
+      );
+      const visibleTerms = Array.isArray(n.terms)
+        ? n.terms.filter((t) => {
+            const norm = normalizeTermKey(t && t.key);
+            return norm && (!preGlossKeys.has(norm) || (state.focusedTerm && state.focusedTerm === t.key));
+          })
+        : [];
       html +=
         '<div class="cp-card cp-note-active">' +
           '<div class="cp-kicker-row">' +
@@ -658,10 +676,10 @@
             '<span class="cp-muted">第 ' + (idx + 1) + ' / ' + notes.length + ' 站</span>' +
           '</div>' +
           (n.move ? '<div class="cp-sub-sec"><div class="cp-sub-lbl">本节脉络</div><p class="cp-body">' + esc(n.move) + '</p></div>' : '') +
-          (!state.quiet && Array.isArray(n.terms) && n.terms.length
+          (!state.quiet && visibleTerms.length
             ? '<div class="cp-sub-sec"><div class="cp-sub-lbl">卡点扫障</div>' +
                 '<div class="cp-term-list">' +
-                  n.terms.map((t) =>
+                  visibleTerms.map((t) =>
                     '<div class="cp-term-box' + (state.focusedTerm && state.focusedTerm === t.key ? ' is-focused' : '') + '">' +
                       '<div class="cp-kicker-row"><b>' + esc(t.key) + '</b><span class="cp-badge ' + kindCls(t.kind) + '">' + esc(t.label || '伴读补充') + '</span></div>' +
                       '<p class="cp-body-sm">' + esc(t.def) + '</p>' +
@@ -719,14 +737,71 @@
 
       let html = '<div class="cp-stack">';
 
-      if (!hooks.length && !tensions.length && !debunked.length && !uncertainties.length) {
+      const profMeta = (chapterData && chapterData.reading_profile) || {};
+      const lbls = opts.profileLabels || profMeta;
+      const hasTensionsLabel = Object.prototype.hasOwnProperty.call(lbls, 'tensions_label')
+        || Object.prototype.hasOwnProperty.call(profMeta, 'tensions_label');
+      const tensionsTitle = Object.prototype.hasOwnProperty.call(lbls, 'tensions_label')
+        ? lbls.tensions_label
+        : (Object.prototype.hasOwnProperty.call(profMeta, 'tensions_label')
+            ? profMeta.tensions_label
+            : (profMeta.read_type === 'history' ? '核心张力对决' : '核心张力'));
+      const showTensions = tensions.length && (!hasTensionsLabel || Boolean(tensionsTitle));
+
+      const showCoreThesis = Boolean(
+        Object.prototype.hasOwnProperty.call(lbls, 'show_core_thesis')
+          ? lbls.show_core_thesis
+          : profMeta.show_core_thesis
+      );
+      const showEvidenceNote = Boolean(
+        Object.prototype.hasOwnProperty.call(lbls, 'show_evidence_note')
+          ? lbls.show_evidence_note
+          : profMeta.show_evidence_note
+      );
+      const coreThesis = showCoreThesis ? String(post.core_thesis || '').trim() : '';
+      const coreThesisLabel = lbls.core_thesis_label || profMeta.core_thesis_label || '核心论点';
+      const evidenceNoteLabel = lbls.evidence_note_label || profMeta.evidence_note_label || '证据与方法';
+      const evidenceMethodLabel = lbls.evidence_method_label || profMeta.evidence_method_label || '主要证据与方法';
+      const evidenceLimitsLabel = lbls.evidence_limits_label || profMeta.evidence_limits_label || '识别与样本局限';
+      const ev = (showEvidenceNote && post.evidence && typeof post.evidence === 'object') ? post.evidence : null;
+      const evMethod = ev ? String(ev.method || '').trim() : '';
+      const evLimits = ev && Array.isArray(ev.limits) ? ev.limits.filter(Boolean) : [];
+      const hasEvidence = Boolean(evMethod || evLimits.length);
+
+      const hasDebunkedLabel = Object.prototype.hasOwnProperty.call(lbls, 'debunked_label')
+        || Object.prototype.hasOwnProperty.call(profMeta, 'debunked_label');
+      const debunkedTitle = Object.prototype.hasOwnProperty.call(lbls, 'debunked_label')
+        ? lbls.debunked_label
+        : (Object.prototype.hasOwnProperty.call(profMeta, 'debunked_label')
+            ? profMeta.debunked_label
+            : (profMeta.read_type === 'history' ? '史料辨伪' : '误区澄清'));
+      const debunkedBadge = lbls.debunked_badge || profMeta.debunked_badge || '作者实证';
+      const hasUncertainLabel = Object.prototype.hasOwnProperty.call(lbls, 'uncertain_label')
+        || Object.prototype.hasOwnProperty.call(profMeta, 'uncertain_label');
+      const uncertainTitle = Object.prototype.hasOwnProperty.call(lbls, 'uncertain_label')
+        ? lbls.uncertain_label
+        : (Object.prototype.hasOwnProperty.call(profMeta, 'uncertain_label')
+            ? profMeta.uncertain_label
+            : '作者没下死话的地方');
+      const showDebunked = debunked.length && (!hasDebunkedLabel || Boolean(debunkedTitle));
+      const showUncertain = uncertainties.length && (!hasUncertainLabel || Boolean(uncertainTitle));
+
+      if (!coreThesis && !hooks.length && !showTensions && !showDebunked && !hasEvidence && !showUncertain) {
         html += '<div class="cp-card"><p class="cp-body-sm cp-muted">本章暂无精编复盘卡片；可在「读中」回看各节脉络，或划选正文向伴读追问。</p></div>';
+      }
+
+      if (coreThesis) {
+        html +=
+          '<div class="cp-card">' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">' + esc(coreThesisLabel) + '</span><span class="cp-badge cp-badge-primary">全章主旨</span></div>' +
+            '<p class="cp-opening">' + esc(coreThesis) + '</p>' +
+          '</div>';
       }
 
       if (hooks.length) {
         html +=
           '<div class="cp-card">' +
-            '<div class="cp-kicker-row"><span class="cp-kicker">三天后还能记住的 3 个锚点</span></div>' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">三天后还能记住的锚点</span></div>' +
             '<div class="cp-hook-list">' +
               hooks.map((h) =>
                 '<div class="cp-hook-item">' +
@@ -742,9 +817,9 @@
           '</div>';
       }
 
-      if (tensions.length) {
+      if (showTensions) {
         html +=
-          '<div class="cp-section-lbl">核心张力对决</div>' +
+          '<div class="cp-section-lbl">' + esc(tensionsTitle) + '</div>' +
           tensions.map((t) =>
             '<div class="cp-card cp-tension">' +
               '<div class="cp-kicker-row"><b class="cp-tension-title">' + esc(t.title) + '</b><span class="cp-badge ' + kindCls(t.tag_kind) + '">' + esc(t.tag || '') + '</span></div>' +
@@ -759,10 +834,15 @@
           ).join('');
       }
 
-      if (debunked.length) {
+      const hasPostToolsProp = Object.prototype.hasOwnProperty.call(opts, 'postTools');
+      const postTools = hasPostToolsProp
+        ? (Array.isArray(opts.postTools) ? opts.postTools : [])
+        : (Array.isArray(profMeta.post_tools) ? profMeta.post_tools : []);
+
+      if (showDebunked) {
         html +=
           '<div class="cp-card">' +
-            '<div class="cp-kicker-row"><span class="cp-kicker">史料辨伪</span><span class="cp-badge cp-badge-quote">作者实证</span></div>' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">' + esc(debunkedTitle) + '</span><span class="cp-badge cp-badge-quote">' + esc(debunkedBadge) + '</span></div>' +
             '<div class="cp-item-stack">' +
               debunked.map((d) =>
                 '<div class="cp-sub-box">' +
@@ -775,10 +855,26 @@
           '</div>';
       }
 
-      if (uncertainties.length) {
+      if (hasEvidence) {
         html +=
           '<div class="cp-card">' +
-            '<div class="cp-kicker-row"><span class="cp-kicker">作者没下死话的地方</span><span class="cp-badge cp-badge-uncertain">作者保留</span></div>' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">' + esc(evidenceNoteLabel) + '</span><span class="cp-badge cp-badge-context">审视提示</span></div>' +
+            '<div class="cp-item-stack">' +
+              (evMethod
+                ? '<div class="cp-sub-box"><div class="cp-kicker-row"><b>' + esc(evidenceMethodLabel) + '</b><span class="cp-badge cp-badge-quote">原文</span></div><p class="cp-body-sm">' + esc(evMethod) + '</p></div>'
+                : '') +
+              (evLimits.length
+                ? '<div class="cp-sub-box"><div class="cp-kicker-row"><b>' + esc(evidenceLimitsLabel) + '</b><span class="cp-badge cp-badge-uncertain">补充</span></div>' +
+                  '<ul class="cp-gloss-list">' + evLimits.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>'
+                : '') +
+            '</div>' +
+          '</div>';
+      }
+
+      if (showUncertain) {
+        html +=
+          '<div class="cp-card">' +
+            '<div class="cp-kicker-row"><span class="cp-kicker">' + esc(uncertainTitle) + '</span><span class="cp-badge cp-badge-uncertain">作者保留</span></div>' +
             '<div class="cp-item-stack">' +
               uncertainties.map((u) =>
                 '<div class="cp-sub-box">' +
@@ -791,7 +887,14 @@
           '</div>';
       }
 
-      if (onTimeline || onCompareContext) {
+      if (postTools.length && opts.onRunPostTool) {
+        html +=
+          '<div class="cp-tools-row" role="group" aria-label="全章按需工具">' +
+            postTools.map((tool, i) =>
+              '<button type="button" class="cp-tool-btn" data-cp-tool-idx="' + i + '">' + esc(tool.label || tool.key || '') + '</button>'
+            ).join('') +
+          '</div>';
+      } else if (!hasPostToolsProp && (onTimeline || onCompareContext)) {
         html +=
           '<div class="cp-tools-row" role="group" aria-label="全章按需工具">' +
             (onTimeline
@@ -833,7 +936,7 @@
         return (
           '<div class="cp-gen-card">' +
             '<div class="cp-gen-head"><strong>' + (isStale ? '章节正文已更新，需重新生成' : '本章尚未生成精编三态伴读') + '</strong></div>' +
-            '<p class="cp-body-sm">一次生成「读前骨架 · 读中随查 · 读后对决与辨伪」，并同步补全术语表与正文细虚线。</p>' +
+            '<p class="cp-body-sm">一次生成「读前骨架 · 读中随查 · 读后复盘」，并同步补全术语表与正文细虚线。</p>' +
             (genState.error ? '<p class="spine-error-note">' + esc(genState.error) + '</p>' : '') +
             '<button type="button" class="desk-primary-btn cp-gen-btn" data-cp-gen="' + (isStale ? '1' : '0') + '">' +
               (genState.error ? '重试生成三态伴读 →' : '生成三态伴读 →') +
@@ -858,6 +961,17 @@
       });
       bodyEl.querySelectorAll('[data-cp-go]').forEach((btn) => {
         btn.addEventListener('click', () => setStage(btn.getAttribute('data-cp-go')));
+      });
+      bodyEl.querySelectorAll('[data-cp-tool-idx]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const i = Number(btn.getAttribute('data-cp-tool-idx'));
+          const profMeta = (chapterData && chapterData.reading_profile) || {};
+          const list = Object.prototype.hasOwnProperty.call(opts, 'postTools')
+            ? (Array.isArray(opts.postTools) ? opts.postTools : [])
+            : (Array.isArray(profMeta.post_tools) ? profMeta.post_tools : []);
+          const tool = list[i];
+          if (tool && opts.onRunPostTool) opts.onRunPostTool(tool);
+        });
       });
       bodyEl.querySelectorAll('[data-cp-timeline]').forEach((btn) => {
         btn.addEventListener('click', () => {
