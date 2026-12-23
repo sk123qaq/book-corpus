@@ -940,16 +940,21 @@ function pipeline(c, alerts) {
       key: 'inbox', name: '收书', href: '#import',
       state: unknown ? 'miss' : (c.inbox ? 'half' : 'ok'),
       word: unknown ? '未知' : (c.inbox ? '待核对 ' + num(c.inbox) : '正常'),
+      metric: unknown ? '—' : num(c.inbox), unit: '本',
     },
     {
       key: 'ledger', name: '入账', href: c.ledgerStale ? '#maintain' : '#ledger',
       state: !c.libKnown ? 'miss' : (ledgerGap ? 'miss' : (c.ledgerStale ? 'half' : 'ok')),
       word: !c.libKnown ? '未知' : (ledgerGap ? '需核对' : (c.ledgerStale ? '需同步' : '正常')),
+      metric: !c.libKnown ? '—' : (ledgerGap ? num(Math.abs(ledgerGap)) : num(c.books)),
+      unit: ledgerGap ? '行差额' : '本',
     },
     {
       key: 'views', name: '上架', href: '#maintain',
       state: !c.viewsKnown ? 'miss' : (c.broken ? 'miss' : 'ok'),
       word: !c.viewsKnown ? '未知' : (c.broken ? '需处理' : '正常'),
+      metric: !c.viewsKnown ? '—' : (c.broken ? num(c.broken) : num(c.awards)),
+      unit: c.broken ? '处断链' : '个入口',
     },
     {
       key: 'split', name: '正文生产',
@@ -957,11 +962,14 @@ function pipeline(c, alerts) {
         : (c.pdfsToConvert ? '#pdf' : (c.docsToConvert ? '#docs' : '#split')),
       state: !c.libKnown ? 'miss' : (c.toConvert ? 'half' : 'ok'),
       word: !c.libKnown ? '未知' : (c.toConvert ? '待转 ' + num(c.toConvert) : '正常'),
+      metric: !c.libKnown ? '—' : num(c.toConvert), unit: '本待转',
     },
     {
       key: 'index', name: '可检索', href: '#maintain',
       state: !c.indexKnown ? 'miss' : (c.lagBooks || c.lagChapters || c.indexExtra || c.indexExtraChapters ? 'half' : 'ok'),
       word: !c.indexKnown ? '未知' : (c.lagBooks || c.lagChapters ? '待处理' : (c.indexExtra || c.indexExtraChapters ? '需重建' : '正常')),
+      metric: !c.indexKnown ? '—' : (c.lagBooks ? num(c.lagBooks) : (c.indexExtra ? num(c.indexExtra) : num(c.indexedChapters))),
+      unit: c.lagBooks ? '本落后' : (c.indexExtra ? '本多余' : '章已索引'),
     },
     {
       // 体检记录本身没问题也不能替整个书库担保：state 非 ok 时降成「需注意」
@@ -970,9 +978,20 @@ function pipeline(c, alerts) {
         : (c.auditStale ? 'half' : (c.fail ? 'miss' : (c.warn ? 'half' : (statusState() === 'ok' ? 'ok' : 'half')))),
       word: !c.auditRan ? '未运行'
         : (c.auditStale ? '已过期' : (c.fail ? '需处理' : (c.warn ? num(c.warn) + ' 条提醒' : (statusState() === 'ok' ? '正常' : '需注意')))),
+      metric: !c.auditRan ? '—' : (c.fail ? num(c.fail) : (c.warn ? num(c.warn) : (c.auditStale ? '—' : '0'))),
+      unit: c.fail ? '处失败' : (c.warn ? '条提醒' : (c.auditStale ? '' : '条提醒')),
     },
   ];
-  const arrowSvg = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5 8.5 3.5"/><path d="M4.2 3.5H8.5v4.3"/></svg>';
+  const byStage = {};
+  (alerts || []).forEach((a) => {
+    (byStage[a.stage] = byStage[a.stage] || []).push(a);
+  });
+  const missCount = cells.filter((x) => x.state === 'miss').length;
+  const warnCount = cells.filter((x) => x.state === 'half').length;
+  const foot = (!missCount && !warnCount) ? '' : `<div class="track-foot">`
+    + (missCount ? `<span class="track-foot-miss">${num(missCount)} 处异常</span>` : '')
+    + (warnCount ? `<span class="track-foot-warn">${num(warnCount)} 处待处理</span>` : '')
+    + `<span>共 ${num((alerts || []).length)} 条提醒（工单挂在各环节下方，点击直达处理页）</span></div>`;
   return `<section class="section" aria-labelledby="sec-pipeline">
     <div class="section-head">
       <h2 id="sec-pipeline">流水线六环节</h2>
@@ -981,21 +1000,20 @@ function pipeline(c, alerts) {
       <div class="track-grid">${cells.map((cell, idx) => {
         const stepNo = String(idx + 1).padStart(2, '0');
         const stateCls = cell.state === 'miss' ? ' is-miss' : (cell.state === 'half' ? ' is-warn' : '');
-        return `<a class="track-stage${stateCls}" href="${cell.href}" data-stage="${esc(cell.key)}">
-          <span class="track-watermark" aria-hidden="true">${stepNo}</span>
-          <span class="pipe-cue" aria-hidden="true">${arrowSvg}</span>
-          <div class="track-rail" aria-hidden="true"><span class="track-node"></span></div>
-          <div class="track-title"><span class="track-step-num" aria-hidden="true">${stepNo}</span>${esc(cell.name)}</div>
-          ${status(cell.state, cell.word)}
-        </a>`;
+        const stageAlerts = byStage[cell.key] || [];
+        const chips = stageAlerts.slice(0, 3).map((a) => `<a class="track-chip${a.miss ? ' is-miss' : ''}" href="${esc(a.href)}" data-link-stage="${esc(a.stage)}"><span class="track-chip-t"><b>${esc(a.title)}</b>${a.note ? `<span class="track-chip-note">${esc(a.note)}</span>` : ''}</span><span class="track-chip-go">${esc(a.label)} →</span></a>`).join('')
+          + (stageAlerts.length > 3 ? `<a class="track-chip track-more" href="${esc(cell.href)}"><span>另有 ${num(stageAlerts.length - 3)} 条待办</span><span class="track-chip-go">查看 →</span></a>` : '');
+        return `<div class="track-stage${stateCls}" data-stage="${esc(cell.key)}">
+          <a class="track-main" href="${esc(cell.href)}">
+            <span class="track-node" aria-hidden="true">${cell.state === 'ok' ? '✓' : stepNo}</span>
+            <span class="track-name"><span class="track-step-num" aria-hidden="true">${stepNo}</span>${esc(cell.name)}</span>
+            <span class="track-metric">${esc(cell.metric)}<small>${esc(cell.unit)}</small></span>
+            ${status(cell.state, cell.word)}
+          </a>
+          <div class="track-work">${chips || '<span class="track-empty">—</span>'}</div>
+        </div>`;
       }).join('')}</div>
-      <div class="track-alerts"${alerts.length ? '' : ' hidden'}>
-        ${alerts.slice(0, 6).map((a) => `<a class="track-alert${a.miss ? ' is-miss' : ''}" href="${a.href}" data-link-stage="${esc(a.stage)}">
-          <span class="alert-dot" aria-hidden="true"></span>
-          <span><strong>${esc(a.title)}</strong>${a.note ? ' · ' + esc(a.note) : ''}</span>
-          <span class="alert-act">${esc(a.label)} →</span>
-        </a>`).join('')}
-      </div>
+      ${foot}
     </div>
   </section>`;
 }
