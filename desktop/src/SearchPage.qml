@@ -7,6 +7,7 @@ Item {
     id: root
 
     property bool relatedBelowOpen: false
+    readonly property string serif: "Noto Serif CJK SC"
 
     function booksNoteText() {
         let focusTitle = ""
@@ -215,6 +216,12 @@ Item {
                     ComboBox {
                         id: thinkCombo
                         implicitWidth: 96
+                        implicitHeight: 30
+                        font.pixelSize: Math.max(10, theme.fontSize - 1)
+                        leftPadding: 10
+                        rightPadding: 10
+                        topPadding: 4
+                        bottomPadding: 4
                         model: ["off", "low", "medium", "high"]
                         currentIndex: Math.max(0, model.indexOf(searchModel.thinkingLevel))
                         onActivated: searchModel.thinkingLevel = currentText
@@ -326,20 +333,33 @@ Item {
                                 Rectangle {
                                     visible: (searchModel.activeTurn.question || "").length > 0
                                     Layout.fillWidth: true
-                                    implicitHeight: qLbl.implicitHeight + 24
+                                    implicitHeight: qLbl.implicitHeight + 28
                                     radius: Math.min(10, Math.max(theme.radius, 5))
                                     color: theme.surfaceAlt
                                     border.color: theme.border
                                     border.width: 1
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        anchors.topMargin: 10
+                                        anchors.bottomMargin: 10
+                                        width: 4
+                                        radius: 2
+                                        color: theme.accent
+                                    }
                                     Label {
                                         id: qLbl
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
                                         anchors.margins: 14
+                                        anchors.leftMargin: 18
                                         text: searchModel.activeTurn.question || ""
-                                        font.pixelSize: theme.fontSize + 3
+                                        font.family: root.serif
+                                        font.pixelSize: theme.fontSize + 4
                                         font.bold: true
+                                        lineHeight: 1.55
                                         color: theme.foreground
                                         wrapMode: Text.Wrap
                                     }
@@ -353,14 +373,14 @@ Item {
                                     color: theme.surfaceAlt
                                     border.color: theme.border
                                     border.width: 1
-                                    implicitHeight: booksCol.implicitHeight + 28
+                                    implicitHeight: booksCol.implicitHeight + 32
 
                                     ColumnLayout {
                                         id: booksCol
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.top: parent.top
-                                        anchors.margins: 14
+                                        anchors.margins: 16
                                         spacing: 10
 
                                         RowLayout {
@@ -368,21 +388,37 @@ Item {
                                             spacing: 10
                                             Label {
                                                 text: "回答用书 · " + searchModel.bookChoices.length + " 本"
-                                                font.weight: Font.DemiBold
-                                                font.pixelSize: theme.fontSize + 1
+                                                font.family: root.serif
+                                                font.weight: Font.Bold
+                                                font.pixelSize: theme.fontSize + 2
                                                 color: theme.foreground
                                             }
                                             Label {
                                                 text: "已选 " + searchModel.chosenBookCount + "/" + searchModel.bookChoices.length + " 本"
                                                 color: theme.muted
-                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                                font.pixelSize: Math.max(10, theme.fontSize - 1)
                                             }
                                             Item { Layout.fillWidth: true }
-                                            Button {
-                                                text: searchModel.chosenBookCount >= searchModel.bookChoices.length ? "清空" : "全选"
-                                                flat: true
-                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                onClicked: searchModel.toggleAllBooks()
+                                            Rectangle {
+                                                Layout.preferredWidth: allLbl.implicitWidth + 28
+                                                Layout.preferredHeight: 28
+                                                radius: 14
+                                                color: theme.surface
+                                                border.color: theme.border
+                                                border.width: 1
+                                                Label {
+                                                    id: allLbl
+                                                    anchors.centerIn: parent
+                                                    text: searchModel.chosenBookCount >= searchModel.bookChoices.length ? "清空" : "全选"
+                                                    font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                    font.weight: Font.DemiBold
+                                                    color: theme.accent
+                                                }
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: searchModel.toggleAllBooks()
+                                                }
                                             }
                                         }
 
@@ -397,9 +433,9 @@ Item {
                                                     spacing: 2
 
                                                     Rectangle {
-                                                        Layout.preferredWidth: pickRow.implicitWidth + 24
-                                                        Layout.preferredHeight: 32
-                                                        radius: 16
+                                                        Layout.preferredWidth: pickRow.implicitWidth + 26
+                                                        Layout.preferredHeight: 30
+                                                        radius: 15
                                                         color: modelData.selected ? theme.colors.selection : theme.surface
                                                         border.color: modelData.selected ? theme.accent : theme.border
                                                         border.width: 1
@@ -425,17 +461,27 @@ Item {
                                                             }
                                                             Label {
                                                                 text: "《" + (modelData.source.title || modelData.source.book || "") + "》"
-                                                                font.pixelSize: Math.max(11, theme.fontSize - 2)
+                                                                font.pixelSize: theme.fontSize
                                                                 font.weight: modelData.selected ? Font.DemiBold : Font.Normal
                                                                 color: modelData.selected ? theme.foreground : theme.muted
                                                                 elide: Text.ElideRight
                                                                 Layout.maximumWidth: 220
                                                             }
-                                                            Label {
+                                                            Rectangle {
                                                                 visible: modelData.role === "focus" || modelData.role === "top"
-                                                                text: modelData.role === "focus" ? "指定" : "首选"
-                                                                font.pixelSize: 9
-                                                                color: theme.accent
+                                                                Layout.preferredWidth: tagLbl.implicitWidth + 14
+                                                                Layout.preferredHeight: 18
+                                                                radius: 9
+                                                                color: "transparent"
+                                                                border.color: modelData.selected ? theme.accent : Qt.alpha(theme.muted, 0.6)
+                                                                border.width: 1
+                                                                Label {
+                                                                    id: tagLbl
+                                                                    anchors.centerIn: parent
+                                                                    text: modelData.role === "focus" ? "指定" : "首选"
+                                                                    font.pixelSize: Math.max(9, theme.fontSize - 4)
+                                                                    color: modelData.selected ? theme.accent : Qt.alpha(theme.muted, 0.85)
+                                                                }
                                                             }
                                                         }
                                                         MouseArea {
@@ -462,16 +508,17 @@ Item {
                                             visible: root.booksNoteText().length > 0
                                             Layout.fillWidth: true
                                             text: root.booksNoteText()
-                                            color: theme.muted
-                                            font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                            color: Qt.alpha(theme.muted, 0.82)
+                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                            lineHeight: 1.7
                                             wrapMode: Text.Wrap
                                         }
 
                                         Rectangle {
                                             visible: searchModel.booksStale
                                             Layout.fillWidth: true
-                                            Layout.preferredHeight: 42
-                                            radius: 10
+                                            Layout.preferredHeight: 46
+                                            radius: 12
                                             color: theme.colors.selection
                                             border.color: theme.accent
                                             border.width: 1
@@ -486,12 +533,24 @@ Item {
                                                     font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                     Layout.fillWidth: true
                                                 }
-                                                Button {
-                                                    text: "用这 " + searchModel.chosenBookCount + " 本重新回答"
-                                                    flat: true
-                                                    font.weight: Font.DemiBold
-                                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                    onClicked: searchModel.reanswerWithChosen()
+                                                Rectangle {
+                                                    Layout.preferredWidth: reLbl.implicitWidth + 30
+                                                    Layout.preferredHeight: 32
+                                                    radius: 16
+                                                    color: theme.accent
+                                                    Label {
+                                                        id: reLbl
+                                                        anchors.centerIn: parent
+                                                        text: "用这 " + searchModel.chosenBookCount + " 本重新回答"
+                                                        font.weight: Font.DemiBold
+                                                        font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                        color: theme.accentForeground
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: searchModel.reanswerWithChosen()
+                                                    }
                                                 }
                                             }
                                         }
@@ -506,14 +565,14 @@ Item {
                                     color: theme.surfaceAlt
                                     border.color: theme.border
                                     border.width: 1
-                                    implicitHeight: relCol.implicitHeight + 28
+                                    implicitHeight: relCol.implicitHeight + 32
 
                                     ColumnLayout {
                                         id: relCol
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.top: parent.top
-                                        anchors.margins: 14
+                                        anchors.margins: 16
                                         spacing: 10
 
                                         RowLayout {
@@ -521,13 +580,14 @@ Item {
                                             spacing: 10
                                             Label {
                                                 text: "跨书找相关"
-                                                font.weight: Font.DemiBold
-                                                font.pixelSize: theme.fontSize + 1
+                                                font.family: root.serif
+                                                font.weight: Font.Bold
+                                                font.pixelSize: theme.fontSize + 2
                                                 color: theme.foreground
                                             }
                                             Rectangle {
-                                                width: relBadgeLbl.implicitWidth + 20
-                                                height: 22
+                                                width: relBadgeLbl.implicitWidth + 22
+                                                height: 24
                                                 radius: 11
                                                 color: theme.colors.selection
                                                 border.color: theme.accent
@@ -536,7 +596,7 @@ Item {
                                                     id: relBadgeLbl
                                                     anchors.centerIn: parent
                                                     text: "先按相关性降序排列 · 再按阈值筛选"
-                                                    font.pixelSize: 10
+                                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                     font.weight: Font.DemiBold
                                                     color: theme.accent
                                                 }
@@ -546,8 +606,8 @@ Item {
 
                                         Label {
                                             text: searchModel.relatedExcludeText
-                                            color: theme.muted
-                                            font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                            color: Qt.alpha(theme.muted, 0.82)
+                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
                                         }
 
                                         Rectangle {
@@ -563,27 +623,64 @@ Item {
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
                                                 anchors.top: parent.top
-                                                anchors.margins: 12
-                                                spacing: 6
+                                                anchors.leftMargin: 16
+                                                anchors.rightMargin: 16
+                                                anchors.topMargin: 13
+                                                anchors.bottomMargin: 13
+                                                spacing: 8
 
                                                 RowLayout {
                                                     Layout.fillWidth: true
                                                     spacing: 12
-                                                    Label { text: "相关性阈值"; font.weight: Font.DemiBold; color: theme.foreground }
-                                                    Slider {
+                                                    Label { text: "相关性阈值"; font.weight: Font.DemiBold; font.pixelSize: theme.fontSize; color: theme.foreground }
+                                                    Rectangle {
+                                                        id: thrSlider
                                                         Layout.fillWidth: true
-                                                        from: 0
-                                                        to: 95
-                                                        stepSize: 5
-                                                        snapMode: Slider.SnapAlways
-                                                        value: Math.round(searchModel.relatedThreshold * 100)
-                                                        onMoved: searchModel.setRelatedThreshold(Math.round(value))
+                                                        Layout.preferredHeight: 26
+                                                        readonly property int pct: Math.round(searchModel.relatedThreshold * 100)
+                                                        Rectangle {
+                                                            anchors.left: parent.left
+                                                            anchors.right: parent.right
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            height: 4
+                                                            radius: 2
+                                                            color: theme.border
+                                                            Rectangle {
+                                                                anchors.left: parent.left
+                                                                anchors.top: parent.top
+                                                                anchors.bottom: parent.bottom
+                                                                width: parent.width * (thrSlider.pct / 95)
+                                                                radius: 2
+                                                                color: theme.accent
+                                                            }
+                                                        }
+                                                        Rectangle {
+                                                            width: 16
+                                                            height: 16
+                                                            radius: 8
+                                                            anchors.verticalCenter: parent.verticalCenter
+                                                            x: Math.max(0, Math.min(parent.width - 16, parent.width * (thrSlider.pct / 95) - 8))
+                                                            color: theme.surface
+                                                            border.color: theme.accent
+                                                            border.width: 2
+                                                        }
+                                                        MouseArea {
+                                                            anchors.fill: parent
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            function seek(mx) {
+                                                                var p = Math.max(0, Math.min(95, Math.round(mx / width * 95 / 5) * 5))
+                                                                searchModel.setRelatedThreshold(p)
+                                                            }
+                                                            onPressed: seek(mouse.x)
+                                                            onPositionChanged: if (pressed) seek(mouse.x)
+                                                        }
                                                     }
                                                     Label {
                                                         text: "≥ " + Math.round(searchModel.relatedThreshold * 100) + "%"
                                                         font.weight: Font.DemiBold
+                                                        font.pixelSize: theme.fontSize + 1
                                                         color: theme.accent
-                                                        Layout.preferredWidth: 52
+                                                        Layout.preferredWidth: 60
                                                         horizontalAlignment: Text.AlignRight
                                                     }
                                                 }
@@ -594,16 +691,16 @@ Item {
                                                     Label {
                                                         text: "常用预设"
                                                         color: theme.muted
-                                                        font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                                        font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                     }
                                                     Repeater {
                                                         model: [35, 45, 60, 75]
                                                         delegate: Rectangle {
                                                             required property int modelData
                                                             readonly property bool active: Math.round(searchModel.relatedThreshold * 100) === modelData
-                                                            width: presetLbl.implicitWidth + 22
-                                                            height: 24
-                                                            radius: 12
+                                                            width: presetLbl.implicitWidth + 24
+                                                            height: 26
+                                                            radius: 13
                                                             color: active ? theme.accent : theme.surfaceAlt
                                                             border.color: active ? theme.accent : theme.border
                                                             border.width: 1
@@ -611,7 +708,7 @@ Item {
                                                                 id: presetLbl
                                                                 anchors.centerIn: parent
                                                                 text: "≥ " + modelData + "%"
-                                                                font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                                 font.weight: active ? Font.DemiBold : Font.Normal
                                                                 color: active ? theme.accentForeground : theme.muted
                                                             }
@@ -630,7 +727,8 @@ Item {
                                             Layout.fillWidth: true
                                             text: searchModel.relatedSummary
                                             color: theme.muted
-                                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                            lineHeight: 1.75
                                             wrapMode: Text.Wrap
                                         }
 
@@ -638,9 +736,9 @@ Item {
                                             visible: searchModel.relatedQualified.length === 0
                                                      && (searchModel.relatedQualified.length + searchModel.relatedBelow.length) > 0
                                             Layout.fillWidth: true
-                                            Layout.preferredHeight: 40
-                                            radius: 10
-                                            color: "transparent"
+                                            Layout.preferredHeight: 46
+                                            radius: 12
+                                            color: Qt.alpha(theme.colors.selection, 0.5)
                                             border.color: theme.accent
                                             border.width: 1
                                             RowLayout {
@@ -655,12 +753,24 @@ Item {
                                                     Layout.fillWidth: true
                                                     elide: Text.ElideRight
                                                 }
-                                                Button {
-                                                    text: "调低阈值到 " + searchModel.relatedRecoveryPct + "%"
-                                                    flat: true
-                                                    font.weight: Font.DemiBold
-                                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                    onClicked: searchModel.lowerRelatedThresholdToMax()
+                                                Rectangle {
+                                                    Layout.preferredWidth: lowLbl.implicitWidth + 30
+                                                    Layout.preferredHeight: 32
+                                                    radius: 16
+                                                    color: theme.accent
+                                                    Label {
+                                                        id: lowLbl
+                                                        anchors.centerIn: parent
+                                                        text: "调低阈值到 " + searchModel.relatedRecoveryPct + "%"
+                                                        font.weight: Font.DemiBold
+                                                        font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                        color: theme.accentForeground
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: searchModel.lowerRelatedThresholdToMax()
+                                                    }
                                                 }
                                             }
                                         }
@@ -671,24 +781,27 @@ Item {
                                                 required property var modelData
                                                 required property int index
                                                 Layout.fillWidth: true
-                                                implicitHeight: relCardRow.implicitHeight + 22
-                                                radius: 12
+                                                implicitHeight: relCardRow.implicitHeight + 26
+                                                radius: 13
                                                 color: theme.surface
-                                                border.color: theme.accent
-                                                border.width: 1
+                                                border.color: Boolean(modelData.picked) ? theme.accent : theme.border
+                                                border.width: Boolean(modelData.picked) ? 2 : 1
 
                                                 RowLayout {
                                                     id: relCardRow
                                                     anchors.left: parent.left
                                                     anchors.right: parent.right
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    anchors.margins: 12
-                                                    spacing: 12
+                                                    anchors.top: parent.top
+                                                    anchors.leftMargin: 15
+                                                    anchors.rightMargin: 15
+                                                    anchors.topMargin: 13
+                                                    spacing: 13
 
                                                     Rectangle {
-                                                        Layout.preferredWidth: pickLbl2.implicitWidth + 22
-                                                        Layout.preferredHeight: 28
-                                                        radius: 14
+                                                        Layout.topMargin: 2
+                                                        Layout.preferredWidth: pickLbl2.implicitWidth + 24
+                                                        Layout.preferredHeight: 26
+                                                        radius: 13
                                                         color: searchModel.relatedChosenCount > 0 && Boolean(modelData.picked) ? theme.accent : theme.surfaceAlt
                                                         border.color: theme.border
                                                         border.width: 1
@@ -696,7 +809,7 @@ Item {
                                                             id: pickLbl2
                                                             anchors.centerIn: parent
                                                             text: Boolean(modelData.picked) ? "✓ 已选" : "+ 纳入"
-                                                            font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
                                                             font.weight: Boolean(modelData.picked) ? Font.DemiBold : Font.Normal
                                                             color: Boolean(modelData.picked) ? theme.accentForeground : theme.muted
                                                         }
@@ -709,44 +822,57 @@ Item {
 
                                                     ColumnLayout {
                                                         Layout.fillWidth: true
-                                                        spacing: 3
+                                                        Layout.minimumWidth: 0
+                                                        Layout.preferredWidth: 500
+                                                        Layout.maximumWidth: 540
+                                                        spacing: 4
                                                         RowLayout {
                                                             Layout.fillWidth: true
                                                             spacing: 8
                                                             Rectangle {
-                                                                width: rankLbl.implicitWidth + 14
-                                                                height: 20
-                                                                radius: 6
+                                                                width: rankLbl.implicitWidth + 16
+                                                                height: 22
+                                                                radius: 7
                                                                 color: theme.accent
                                                                 Label {
                                                                     id: rankLbl
                                                                     anchors.centerIn: parent
                                                                     text: "#" + (index + 1)
-                                                                    font.pixelSize: 10
+                                                                    font.family: root.serif
+                                                                    font.pixelSize: Math.max(10, theme.fontSize - 1)
                                                                     font.weight: Font.DemiBold
                                                                     color: theme.accentForeground
                                                                 }
                                                             }
                                                             Label {
                                                                 text: "《" + (modelData.title || "") + "》"
-                                                                font.weight: Font.DemiBold
+                                                                font.family: root.serif
+                                                                font.weight: Font.Bold
+                                                                font.pixelSize: theme.fontSize + 2
                                                                 color: theme.foreground
                                                                 elide: Text.ElideRight
+                                                                Layout.maximumWidth: 400
+                                                                Layout.minimumWidth: 0
                                                             }
                                                             Label {
                                                                 text: (modelData.chapter || "") + (modelData.chapter ? " · " : "") + "L" + (modelData.line || 1)
-                                                                color: theme.muted
-                                                                font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                                                color: Qt.alpha(theme.muted, 0.8)
+                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                                 elide: Text.ElideRight
+                                                                Layout.maximumWidth: 200
+                                                                Layout.minimumWidth: 0
                                                             }
                                                         }
                                                         Label {
                                                             visible: (modelData.snippet || "").length > 0
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            Layout.maximumWidth: 480
                                                             text: modelData.snippet || ""
+                                                            font.family: root.serif
                                                             color: theme.muted
-                                                            font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                            lineHeight: 1.5
+                                                            font.pixelSize: theme.fontSize
+                                                            lineHeight: 1.75
                                                             wrapMode: Text.Wrap
                                                             maximumLineCount: 3
                                                             elide: Text.ElideRight
@@ -754,8 +880,8 @@ Item {
                                                     }
 
                                                     ColumnLayout {
-                                                        Layout.preferredWidth: 118
-                                                        spacing: 4
+                                                        Layout.preferredWidth: 124
+                                                        spacing: 5
                                                         Rectangle {
                                                             Layout.fillWidth: true
                                                             Layout.preferredHeight: 6
@@ -767,22 +893,34 @@ Item {
                                                                 anchors.bottom: parent.bottom
                                                                 width: parent.width * Math.min(1, Math.max(0, Number(modelData.relevance || 0)))
                                                                 radius: 3
-                                                                color: theme.accent
+                                                                gradient: Gradient {
+                                                                    orientation: Gradient.Horizontal
+                                                                    GradientStop { position: 0; color: Qt.lighter(theme.accent, 1.35) }
+                                                                    GradientStop { position: 1; color: theme.accent }
+                                                                }
                                                             }
                                                         }
-                                                        RowLayout {
+                                                        Label {
                                                             Layout.fillWidth: true
-                                                            Label {
-                                                                text: Math.round(Number(modelData.relevance || 0) * 100) + "%"
-                                                                font.weight: Font.DemiBold
-                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                                color: theme.accent
-                                                                Layout.fillWidth: true
-                                                                horizontalAlignment: Text.AlignRight
-                                                            }
-                                                            ToolButton {
-                                                                text: "精读 ↗"
-                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                                            text: Math.round(Number(modelData.relevance || 0) * 100) + "%"
+                                                            font.weight: Font.DemiBold
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                            color: theme.accent
+                                                            horizontalAlignment: Text.AlignRight
+                                                        }
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: "精读 ↗"
+                                                            font.weight: Font.DemiBold
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                            color: theme.accent
+                                                            horizontalAlignment: Text.AlignRight
+                                                            font.underline: readMa.containsMouse
+                                                            MouseArea {
+                                                                id: readMa
+                                                                anchors.fill: parent
+                                                                hoverEnabled: true
+                                                                cursorShape: Qt.PointingHandCursor
                                                                 onClicked: searchModel.openCitation(modelData)
                                                             }
                                                         }
@@ -791,13 +929,33 @@ Item {
                                             }
                                         }
 
-                                        ToolButton {
+                                        Item {
                                             Layout.fillWidth: true
                                             visible: searchModel.relatedBelow.length > 0
-                                            text: (root.relatedBelowOpen || searchModel.relatedQualified.length === 0 ? "▾ " : "▸ ")
-                                                  + "低于当前阈值（" + searchModel.relatedBelow.length + " 本不参与回答 · 仍保持降序排列）"
-                                            font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                            onClicked: root.relatedBelowOpen = !root.relatedBelowOpen
+                                            implicitHeight: 26
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                spacing: 6
+                                                Label {
+                                                    text: root.relatedBelowOpen || searchModel.relatedQualified.length === 0 ? "▾" : "▸"
+                                                    font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                    color: theme.muted
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                }
+                                                Label {
+                                                    text: "低于当前阈值（" + searchModel.relatedBelow.length + " 本不参与回答 · 仍保持降序排列）"
+                                                    font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                    color: theme.muted
+                                                    Layout.fillWidth: true
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                }
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.relatedBelowOpen = !root.relatedBelowOpen
+                                            }
                                         }
 
                                         Repeater {
@@ -807,9 +965,9 @@ Item {
                                                 required property int index
                                                 visible: root.relatedBelowOpen || searchModel.relatedQualified.length === 0
                                                 Layout.fillWidth: true
-                                                implicitHeight: belowRow.implicitHeight + 22
-                                                radius: 12
-                                                opacity: 0.65
+                                                implicitHeight: belowRow.implicitHeight + 26
+                                                radius: 13
+                                                opacity: 0.62
                                                 color: theme.surface
                                                 border.color: theme.border
                                                 border.width: 1
@@ -818,20 +976,23 @@ Item {
                                                     id: belowRow
                                                     anchors.left: parent.left
                                                     anchors.right: parent.right
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    anchors.margins: 12
-                                                    spacing: 12
+                                                    anchors.top: parent.top
+                                                    anchors.leftMargin: 15
+                                                    anchors.rightMargin: 15
+                                                    anchors.topMargin: 13
+                                                    spacing: 13
 
                                                     Rectangle {
-                                                        width: rankLbl2.implicitWidth + 14
-                                                        height: 20
-                                                        radius: 6
+                                                        width: rankLbl2.implicitWidth + 16
+                                                        height: 22
+                                                        radius: 7
                                                         color: theme.muted
                                                         Label {
                                                             id: rankLbl2
                                                             anchors.centerIn: parent
                                                             text: "#" + (searchModel.relatedQualified.length + index + 1)
-                                                            font.pixelSize: 10
+                                                            font.family: root.serif
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
                                                             font.weight: Font.DemiBold
                                                             color: theme.accentForeground
                                                         }
@@ -839,30 +1000,42 @@ Item {
 
                                                     ColumnLayout {
                                                         Layout.fillWidth: true
-                                                        spacing: 3
+                                                        Layout.minimumWidth: 0
+                                                        Layout.preferredWidth: 500
+                                                        Layout.maximumWidth: 540
+                                                        spacing: 4
                                                         RowLayout {
                                                             Layout.fillWidth: true
                                                             spacing: 8
                                                             Label {
                                                                 text: "《" + (modelData.title || "") + "》"
-                                                                font.weight: Font.DemiBold
+                                                                font.family: root.serif
+                                                                font.weight: Font.Bold
+                                                                font.pixelSize: theme.fontSize + 2
                                                                 color: theme.foreground
                                                                 elide: Text.ElideRight
+                                                                Layout.maximumWidth: 400
+                                                                Layout.minimumWidth: 0
                                                             }
                                                             Label {
                                                                 text: (modelData.chapter || "") + (modelData.chapter ? " · " : "") + "L" + (modelData.line || 1)
-                                                                color: theme.muted
-                                                                font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                                                color: Qt.alpha(theme.muted, 0.8)
+                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                                 elide: Text.ElideRight
+                                                                Layout.maximumWidth: 200
+                                                                Layout.minimumWidth: 0
                                                             }
                                                         }
                                                         Label {
                                                             visible: (modelData.snippet || "").length > 0
                                                             Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            Layout.maximumWidth: 480
                                                             text: modelData.snippet || ""
+                                                            font.family: root.serif
                                                             color: theme.muted
-                                                            font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                            lineHeight: 1.5
+                                                            font.pixelSize: theme.fontSize
+                                                            lineHeight: 1.75
                                                             wrapMode: Text.Wrap
                                                             maximumLineCount: 3
                                                             elide: Text.ElideRight
@@ -870,8 +1043,8 @@ Item {
                                                     }
 
                                                     ColumnLayout {
-                                                        Layout.preferredWidth: 118
-                                                        spacing: 4
+                                                        Layout.preferredWidth: 124
+                                                        spacing: 5
                                                         Rectangle {
                                                             Layout.fillWidth: true
                                                             Layout.preferredHeight: 6
@@ -886,18 +1059,27 @@ Item {
                                                                 color: theme.muted
                                                             }
                                                         }
-                                                        RowLayout {
+                                                        Label {
                                                             Layout.fillWidth: true
-                                                            Label {
-                                                                text: Math.round(Number(modelData.relevance || 0) * 100) + "%"
-                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                                color: theme.muted
-                                                                Layout.fillWidth: true
-                                                                horizontalAlignment: Text.AlignRight
-                                                            }
-                                                            ToolButton {
-                                                                text: "精读 ↗"
-                                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                                            text: Math.round(Number(modelData.relevance || 0) * 100) + "%"
+                                                            font.weight: Font.DemiBold
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                            color: Qt.alpha(theme.muted, 0.85)
+                                                            horizontalAlignment: Text.AlignRight
+                                                        }
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: "精读 ↗"
+                                                            font.weight: Font.DemiBold
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                            color: theme.accent
+                                                            horizontalAlignment: Text.AlignRight
+                                                            font.underline: readMa2.containsMouse
+                                                            MouseArea {
+                                                                id: readMa2
+                                                                anchors.fill: parent
+                                                                hoverEnabled: true
+                                                                cursorShape: Qt.PointingHandCursor
                                                                 onClicked: searchModel.openCitation(modelData)
                                                             }
                                                         }
@@ -909,8 +1091,8 @@ Item {
                                         Rectangle {
                                             visible: searchModel.relatedBooksStale
                                             Layout.fillWidth: true
-                                            Layout.preferredHeight: 42
-                                            radius: 10
+                                            Layout.preferredHeight: 46
+                                            radius: 12
                                             color: theme.colors.selection
                                             border.color: theme.accent
                                             border.width: 1
@@ -925,12 +1107,24 @@ Item {
                                                     font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                     Layout.fillWidth: true
                                                 }
-                                                Button {
-                                                    text: "用这 " + searchModel.relatedChosenCount + " 本重新回答"
-                                                    flat: true
-                                                    font.weight: Font.DemiBold
-                                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                    onClicked: searchModel.reanswerWithChosen()
+                                                Rectangle {
+                                                    Layout.preferredWidth: relReLbl.implicitWidth + 30
+                                                    Layout.preferredHeight: 32
+                                                    radius: 16
+                                                    color: theme.accent
+                                                    Label {
+                                                        id: relReLbl
+                                                        anchors.centerIn: parent
+                                                        text: "用这 " + searchModel.relatedChosenCount + " 本重新回答"
+                                                        font.weight: Font.DemiBold
+                                                        font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                        color: theme.accentForeground
+                                                    }
+                                                    MouseArea {
+                                                        anchors.fill: parent
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: searchModel.reanswerWithChosen()
+                                                    }
                                                 }
                                             }
                                         }
@@ -984,8 +1178,9 @@ Item {
                                         anchors.top: parent.top
                                         anchors.margins: 18
                                         text: searchModel.activeAnswerText
+                                        font.family: root.serif
                                         font.pixelSize: theme.fontSize + 1
-                                        lineHeight: 1.75
+                                        lineHeight: 1.9
                                         color: theme.foreground
                                         wrapMode: Text.Wrap
                                     }
@@ -999,42 +1194,20 @@ Item {
                                     Label {
                                         text: "原文引证（点击直达伴读）"
                                         font.weight: Font.DemiBold
-                                        color: theme.accent
+                                        font.pixelSize: theme.fontSize
+                                        color: theme.foreground
                                     }
                                     Repeater {
                                         model: searchModel.activeCitations
                                         delegate: Rectangle {
                                             required property var modelData
                                             Layout.fillWidth: true
-                                            implicitHeight: ciCol.implicitHeight + 20
-                                            radius: Math.min(8, Math.max(theme.radius, 4))
+                                            implicitHeight: citeRow.implicitHeight + 24
+                                            radius: 13
                                             color: ciMa.containsMouse ? theme.surfaceAlt : theme.surface
-                                            border.color: theme.border
+                                            border.color: ciMa.containsMouse ? theme.accent : theme.border
                                             border.width: 1
-                                            ColumnLayout {
-                                                id: ciCol
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                anchors.margins: 12
-                                                spacing: 3
-                                                Label {
-                                                    text: (modelData.book_title || modelData.title || modelData.book || modelData.uid || "")
-                                                          + (modelData.chapter ? (" · " + modelData.chapter)
-                                                                               : (modelData.path ? (" · " + modelData.path) : ""))
-                                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                                    font.weight: Font.DemiBold
-                                                    color: theme.accent
-                                                    elide: Text.ElideMiddle
-                                                    Layout.fillWidth: true
-                                                }
-                                                Label {
-                                                    text: "「" + (modelData.quote || "") + "」"
-                                                    color: theme.foreground
-                                                    wrapMode: Text.Wrap
-                                                    Layout.fillWidth: true
-                                                }
-                                            }
+
                                             MouseArea {
                                                 id: ciMa
                                                 anchors.fill: parent
@@ -1042,15 +1215,82 @@ Item {
                                                 cursorShape: Qt.PointingHandCursor
                                                 onClicked: searchModel.openCitation(modelData)
                                             }
-                                            ToolButton {
+
+                                            RowLayout {
+                                                id: citeRow
+                                                anchors.left: parent.left
                                                 anchors.right: parent.right
-                                                anchors.bottom: parent.bottom
-                                                anchors.margins: 6
-                                                visible: !searchModel.relatedMode && !searchModel.running && !searchModel.streaming
-                                                text: "跨书找相关 ↗"
-                                                font.pixelSize: Math.max(9, theme.fontSize - 3)
-                                                font.weight: Font.DemiBold
-                                                onClicked: searchModel.startRelated(modelData)
+                                                anchors.top: parent.top
+                                                anchors.leftMargin: 15
+                                                anchors.rightMargin: 15
+                                                anchors.topMargin: 12
+                                                spacing: 13
+
+                                                Rectangle {
+                                                    Layout.alignment: Qt.AlignTop
+                                                    Layout.topMargin: 1
+                                                    width: Math.min(bkLbl.implicitWidth + 18, 200)
+                                                    height: bkLbl.implicitHeight + 10
+                                                    radius: 8
+                                                    color: theme.colors.selection
+                                                    border.color: theme.border
+                                                    border.width: 1
+                                                    Label {
+                                                        id: bkLbl
+                                                        anchors.centerIn: parent
+                                                        width: parent.width - 16
+                                                        horizontalAlignment: Text.AlignHCenter
+                                                        text: "《" + (modelData.book_title || modelData.title || modelData.book || modelData.uid || "") + "》"
+                                                        font.family: root.serif
+                                                        font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                        font.weight: Font.DemiBold
+                                                        color: theme.accent
+                                                        elide: Text.ElideRight
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 4
+                                                    Label {
+                                                        text: "「" + (modelData.quote || "") + "」"
+                                                        font.family: root.serif
+                                                        font.pixelSize: theme.fontSize + 1
+                                                        lineHeight: 1.75
+                                                        color: theme.foreground
+                                                        wrapMode: Text.Wrap
+                                                        Layout.fillWidth: true
+                                                    }
+                                                    Label {
+                                                        visible: ((modelData.chapter || "") + (modelData.path || "")).length > 0
+                                                        text: modelData.chapter ? (modelData.chapter + (modelData.line ? " · L" + modelData.line : "")) : (modelData.path || "")
+                                                        font.pixelSize: Math.max(9, theme.fontSize - 2)
+                                                        color: Qt.alpha(theme.muted, 0.8)
+                                                        elide: Text.ElideRight
+                                                        Layout.fillWidth: true
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.alignment: Qt.AlignTop
+                                                    spacing: 2
+                                                    Label {
+                                                        text: "直达伴读"
+                                                        font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                                        font.weight: Font.DemiBold
+                                                        color: theme.accent
+                                                        Layout.alignment: Qt.AlignRight
+                                                    }
+                                                    ToolButton {
+                                                        visible: !searchModel.relatedMode && !searchModel.running && !searchModel.streaming
+                                                        text: "跨书找相关 ↗"
+                                                        flat: true
+                                                        font.pixelSize: Math.max(9, theme.fontSize - 2)
+                                                        font.weight: Font.DemiBold
+                                                        Layout.alignment: Qt.AlignRight
+                                                        onClicked: searchModel.startRelated(modelData)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
