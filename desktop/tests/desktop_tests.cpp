@@ -219,6 +219,130 @@ private slots:
         QCOMPARE(ans.value(QStringLiteral("citations")).toList().size(), 1);
     }
 
+    void searchBookChoicesAndRelatedCandidates() {
+        // focus exact 常只有 book/title 无 path：落点借同书 result
+        const QVariantMap trace{
+            {QStringLiteral("focus"),
+             QVariantMap{{QStringLiteral("book"), QStringLiteral("B1")},
+                         {QStringLiteral("title"), QStringLiteral("书一")},
+                         {QStringLiteral("status"), QStringLiteral("exact")}}},
+            {QStringLiteral("result"),
+             QVariantMap{{QStringLiteral("book"), QStringLiteral("B1")},
+                         {QStringLiteral("uid"), QStringLiteral("B1")},
+                         {QStringLiteral("path"), QStringLiteral("books/B1/md/01_a.md")},
+                         {QStringLiteral("line"), 15},
+                         {QStringLiteral("book_title"), QStringLiteral("书一")}}},
+            {QStringLiteral("plan"),
+             QVariantMap{{QStringLiteral("ranking"),
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("uid"), QStringLiteral("B1")},
+                                          {QStringLiteral("title"), QStringLiteral("书一")},
+                                          {QStringLiteral("best_path"), QStringLiteral("books/B1/md/01_a.md")},
+                                          {QStringLiteral("best_line"), 15},
+                                          {QStringLiteral("relevance"), 0.9}},
+                              QVariantMap{{QStringLiteral("uid"), QStringLiteral("B2")},
+                                          {QStringLiteral("title"), QStringLiteral("书二")},
+                                          {QStringLiteral("best_path"), QStringLiteral("books/B2/md/01_b.md")},
+                                          {QStringLiteral("best_line"), 3},
+                                          {QStringLiteral("relevance"), 0.7}}}}}},
+            {QStringLiteral("cards"),
+             QVariantMap{{QStringLiteral("cards"),
+                          QVariantList{QVariantMap{{QStringLiteral("uid"), QStringLiteral("B3")},
+                                                     {QStringLiteral("title"), QStringLiteral("书三")},
+                                                     {QStringLiteral("path"), QStringLiteral("books/B3/md/01_c.md")},
+                                                     {QStringLiteral("line"), 9}}}}}},
+        };
+        const QVariantList focusSrc = SearchController::sourcesFromFocus(trace);
+        QCOMPARE(focusSrc.size(), 1);
+        QCOMPARE(focusSrc.first().toMap().value(QStringLiteral("path")).toString(),
+                 QStringLiteral("books/B1/md/01_a.md"));
+
+        const QVariantList defaults = SearchController::defaultSourcesForTrace(trace);
+        QCOMPARE(defaults.size(), 2);
+        QCOMPARE(defaults.first().toMap().value(QStringLiteral("book")).toString(), QStringLiteral("B1"));
+        QCOMPARE(defaults.at(1).toMap().value(QStringLiteral("book")).toString(), QStringLiteral("B2"));
+
+        const QVariantMap turn = SearchController::normalizeTurnSources(
+            QVariantMap{{QStringLiteral("question"), QStringLiteral("问")}, {QStringLiteral("trace"), trace}});
+        const QVariantList choices = SearchController::bookChoicesForTurn(turn);
+        QCOMPARE(choices.size(), 3);
+        QCOMPARE(choices.at(0).toMap().value(QStringLiteral("role")).toString(), QStringLiteral("focus"));
+        QVERIFY(choices.at(0).toMap().value(QStringLiteral("locked")).toBool());
+        QVERIFY(choices.at(0).toMap().value(QStringLiteral("selected")).toBool());
+        QCOMPARE(choices.at(2).toMap().value(QStringLiteral("source")).toMap().value(QStringLiteral("book")).toString(),
+                 QStringLiteral("B3"));
+        QVERIFY(!choices.at(2).toMap().value(QStringLiteral("selected")).toBool());
+        QCOMPARE(SearchController::sourceKeyOf(choices.at(0).toMap().value(QStringLiteral("source")).toMap()),
+                 QStringLiteral("books/B1/md/01_a.md|15"));
+
+        // 已保存回答的真实书单优先于默认重算
+        const QVariantMap savedTurn = SearchController::normalizeTurnSources(QVariantMap{
+            {QStringLiteral("question"), QStringLiteral("问")},
+            {QStringLiteral("trace"), trace},
+            {QStringLiteral("answer"),
+             QVariantMap{{QStringLiteral("mode"), QStringLiteral("multi")},
+                         {QStringLiteral("sources"),
+                          QVariantList{
+                              QVariantMap{{QStringLiteral("book"), QStringLiteral("B9")},
+                                          {QStringLiteral("title"), QStringLiteral("书九")},
+                                          {QStringLiteral("path"), QStringLiteral("books/B9/md/01_z.md")},
+                                          {QStringLiteral("line"), 5}}}}}},
+        });
+        const QVariantList savedSources = savedTurn.value(QStringLiteral("sources")).toList();
+        QCOMPARE(savedSources.size(), 1);
+        QCOMPARE(savedSources.first().toMap().value(QStringLiteral("book")).toString(), QStringLiteral("B9"));
+
+        // 跨书相关：降序排列、selected 章节优先取 path/line/snippet、默认阈值选书
+        QVariantMap relTrace;
+        {
+            const QVariantList ranking{
+                QVariantMap{{QStringLiteral("uid"), QStringLiteral("B2")},
+                            {QStringLiteral("title"), QStringLiteral("乙")},
+                            {QStringLiteral("best_path"), QStringLiteral("books/B2/md/01_b.md")},
+                            {QStringLiteral("best_line"), 7},
+                            {QStringLiteral("relevance"), 0.5},
+                            {QStringLiteral("score"), 10.0},
+                            {QStringLiteral("best_text"), QStringLiteral("乙文摘")}},
+                QVariantMap{{QStringLiteral("uid"), QStringLiteral("B1")},
+                            {QStringLiteral("title"), QStringLiteral("甲")},
+                            {QStringLiteral("best_path"), QStringLiteral("books/B1/md/01_a.md")},
+                            {QStringLiteral("best_line"), 3},
+                            {QStringLiteral("relevance"), 0.9},
+                            {QStringLiteral("score"), 20.0}},
+            };
+            const QVariantMap sel0{{QStringLiteral("chapter_path"), QStringLiteral("books/B2/md/02_b2.md")},
+                                   {QStringLiteral("chapter_title"), QStringLiteral("第二章")},
+                                   {QStringLiteral("line"), 8},
+                                   {QStringLiteral("snippet"), QStringLiteral("乙片段")}};
+            const QVariantList chapters{
+                QVariantMap{{QStringLiteral("book"), QStringLiteral("B2")},
+                            {QStringLiteral("selected"), QVariantList{sel0}}},
+            };
+            const QVariantMap plan{{QStringLiteral("ranking"), ranking},
+                                   {QStringLiteral("chapters"), chapters}};
+            relTrace.insert(QStringLiteral("plan"), plan);
+            relTrace.insert(QStringLiteral("related_search"),
+                            QVariantMap{{QStringLiteral("active"), true},
+                                        {QStringLiteral("threshold"), 0.45},
+                                        {QStringLiteral("exclude_books"), QVariantList{QStringLiteral("B9")}}});
+        }
+        const QVariantList candidates = SearchController::relatedCandidatesForTrace(relTrace);
+        QCOMPARE(candidates.size(), 2);
+        QCOMPARE(candidates.at(0).toMap().value(QStringLiteral("book")).toString(), QStringLiteral("B1"));
+        QCOMPARE(candidates.at(1).toMap().value(QStringLiteral("path")).toString(),
+                 QStringLiteral("books/B2/md/02_b2.md"));
+        QCOMPARE(candidates.at(1).toMap().value(QStringLiteral("line")).toInt(), 8);
+        QCOMPARE(candidates.at(1).toMap().value(QStringLiteral("snippet")).toString(), QStringLiteral("乙片段"));
+
+        const QVariantMap relTurn = SearchController::normalizeTurnSources(
+            QVariantMap{{QStringLiteral("question"), QStringLiteral("引文")}, {QStringLiteral("trace"), relTrace}});
+        QVERIFY(relTurn.value(QStringLiteral("relatedMode")).toBool());
+        QVERIFY(qAbs(relTurn.value(QStringLiteral("relatedThreshold")).toDouble() - 0.45) < 1e-9);
+        QCOMPARE(relTurn.value(QStringLiteral("relatedPicks")).toStringList(),
+                 (QStringList{QStringLiteral("B1"), QStringLiteral("B2")}));
+        QCOMPARE(relTurn.value(QStringLiteral("sources")).toList().size(), 2);
+    }
+
     void readingControllerTogglesSwitches() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

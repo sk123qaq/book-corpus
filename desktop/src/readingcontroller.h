@@ -20,6 +20,7 @@ class ReadingController : public QObject {
     Q_PROPERTY(bool companionPanelOpen READ companionPanelOpen WRITE setCompanionPanelOpen NOTIFY stateChanged)
     Q_PROPERTY(QString shelfQuery READ shelfQuery WRITE setShelfQuery NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList shelfBooks READ shelfBooks NOTIFY shelfChanged)
+    Q_PROPERTY(QVariantList shelfRecent READ shelfRecent NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList filteredShelfBooks READ filteredShelfBooks NOTIFY shelfChanged)
     Q_PROPERTY(QVariantMap shelfStats READ shelfStats NOTIFY shelfChanged)
     Q_PROPERTY(QString catalogQuery READ catalogQuery WRITE setCatalogQuery NOTIFY catalogChanged)
@@ -33,6 +34,10 @@ class ReadingController : public QObject {
     Q_PROPERTY(QString selectedChapterUrl READ selectedChapterUrl NOTIFY chapterChanged)
     Q_PROPERTY(QVariantMap readingProfile READ readingProfile NOTIFY chapterChanged)
     Q_PROPERTY(QVariantMap companionDoc READ companionDoc NOTIFY chapterChanged)
+    Q_PROPERTY(QVariantMap chapterInfo READ chapterInfo NOTIFY chapterChanged)
+    Q_PROPERTY(QVariantList chapterBlocks READ chapterBlocks NOTIFY chapterChanged)
+    Q_PROPERTY(QStringList chapterTerms READ chapterTerms NOTIFY chapterChanged)
+    Q_PROPERTY(int chapterParas READ chapterParas NOTIFY chapterChanged)
     Q_PROPERTY(QVariantList postTools READ postTools NOTIFY chapterChanged)
     Q_PROPERTY(QVariantList blueprints READ blueprints NOTIFY chapterChanged)
     Q_PROPERTY(QVariantMap toolSwitches READ toolSwitches NOTIFY switchesChanged)
@@ -50,6 +55,7 @@ public:
     bool companionPanelOpen() const { return m_companionPanelOpen; }
     QString shelfQuery() const { return m_shelfQuery; }
     QVariantList shelfBooks() const { return m_shelfBooks; }
+    QVariantList shelfRecent() const { return m_shelfRecent; }
     QVariantList filteredShelfBooks() const { return m_filteredShelf; }
     QVariantMap shelfStats() const { return m_shelfStats; }
     QString catalogQuery() const { return m_catalogQuery; }
@@ -63,6 +69,10 @@ public:
     QString selectedChapterUrl() const { return m_selectedChapterUrl; }
     QVariantMap readingProfile() const { return m_readingProfile; }
     QVariantMap companionDoc() const { return m_companionDoc; }
+    QVariantMap chapterInfo() const { return m_chapterInfo; }
+    QVariantList chapterBlocks() const { return m_chapterBlocks; }
+    QStringList chapterTerms() const { return m_chapterTerms; }
+    int chapterParas() const { return m_chapterParas; }
     QVariantList postTools() const { return m_postTools; }
     QVariantList blueprints() const { return m_blueprints; }
     QVariantMap toolSwitches() const { return m_toolSwitches; }
@@ -103,6 +113,7 @@ private:
     void resetState();
     void withBase(std::function<void(const QString &baseUrl)> fn);
     void rebuildFilteredShelf();
+    void rebuildChapterDerived();
     void updateChapterUrl();
     void fetchChapterMeta(const QString &uid, int chapterNum);
     void loadDefaultSwitches();
@@ -116,6 +127,7 @@ private:
 
     QString m_shelfQuery;
     QVariantList m_shelfBooks;
+    QVariantList m_shelfRecent;
     QVariantList m_filteredShelf;
     QVariantMap m_shelfStats;
 
@@ -132,6 +144,10 @@ private:
 
     QVariantMap m_readingProfile;
     QVariantMap m_companionDoc;
+    QVariantMap m_chapterInfo;
+    QVariantList m_chapterBlocks;
+    QStringList m_chapterTerms;
+    int m_chapterParas = 0;
     QVariantList m_postTools;
     QVariantList m_blueprints;
     QVariantMap m_toolSwitches;
