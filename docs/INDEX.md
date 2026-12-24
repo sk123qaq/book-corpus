@@ -19,6 +19,7 @@
 | [docs/design/分层读书型工具与图表框架-方案-2026-11-19.md](design/分层读书型工具与图表框架-方案-2026-11-19.md) | implemented | 2026-11-19 | 分层读书型工具与图表框架方案 |
 | [docs/design/操作台重构-事件驱动全自动同步方案-2026-11-19.md](design/操作台重构-事件驱动全自动同步方案-2026-11-19.md) | implemented | 2026-11-19 | 书库操作台重新规划方案（V2 · 事件驱动全自动同步版） |
 | [docs/design/文档治理方案-2026-11-20.md](design/文档治理方案-2026-11-20.md) | implemented | 2026-11-20 | book-corpus 文档治理方案 |
+| [docs/design/Linux原生桌面应用方案-2026-12-24.md](design/Linux原生桌面应用方案-2026-12-24.md) | implemented | 2026-12-24 | book-corpus Linux 原生桌面应用方案（Qt 6 / QML · Omarchy + Fedora） |
 | [docs/design/窗口参数-决策记录-2026-11-02.md](design/窗口参数-决策记录-2026-11-02.md) | accepted | 2026-11-02 | 窗口参数决策记录（2026-11-02） |
 | [docs/design/四读信息深度-方案-2026-11-08.md](design/四读信息深度-方案-2026-11-08.md) | superseded | 2026-11-11 | 四读信息深度方案 |
 | [docs/adr/0001-four-reads-two-body.md](adr/0001-four-reads-two-body.md) | superseded | 2026-11-16 | 四读共用一份逐字正文，只有速览编译 |

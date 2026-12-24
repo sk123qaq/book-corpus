@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import re
 import threading
@@ -14,6 +13,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from bookcorpus.platform import lock as platform_lock
 from bookcorpus.reading.store import UID_RE
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -149,12 +149,8 @@ class ProgressStore:
         lock_path = path.with_name(f"{path.name}.lock")
         with self._op_lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with lock_path.open("a+", encoding="utf-8") as lock_fh:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            with lock_path.open("a+", encoding="utf-8") as lock_fh, platform_lock.lock_fileobj(lock_fh):
+                yield
 
     def _write_atomic(self, path: Path, content: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

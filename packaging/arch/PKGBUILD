@@ -1,0 +1,73 @@
+# Maintainer: book-corpus contributors
+pkgname=book-corpus-desktop
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='本地电子书库、伴读与原文引证问答原生桌面应用（Qt 6 / QML）'
+arch=('x86_64' 'aarch64')
+url='https://github.com/sk123qaq/book-corpus'
+license=('MIT')
+depends=(
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'qt6-webengine'
+  'libsecret'
+  'xdg-desktop-portal'
+  'ripgrep'
+  'python'
+  'python-beautifulsoup4'
+  'python-numpy'
+  'python-pypdf'
+  'python-requests'
+  'python-pillow'
+)
+optdepends=(
+  'python-pymupdf: 内置 PDF 文本层抽取与渲染'
+  'calibre: 复杂或加密 MOBI/AZW3 兜底转换'
+)
+makedepends=(
+  'cmake'
+  'gcc'
+  'pkgconf'
+)
+checkdepends=(
+  'qt6-base'
+  'qt6-declarative'
+)
+provides=('book-corpus-desktop')
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+# 本地从仓库根打包：
+#   git archive --format=tar.gz --prefix=book-corpus-desktop-0.2.0/ -o packaging/arch/book-corpus-desktop-0.2.0.tar.gz HEAD
+#   cd packaging/arch && makepkg -si
+
+build() {
+  cmake -S "${srcdir}/${pkgname}-${pkgver}/desktop" \
+        -B "${srcdir}/build" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "${srcdir}/build" -j"$(nproc)"
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 \
+    ctest --test-dir "${srcdir}/build" --output-on-failure --no-tests=error
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+
+  local appdir="${pkgdir}/usr/lib/book-corpus"
+  install -dm755 "${appdir}/src" "${appdir}/apps" "${appdir}/skills/ebook-to-md"
+  cp -a "${srcdir}/${pkgname}-${pkgver}/src/bookcorpus" "${appdir}/src/"
+  cp -a "${srcdir}/${pkgname}-${pkgver}/apps/." "${appdir}/apps/"
+  if [[ -d "${srcdir}/${pkgname}-${pkgver}/.agents/skills/ebook-to-md" ]]; then
+    cp -a "${srcdir}/${pkgname}-${pkgver}/.agents/skills/ebook-to-md/." "${appdir}/skills/ebook-to-md/"
+  fi
+
+  # 移除运行时不需要的缓存与临时目录
+  find "${appdir}" -type d \( -name '__pycache__' -o -name '缓存' -o -name '运行记录' \) -prune -exec rm -rf {} +
+  find "${appdir}" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+}

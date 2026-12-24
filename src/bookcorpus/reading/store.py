@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import glob
 import json
 import os
@@ -17,6 +16,8 @@ import re
 import threading
 import uuid
 from datetime import UTC, datetime
+
+from bookcorpus.platform import lock as platform_lock
 
 from .mdparse import BLOCK_VERSION
 
@@ -73,12 +74,8 @@ class Store:
         lock_path = path + ".lock"
         with self._op_lock:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(lock_path, "a+", encoding="utf-8") as lock_fh:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            with open(lock_path, "a+", encoding="utf-8") as lock_fh, platform_lock.lock_fileobj(lock_fh):
+                yield
 
     def _read_json(self, path):
         try:

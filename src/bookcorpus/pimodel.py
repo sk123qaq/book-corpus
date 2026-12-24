@@ -152,9 +152,40 @@ def argv(values, prompt, extra=(), level=None):
     return pi_head() + PI_FLAGS + list(extra) + model_flags(values, level) + [prompt]
 
 
+def direct_config(values, *, level=None, timeout=90):
+    """若配置了直连端点（OpenAI 兼容或 Anthropic 原生），返回 ``LLMConfig``；否则返回 ``None``。"""
+    from .llm import client as llm_client
+
+    return llm_client.resolve_from_values(values, level=thinking(values, level), timeout=float(timeout))
+
+
 def run(values, prompt, timeout=90, extra=(), level=None):
-    cmd = argv(values, prompt, extra, level)
     began = time.time()
+    if not extra:
+        cfg = direct_config(values, level=level, timeout=timeout)
+        if cfg is not None:
+            from .llm import client as llm_client
+            from .llm import types as llm_types
+
+            try:
+                result = llm_client.complete(cfg, [{"role": "user", "content": prompt}], attempts=2)
+                return {
+                    "ok": True,
+                    "ms": _ms(began),
+                    "text": result.text.strip(),
+                    "backend": "direct",
+                    "api": cfg.api,
+                }
+            except llm_types.LLMError as exc:
+                return {
+                    "ok": False,
+                    "ms": _ms(began),
+                    "error": str(exc),
+                    "backend": "direct",
+                    "api": cfg.api,
+                }
+
+    cmd = argv(values, prompt, extra, level)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -206,6 +237,13 @@ def save(root, changes):
     for field in FIELDS:
         if table.get(field):
             lines.append("%s = %s" % (field, _toml(table[field])))
+    for sub_key, sub_val in table.items():
+        if isinstance(sub_val, dict) and sub_val:
+            lines.append("")
+            lines.append("[model.%s]" % sub_key)
+            for field in FIELDS:
+                if sub_val.get(field):
+                    lines.append("%s = %s" % (field, _toml(sub_val[field])))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return table

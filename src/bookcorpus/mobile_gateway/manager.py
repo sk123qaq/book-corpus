@@ -9,7 +9,6 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -24,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from bookcorpus.platform import proc as platform_proc
 from bookcorpus.scripts.lib_common import ACCEPT_EXTS
 
 from .qr import render_svg
@@ -63,31 +63,11 @@ def _now_iso() -> str:
 
 
 def _pid_alive(pid: int | None) -> bool:
-    if not pid or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except OSError:
-        return False
-    stat_path = Path(f"/proc/{pid}/stat")
-    if stat_path.is_file():
-        try:
-            text = stat_path.read_text(encoding="utf-8", errors="replace")
-            tail = text[text.rfind(")") + 1 :].split()
-            if tail and tail[0] in {"Z", "X", "x"}:
-                return False
-        except OSError:
-            return False
-    return True
+    return platform_proc.pid_alive(pid)
 
 
 def _cmdline_of(pid: int) -> list[str]:
-    cmd_path = Path(f"/proc/{pid}/cmdline")
-    try:
-        raw = cmd_path.read_bytes()
-    except OSError:
-        return []
-    return [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+    return platform_proc.cmdline_of(pid)
 
 
 def _is_gateway_pid(pid: int) -> bool:
@@ -107,32 +87,8 @@ def _port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.25) -> boo
 
 
 def _listen_ports() -> set[int] | None:
-    """从 /proc 读取处于 LISTEN 的 TCP 端口；读不到时返回 None。
-
-    connect 探活会被外部监听进程的 backlog 饱和拖到超时，不能用来判断
-    「端口是否被占用」；/proc/net/tcp{,6} 只看内核状态，不受对端 accept 影响。
-    """
-    ports: set[int] = set()
-    found = False
-    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with Path(name).open(encoding="ascii", errors="replace") as fh:
-                next(fh, None)
-                for line in fh:
-                    parts = line.split()
-                    if len(parts) < 4 or parts[3] != "0A":
-                        continue
-                    _, _, port_hex = parts[1].rpartition(":")
-                    if not port_hex:
-                        continue
-                    try:
-                        ports.add(int(port_hex, 16))
-                    except ValueError:
-                        continue
-            found = True
-        except OSError:
-            continue
-    return ports if found else None
+    """从内核读取处于 LISTEN 的 TCP 端口；读不到时返回 None。"""
+    return platform_proc.listening_tcp_ports()
 
 
 def _port_listening(port: int) -> bool:
@@ -666,21 +622,12 @@ class MobileGatewayManager:
         return child_upload == allow_upload
 
     def _terminate_pid(self, pid: int, *, timeout: float = 4.0) -> None:
-        with contextlib.suppress(OSError):
-            os.killpg(os.getpgid(pid), signal.SIGTERM)
-        deadline = time.monotonic() + max(0.3, timeout)
-        while time.monotonic() < deadline and _pid_alive(pid):
-            time.sleep(0.03)
-        if _pid_alive(pid):
-            with contextlib.suppress(OSError):
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-            end = time.monotonic() + 1.0
-            while time.monotonic() < end and _pid_alive(pid):
-                time.sleep(0.02)
+        platform_proc.terminate_tree(pid, grace_sec=max(0.3, timeout))
         with contextlib.suppress(OSError):
             self.pid_path.unlink(missing_ok=True)
-        with contextlib.suppress(ChildProcessError, OSError):
-            os.waitpid(pid, os.WNOHANG)
+        if hasattr(os, "WNOHANG"):
+            with contextlib.suppress(ChildProcessError, OSError):
+                os.waitpid(pid, os.WNOHANG)
 
     def start(self, *, timeout: float = 8.0) -> dict[str, Any]:
         """幂等启动受操作台托管的移动网关子进程。"""
@@ -745,7 +692,7 @@ class MobileGatewayManager:
                     stdin=subprocess.DEVNULL,
                     stdout=log_fh,
                     stderr=subprocess.STDOUT,
-                    start_new_session=True,
+                    **platform_proc.detached_popen_kwargs(),
                     close_fds=True,
                 )
 

@@ -19,7 +19,6 @@
 
 import argparse
 import atexit
-import fcntl
 import hashlib
 import json
 import math
@@ -42,6 +41,7 @@ if str(HERE) not in sys.path:
 from lib_common import ROOT
 
 from bookcorpus.md import load_manifest_chapter_roles, parse_markdown
+from bookcorpus.platform import lock as platform_lock
 
 DEFAULT_URL = "http://127.0.0.1:18080"
 DEFAULT_DIM = 1024
@@ -396,7 +396,7 @@ class Store:
         path = self.db_path.parent / (self.db_path.name + ".lock")
         self._lock = path.open("a")
         try:
-            fcntl.flock(self._lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            platform_lock.acquire_fd(self._lock.fileno(), nonblocking=True)
         except BlockingIOError:
             self._lock.close()
             self._lock = None

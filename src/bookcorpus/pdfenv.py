@@ -4,6 +4,7 @@ PDF 脚本和操作台都用这个解释器，不碰系统 Python。requirements
 清单的人读副本；tests/test_pdfenv.py 对着它查漂移。
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -28,7 +29,24 @@ def venv_dir(root):
 
 
 def python(root):
+    if sys.platform == "win32":
+        return os.path.join(venv_dir(root), "Scripts", "python.exe")
     return os.path.join(venv_dir(root), "bin", "python")
+
+
+def builtin_available() -> bool:
+    """检查当前解释器是否已内置 PDF 依赖（桌面打包态无需再建 .venv-pdf）。"""
+    return importlib.util.find_spec("pymupdf") is not None and importlib.util.find_spec("pypdf") is not None
+
+
+def resolved_python(root) -> str:
+    """优先使用工作区 .venv-pdf；不存在但当前解释器已内置时回退 sys.executable。"""
+    py = python(root)
+    if os.path.exists(py):
+        return py
+    if builtin_available():
+        return sys.executable
+    return py
 
 
 def disabled():
@@ -70,10 +88,15 @@ def create(root, packages=REQUIREMENTS, timeout=TIMEOUT):
 
 
 def versions(root, timeout=120):
-    """在 venv 里导入一遍依赖，返回 (ok, detail)。不装包，只验。"""
+    """在 venv（或内置运行时）里导入一遍依赖，返回 (ok, detail)。不装包，只验。"""
     py = python(root)
+    is_builtin = False
     if not os.path.exists(py):
-        return False, "没有 %s" % venv_dir(root)
+        if builtin_available():
+            py = sys.executable
+            is_builtin = True
+        else:
+            return False, "没有 %s" % venv_dir(root)
     code = (
         "import pymupdf, pypdf, numpy, PIL, bs4, requests;"
         "print(pymupdf.__version__, pypdf.__version__, numpy.__version__)"
@@ -84,4 +107,5 @@ def versions(root, timeout=120):
         return False, "导入失败：%s" % exc
     if proc.returncode != 0:
         return False, "导入失败：%s" % _tail(proc)
-    return True, "pymupdf %s" % (proc.stdout.strip() or "?")
+    detail = "pymupdf %s" % (proc.stdout.strip() or "?")
+    return True, f"{detail}（内置）" if is_builtin else detail

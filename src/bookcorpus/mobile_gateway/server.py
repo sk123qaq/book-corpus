@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import fcntl
 import hmac
 import json
 import os
@@ -26,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from bookcorpus import envfile
+from bookcorpus.platform import lock as platform_lock
 from bookcorpus.reading.book_types import resolve_read_profile
 from bookcorpus.reading.export_profiles import build_profiles_payload
 from bookcorpus.reading.library import CLOTHES, Library, _nkey
@@ -374,12 +374,8 @@ class OutboxStore:
         lock_path = self.path.with_name(f"{self.path.name}.lock")
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with lock_path.open("a+", encoding="utf-8") as lock_fh:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            with lock_path.open("a+", encoding="utf-8") as lock_fh, platform_lock.lock_fileobj(lock_fh):
+                yield
 
     def _read_unlocked(self) -> list[dict[str, Any]]:
         if not self.path.is_file():

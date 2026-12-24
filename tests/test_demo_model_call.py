@@ -188,3 +188,17 @@ def test_run_streams_lines_when_on_line_provided():
     assert err == ""
     assert seen == ["line1\n", "line2\n"]
     assert out.strip().splitlines() == ["line1", "line2"]
+
+
+def test_run_closes_stdin_so_pi_does_not_block():
+    rc, out, err, timed_out, _ms = model_call._run(
+        [sys.executable, "-c", "import sys; print(len(sys.stdin.read()))"],
+        "",
+        5,
+        None,
+        os.environ.copy(),
+    )
+    assert rc == 0
+    assert timed_out is False
+    assert err == ""
+    assert out.strip() == "0"

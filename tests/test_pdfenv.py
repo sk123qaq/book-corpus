@@ -28,6 +28,8 @@ def test_init_creates_pdf_venv_unless_disabled(tmp_path, monkeypatch):
     monkeypatch.setattr(pdfenv, "create", lambda root, **kw: (calls.append(root), (True, "ok"))[1])
     # init 现在顺手建 docs 环境；这里只要 PDF 那条路，别真去联网装 markitdown
     monkeypatch.setattr(docenv, "create", lambda root, **kw: (True, "ok"))
+    monkeypatch.setattr(pdfenv, "builtin_available", lambda: False)
+    monkeypatch.setattr(docenv, "builtin_available", lambda: False)
     monkeypatch.delenv("BOOKS_NO_PDF_VENV", raising=False)
     workspace.init(str(tmp_path / "on"), pdf_venv=True)
     assert calls == [str(tmp_path / "on")]
@@ -46,9 +48,18 @@ def test_doctor_reports_pdf_env(tmp_path):
     assert "PDF 环境" in r.stdout
 
 
-def test_cli_venv_check_reports_missing(tmp_path):
+def test_cli_venv_check_reports_missing(tmp_path, monkeypatch):
+    from bookcorpus import pdfenv
+
     root = tmp_path / "ws"
     assert run_cli("init", root).returncode == 0
     r = run_cli("venv", "--check", "--root", root)
-    assert r.returncode != 0
-    assert ".venv-pdf" in r.stdout
+    if pdfenv.builtin_available():
+        assert "内置" in r.stdout
+        monkeypatch.setattr(pdfenv, "builtin_available", lambda: False)
+        ok, detail = pdfenv.versions(str(root))
+        assert not ok
+        assert ".venv-pdf" in detail
+    else:
+        assert r.returncode != 0
+        assert ".venv-pdf" in r.stdout

@@ -1,0 +1,17 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="book-corpus.svg">../share/book-corpus.svg</file>
+    <file alias="Main.qml">Main.qml</file>
+    <file alias="SidebarNav.qml">SidebarNav.qml</file>
+    <file alias="HomePage.qml">HomePage.qml</file>
+    <file alias="DailyPage.qml">DailyPage.qml</file>
+    <file alias="OpsPage.qml">OpsPage.qml</file>
+    <file alias="ReadingPage.qml">ReadingPage.qml</file>
+    <file alias="SearchPage.qml">SearchPage.qml</file>
+    <file alias="WebWorkspacePage.qml">WebWorkspacePage.qml</file>
+    <file alias="WizardDialog.qml">WizardDialog.qml</file>
+    <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
+    <file alias="CommandPalette.qml">CommandPalette.qml</file>
+    <file alias="ShortcutsOverlay.qml">ShortcutsOverlay.qml</file>
+  </qresource>
+</RCC>
