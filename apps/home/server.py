@@ -42,6 +42,7 @@ from bookcorpus.reading.library import Library
 ALLOWED_HOST = re.compile(r"(?:127\.0\.0\.1|localhost)(?::\d{1,5})?", re.I)
 STYLE_PATH = WEB / "style.css"
 TEMPLATE_PATH = WEB / "index.html"
+FAVICON_PATH = HERE.parent / "favicon.svg"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -98,6 +99,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if route == "/style.css":
             self.serve_style()
+            return
+        if route == "/favicon.svg":
+            self.serve_favicon()
             return
         if route.startswith("/go/"):
             self.serve_go(route[4:].strip("/"))
@@ -184,6 +188,14 @@ a{{color:#A8442F;margin-right:22px}}
             self.fail(500, "样式文件读取失败。")
             return
         self.send(200, body, "text/css; charset=utf-8")
+
+    def serve_favicon(self):
+        try:
+            body = FAVICON_PATH.read_text(encoding="utf-8")
+        except OSError:
+            self.fail(404, "图标不存在。")
+            return
+        self.send(200, body, "image/svg+xml; charset=utf-8")
 
 
 def parse_args(argv=None):

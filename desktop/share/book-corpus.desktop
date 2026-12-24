@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Book Corpus
+Name[zh_CN]=书库
+Comment=Local personal book corpus, reader, and citation Q&A workbench
+Comment[zh_CN]=本地电子书库、伴读与原文引证问答工作台
+Exec=book-corpus-desktop %U
+Icon=book-corpus
+Terminal=false
+Type=Application
+Categories=Education;Office;Literature;
+Keywords=book;epub;pdf;library;reading;search;书库;电子书;阅读;
+StartupWMClass=book-corpus
+StartupNotify=true

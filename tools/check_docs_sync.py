@@ -75,6 +75,7 @@ BUILTIN_SUBCOMMANDS = {
     "model",
     "daily",
     "list",
+    "serve",
     "embed",
     "rerank-setup",
     "rerank-serve",

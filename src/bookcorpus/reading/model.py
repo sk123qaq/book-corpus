@@ -17,6 +17,17 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..llm import anthropic_adapter
+from ..llm import client as llm_client
+from ..llm.types import (
+    ANTHROPIC_API,
+    DEFAULT_ANTHROPIC_BASE_URL,
+    OPENAI_API,
+    LLMConfig,
+    LLMError,
+    StreamEvent,
+    normalize_api,
+)
 from . import events
 
 ENDPOINT = "https://opencode.ai/inference/go/v1/chat/completions"
@@ -246,7 +257,15 @@ def _transport_error(exc, kind, attempt, elapsed_ms, meta):
     )
 
 
-def _api_key():
+def _api_key(api: str = OPENAI_API):
+    for env_name in ("READING_MODEL_API_KEY", "BOOKS_MODEL_API_KEY"):
+        val = os.environ.get(env_name)
+        if val and val.strip():
+            return val.strip()
+    if normalize_api(api) == ANTHROPIC_API:
+        val = os.environ.get("ANTHROPIC_API_KEY")
+        if val and val.strip():
+            return val.strip()
     key = os.environ.get("OPENCODE_GO_API_KEY")
     if key:
         return key.strip()
@@ -275,9 +294,18 @@ class ModelClient:
         max_tokens=None,
         backoff=None,
         session=None,
+        api=None,
     ):
-        self.endpoint = endpoint or os.environ.get("READING_MODEL_URL") or ENDPOINT
-        self.model = model or os.environ.get("READING_MODEL_NAME") or DEFAULT_MODEL
+        self.api = normalize_api(
+            api or os.environ.get("READING_MODEL_API") or os.environ.get("BOOKS_MODEL_API") or OPENAI_API
+        )
+        env_base = os.environ.get("BOOKS_BASE_URL") or ""
+        default_ep = DEFAULT_ANTHROPIC_BASE_URL if self.api == ANTHROPIC_API else (env_base or ENDPOINT)
+        fallback_ep = env_base if self.api == ANTHROPIC_API else ""
+        self.endpoint = endpoint or os.environ.get("READING_MODEL_URL") or fallback_ep or default_ep
+        env_model = os.environ.get("BOOKS_MODEL")
+        default_model = env_model or DEFAULT_MODEL if (self.api == ANTHROPIC_API or env_base) else DEFAULT_MODEL
+        self.model = model or os.environ.get("READING_MODEL_NAME") or default_model
         self.effort = (effort or os.environ.get("READING_MODEL_EFFORT") or DEFAULT_EFFORT).lower()
         # timeout 参数沿用旧语义：它就是等响应的上限。
         self.timeout = float(
@@ -298,7 +326,7 @@ class ModelClient:
         # 传输类失败时换谁再来一次；置 None 关掉（测试里用来固定调用次数）。
         self.fallback_model = FALLBACK_MODEL if os.environ.get("READING_MODEL_FALLBACK", "1") != "0" else None
         self.max_tokens = int(max_tokens or os.environ.get("READING_MODEL_MAX_TOKENS") or MAX_TOKENS)
-        self.key = key if key is not None else _api_key()
+        self.key = key if key is not None else _api_key(self.api)
         try:
             from .. import pimodel
 
@@ -519,7 +547,127 @@ class ModelClient:
             with contextlib.suppress(OSError):
                 conn.close()
 
+    def _request_anthropic(
+        self,
+        model,
+        effort,
+        messages,
+        *,
+        json_mode=True,
+        attempts=None,
+        max_tokens=None,
+        on_delta=None,
+    ):
+        limit = self.max_tokens if max_tokens is None else int(max_tokens)
+        if limit <= 0:
+            raise ValueError("max_tokens 必须是正整数")
+        msg_url = anthropic_adapter.messages_url(self.endpoint)
+        parsed = _split_endpoint(msg_url)
+        use_stream = self._stream_enabled(parsed)
+        cfg = LLMConfig(
+            api=ANTHROPIC_API,
+            base_url=self.endpoint,
+            model=model,
+            api_key=self.key,
+            thinking=effort,
+            max_tokens=limit,
+            timeout=self.stream_deadline if use_stream else self.deadline,
+            connect_timeout=self.connect_timeout,
+            session_id=self.session,
+        )
+        log = events.current()
+        log.emit(
+            "http_start",
+            model=model,
+            effort=effort,
+            host=parsed[1],
+            port=parsed[2],
+            max_tokens=limit,
+            stream=use_stream,
+            api=ANTHROPIC_API,
+        )
+        started = time.perf_counter()
+
+        def _on_event(ev: StreamEvent) -> None:
+            if ev.kind == "text_delta" and ev.text and on_delta is not None:
+                on_delta(ev.text)
+
+        try:
+            call_attempts = self.attempts if attempts is None else max(1, int(attempts))
+            if use_stream:
+                res = llm_client.stream(
+                    cfg,
+                    messages,
+                    json_mode=json_mode,
+                    on_event=_on_event if on_delta is not None else None,
+                    attempts=call_attempts,
+                )
+            else:
+                res = llm_client.complete(cfg, messages, json_mode=json_mode, attempts=call_attempts)
+        except LLMError as exc:
+            elapsed = _elapsed_ms(started)
+            mapped_kind = {
+                "auth": "http_auth",
+                "not_found": "http_4xx",
+                "bad_request": "http_4xx",
+                "rate_limited": "http_429",
+                "overloaded": "http_5xx",
+                "transport": "transport_timeout",
+                "protocol": "protocol",
+            }.get(exc.kind, "provider")
+            if mapped_kind.startswith("transport_") or mapped_kind in ("http_429", "http_5xx"):
+                raise ModelTransportError(
+                    str(exc),
+                    kind=mapped_kind,
+                    status=exc.status,
+                    elapsed_ms=elapsed,
+                    retryable=exc.retryable,
+                ) from exc
+            if mapped_kind == "protocol":
+                raise ModelProtocolError(str(exc), kind="protocol", elapsed_ms=elapsed) from exc
+            raise ModelProviderError(
+                str(exc),
+                kind=mapped_kind,
+                status=exc.status,
+                elapsed_ms=elapsed,
+                retryable=False,
+            ) from exc
+
+        elapsed = _elapsed_ms(started)
+        if res.stop_reason == "max_tokens":
+            log.emit("call_failed", elapsed_ms=elapsed, error_kind="truncated")
+            truncated = ModelTruncatedError(
+                "模型输出被 max_tokens 截断，请重试或降低档位数量",
+                elapsed_ms=elapsed,
+            )
+            truncated.payload = {"content": res.text, "finish_reason": "max_tokens"}
+            raise truncated
+        usage = {
+            "prompt_tokens": int(res.usage.get("input") or 0),
+            "completion_tokens": int(res.usage.get("output") or 0),
+            "total_tokens": int(res.usage.get("total") or 0),
+        }
+        self.total_usage = merge_usage(self.total_usage, usage)
+        log.emit(
+            "call_ok",
+            elapsed_ms=elapsed,
+            prompt_tokens=usage["prompt_tokens"],
+            completion_tokens=usage["completion_tokens"],
+            total_tokens=usage["total_tokens"],
+        )
+        return res.text, usage
+
     def _request(self, model, effort, messages, *, json_mode=True, attempts=None, max_tokens=None, on_delta=None):
+        if self.api == ANTHROPIC_API:
+            return self._request_anthropic(
+                model,
+                effort,
+                messages,
+                json_mode=json_mode,
+                attempts=attempts,
+                max_tokens=max_tokens,
+                on_delta=on_delta,
+            )
         limit = self.max_tokens if max_tokens is None else int(max_tokens)
         if limit <= 0:
             raise ValueError("max_tokens 必须是正整数")

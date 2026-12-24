@@ -9,12 +9,19 @@ JSONL 里；stderr 继续当诊断。事件流拿不到时退回旧行为，调�
 import contextlib
 import json
 import os
-import signal
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
+
+_SRC_DIR = Path(__file__).resolve().parents[2] / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
 
 import runlog
+
+from bookcorpus.platform import proc as platform_proc
 
 DEFAULT_TIMEOUT = 240
 
@@ -288,6 +295,7 @@ def _run(argv, prompt, timeout, cwd, env, on_line=None):
     try:
         proc = subprocess.Popen(
             full,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -296,7 +304,7 @@ def _run(argv, prompt, timeout, cwd, env, on_line=None):
             bufsize=1,
             cwd=cwd,
             env=env,
-            start_new_session=True,
+            **platform_proc.detached_popen_kwargs(),
         )
     except OSError as exc:
         return None, "", f"{exc.__class__.__name__}: {exc}", False, runlog.ms_since(started)
@@ -315,8 +323,7 @@ def _run(argv, prompt, timeout, cwd, env, on_line=None):
             done.set()
             return
         state["timed_out"] = True
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
+        platform_proc.terminate_tree(proc.pid, force_only=True)
         with contextlib.suppress(OSError):
             proc.kill()
         done.set()

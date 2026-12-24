@@ -261,6 +261,14 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/assets/"):
             self._serve_asset_file(path, head)
             return
+        if path == "/favicon.svg":
+            fav = os.path.join(REPO, "apps", "favicon.svg")
+            if os.path.isfile(fav):
+                with open(fav, "rb") as fh:
+                    self._send(200, fh.read(), "image/svg+xml; charset=utf-8", head)
+            else:
+                self._error(404, "图标缺失", api=False, head=head)
+            return
         if path == "/favicon.ico":
             self._send(204, b"", "image/x-icon", head)
             return

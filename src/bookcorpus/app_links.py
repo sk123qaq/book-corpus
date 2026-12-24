@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import html
 import os
 import socket
@@ -19,7 +18,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-REPO = Path(__file__).resolve().parents[2]
+from .platform import lock as platform_lock
+from .platform import paths as platform_paths
+from .platform import proc as platform_proc
+
+REPO = platform_paths.repo_root()
 
 
 @dataclass(frozen=True)
@@ -49,11 +52,7 @@ _LOCKS: dict[str, threading.Lock] = {key: threading.Lock() for key in SERVICES}
 def log_path(key: str) -> Path:
     """启动日志放在用户缓存目录，不污染书库或代码仓。"""
     base = os.environ.get("BOOK_CORPUS_HOME_LOG_DIR")
-    if base:
-        path = Path(base)
-    else:
-        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        path = cache / "book-corpus" / "home"
+    path = Path(base) if base else platform_paths.user_cache_dir() / "home"
     return path / f"{key}.log"
 
 
@@ -91,7 +90,7 @@ def command_for(key: str, root: str | Path) -> tuple[list[str], dict[str, str]]:
     root_str = str(root)
     command = [
         sys.executable,
-        str(REPO / service.script),
+        str(platform_paths.app_script(service.script)),
         "--port",
         str(service.port),
         "--root",
@@ -207,59 +206,57 @@ def ensure(
                 "log": log,
                 "error": str(exc),
             }
-        with lock_fh:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        with lock_fh, platform_lock.lock_fileobj(lock_fh):
+            if probe(service.port):
+                return {"ok": True, "state": "already", "service": service, "log": log}
+            command, extra_env = command_for(key, root)
+            env = dict(os.environ)
+            env.update(extra_env)
+            apps_parent = platform_paths.apps_dir().parent
+            cwd = str(apps_parent) if apps_parent.is_dir() else str(root)
             try:
-                if probe(service.port):
-                    return {"ok": True, "state": "already", "service": service, "log": log}
-                command, extra_env = command_for(key, root)
-                env = dict(os.environ)
-                env.update(extra_env)
-                try:
-                    with log.open("a", encoding="utf-8") as fh:
-                        fh.write(f"\n=== start {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(command)} ===\n")
-                        proc = spawn(
-                            command,
-                            cwd=str(REPO),
-                            env=env,
-                            stdin=subprocess.DEVNULL,
-                            stdout=fh,
-                            stderr=subprocess.STDOUT,
-                            start_new_session=True,
-                            close_fds=True,
-                        )
-                except OSError as exc:
-                    return {
-                        "ok": False,
-                        "state": "failed",
-                        "service": service,
-                        "command": command,
-                        "log": log,
-                        "error": str(exc),
-                    }
-                if wait_for_port(service.port, timeout, probe=probe, proc=proc):
-                    return {
-                        "ok": True,
-                        "state": "started",
-                        "service": service,
-                        "pid": proc.pid,
-                        "command": command,
-                        "log": log,
-                    }
-                code = proc.poll()
-                reason = f"进程已退出（code={code}）" if code is not None else f"超过 {timeout:g} 秒仍未监听端口"
+                with log.open("a", encoding="utf-8") as fh:
+                    fh.write(f"\n=== start {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(command)} ===\n")
+                    proc = spawn(
+                        command,
+                        cwd=cwd,
+                        env=env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=fh,
+                        stderr=subprocess.STDOUT,
+                        **platform_proc.detached_popen_kwargs(),
+                        close_fds=True,
+                    )
+            except OSError as exc:
                 return {
                     "ok": False,
                     "state": "failed",
                     "service": service,
-                    "pid": proc.pid,
-                    "returncode": code,
                     "command": command,
                     "log": log,
-                    "error": f"「{service.name}」({service.port}) 没起来：{reason}。日志：{log}",
+                    "error": str(exc),
                 }
-            finally:
-                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+            if wait_for_port(service.port, timeout, probe=probe, proc=proc):
+                return {
+                    "ok": True,
+                    "state": "started",
+                    "service": service,
+                    "pid": proc.pid,
+                    "command": command,
+                    "log": log,
+                }
+            code = proc.poll()
+            reason = f"进程已退出（code={code}）" if code is not None else f"超过 {timeout:g} 秒仍未监听端口"
+            return {
+                "ok": False,
+                "state": "failed",
+                "service": service,
+                "pid": proc.pid,
+                "returncode": code,
+                "command": command,
+                "log": log,
+                "error": f"「{service.name}」({service.port}) 没起来：{reason}。日志：{log}",
+            }
 
 
 def resolve_go_redirect(

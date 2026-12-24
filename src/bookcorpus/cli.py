@@ -53,6 +53,8 @@ HELP = """book-corpus <命令> [参数...]
   daily [--date D] [--book UID] [--chapter N] [--dry-run] [--force]
                           写一期日课到 日课/YYYY-MM-DD.json；install-timer 装定时器
   list                    列出脚本与别名
+  serve [--root <目录>] [--port P] [--eager]
+                          起单进程桌面后台网关（/_desktop/* 控制面 + 按需托管 5 个服务）
 
 检索
   embed [--status|--verify|--dry-run] [--books B0001,B0002] [--force] [--serve]
@@ -257,7 +259,7 @@ def _model_check(root):
 
     cfg = pimodel.load(root)
     result = pimodel.run(cfg["values"], "只回复两个字：ok", timeout=120)
-    cmd = " ".join(result["argv"])
+    cmd = " ".join(result.get("argv") or [f"direct:{result.get('api', 'openai-completions')}"])
     key = cfg["values"]["api_key_env"]
     if key and os.environ.get(key):
         cmd = cmd.replace(os.environ[key], "****")
@@ -535,6 +537,13 @@ def main(argv=None):
         return cmd_doctor(workspace.resolve(explicit_root), "--json" in rest)
     if cmd == "list":
         return cmd_list()
+    if cmd == "serve":
+        from . import desktop_gateway
+
+        serve_args = [*rest]
+        if explicit_root:
+            serve_args = ["--root", explicit_root, *serve_args]
+        return desktop_gateway.main(serve_args)
     if cmd == "docs":
         return cmd_docs(rest)
     if cmd == "migrate":

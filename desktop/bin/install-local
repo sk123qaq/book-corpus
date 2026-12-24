@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+
+# Install the native Qt 6 binary, desktop entry, icon, and Python runtime tree
+# into ~/.local (or PREFIX override) for immediate launcher testing.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+repo="$(cd "$root/.." && pwd)"
+prefix="${PREFIX:-$HOME/.local}"
+appdir="$prefix/lib/book-corpus"
+
+"$root/bin/build"
+cmake --install "$root/build" --prefix "$prefix"
+
+rm -rf "$appdir/src" "$appdir/apps" "$appdir/skills"
+mkdir -p "$appdir/src" "$appdir/apps" "$appdir/skills/ebook-to-md"
+cp -a "$repo/src/bookcorpus" "$appdir/src/"
+cp -a "$repo/apps/." "$appdir/apps/"
+if [[ -d "$repo/.agents/skills/ebook-to-md" ]]; then
+  cp -a "$repo/.agents/skills/ebook-to-md/." "$appdir/skills/ebook-to-md/"
+fi
+find "$appdir" -type d \( -name '__pycache__' -o -name '缓存' -o -name '运行记录' \) -prune -exec rm -rf {} +
+find "$appdir" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete
+
+if [[ -d "$repo/.venv" ]]; then
+  ln -sfn "$repo/.venv" "$appdir/venv"
+fi
+
+update-desktop-database "$prefix/share/applications" 2>/dev/null || true
+echo "Installed book-corpus-desktop -> $prefix/bin/book-corpus-desktop (runtime -> $appdir)"

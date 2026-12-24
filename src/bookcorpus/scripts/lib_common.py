@@ -3,7 +3,6 @@
 
 import contextlib
 import csv
-import fcntl
 import hashlib
 import json
 import os
@@ -33,7 +32,11 @@ except ImportError:
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = HERE
+SRC_DIR = os.path.abspath(os.path.join(HERE, "..", ".."))
+if SRC_DIR not in sys.path:
+    sys.path.insert(0, SRC_DIR)
 
+from bookcorpus.platform import lock as platform_lock
 
 ROOT = find_root() or os.path.abspath(os.getcwd())
 PATHS = Layout(ROOT)
@@ -773,13 +776,13 @@ def writer_lock(root=None):
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        platform_lock.acquire_fd(fd)
         held[real_lock] = 1
         try:
             yield
         finally:
             held.pop(real_lock, None)
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            platform_lock.release_fd(fd)
     finally:
         os.close(fd)
 
