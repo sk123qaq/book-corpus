@@ -1240,11 +1240,21 @@ def run_checks(root, ops, port, fixture):
     finally:
         os.symlink(sys.executable, venv_py)
     job = (detail or {}).get("job") or {}
-    check(
-        "缺 PDF 解释器时日志写明，不抛服务端异常",
-        job.get("state") == "failed" and "解释器不存在" in str((detail or {}).get("log_tail")),
-        str(job.get("summary")),
-    )
+    from bookcorpus import pdfenv
+
+    if pdfenv.builtin_available():
+        fb_argv = ((detail or {}).get("commands") or [{}])[0].get("argv") or [""]
+        check(
+            "缺 .venv-pdf 但内置 PDF 可用时自动回退当前解释器",
+            job.get("state") == "succeeded" and os.path.abspath(fb_argv[0]) == os.path.abspath(sys.executable),
+            str(fb_argv[0]),
+        )
+    else:
+        check(
+            "缺 PDF 解释器时日志写明，不抛服务端异常",
+            job.get("state") == "failed" and "解释器不存在" in str((detail or {}).get("log_tail")),
+            str(job.get("summary")),
+        )
     code, body = post(port, "/api/pdf/run", {"uids": ["B0002"]})
     check("没有可转 route 时拒绝", code == 400, str(body.get("error")))
 
