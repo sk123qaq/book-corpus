@@ -145,14 +145,18 @@ def test_ingest_classify_adds(tmp):
     with open(os.path.join(root, "books", "_收件箱", "新书 (张三).epub"), "wb") as fh:
         fh.write(b"epub bytes")
     shared_cache = os.path.join(root, "工作区", "批次", "ingest", "classify.json")
-    r_ro = run("ingest.py", ["scan", "--root", root, "--json"], {"PI_STUB_JSON": one()})
+    r_ro = run("ingest.py", ["scan", "--root", root, "--json"], {"PI_STUB_JSON": one(), "BOOKS_ROOT": root})
     items_ro = json.loads(r_ro.stdout)
     assert len(items_ro) == 1, items_ro
     assert items_ro[0]["subjects"] == ["文学", "类型小说"], items_ro
     assert not os.path.exists(shared_cache), "默认 scan 只读，不能写共享 classify.json"
 
     cache_path = os.path.join(root, "job-classify.json")
-    r = run("ingest.py", ["scan", "--root", root, "--json", "--cache", cache_path], {"PI_STUB_JSON": one()})
+    r = run(
+        "ingest.py",
+        ["scan", "--root", root, "--json", "--cache", cache_path],
+        {"PI_STUB_JSON": one(), "BOOKS_ROOT": root},
+    )
     items = json.loads(r.stdout)
     assert len(items) == 1, items
     assert items[0]["action"] == "add", items
