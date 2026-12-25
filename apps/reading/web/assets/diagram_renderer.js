@@ -5901,7 +5901,7 @@
             : '<li>字段与正文锚点均已校验。</li>') +
           '</ul></div>';
       } else {
-        inner = '<div class="bp-stage-inner">' + renderBlueprintBody(figure, { wide: false }) + '</div>';
+        inner = '<div class="bp-stage-inner">' + renderBlueprintBody(figure, { wide: Boolean(opts.wide) }) + '</div>';
       }
 
       containerEl.innerHTML =

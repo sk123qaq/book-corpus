@@ -18,9 +18,6 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
-    readonly property bool isWebTab: backend.activeTab === "search"
-                                     || backend.activeTab === "reading"
-                                     || backend.activeTab === "ops"
     readonly property int pageIndex: backend.activeTab === "home" ? 0
                                    : (backend.activeTab === "search" ? 1
                                    : (backend.activeTab === "reading" ? 2
@@ -36,6 +33,21 @@ ApplicationWindow {
     readonly property bool dialogOpen: wizardDialog.opened || settingsDialog.opened
                                        || commandPalette.opened || shortcutsOverlay.opened
 
+    function refreshCurrentView() {
+        backend.refreshAll()
+        if (backend.activeTab === "ops") {
+            opsModel.refreshAll()
+        } else if (backend.activeTab === "search") {
+            searchModel.refreshSessions()
+        } else if (backend.activeTab === "reading") {
+            if (readingModel.viewMode === "shelf") readingModel.refreshShelf()
+            else if (readingModel.viewMode === "catalog") readingModel.refreshCatalog()
+            else if (readingModel.viewMode === "records") readingModel.refreshRecords()
+            else if (readingModel.selectedUid.length > 0 && readingModel.selectedChapterNum > 0)
+                readingModel.selectChapter(readingModel.selectedChapterNum)
+        }
+    }
+
     // Global keyboard shortcuts
     Shortcut { sequence: "Ctrl+1"; onActivated: backend.switchTab("home") }
     Shortcut { sequence: "Ctrl+2"; onActivated: backend.switchTab("search") }
@@ -49,6 +61,26 @@ ApplicationWindow {
     Shortcut { sequence: "F1"; onActivated: shortcutsOverlay.open() }
     Shortcut { sequence: "Ctrl+?"; onActivated: shortcutsOverlay.open() }
     Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
+    Shortcut {
+        sequence: "Ctrl+="
+        enabled: backend.activeTab === "search" || backend.activeTab === "reading"
+        onActivated: backend.stepReaderFontSize(1)
+    }
+    Shortcut {
+        sequence: "Ctrl++"
+        enabled: backend.activeTab === "search" || backend.activeTab === "reading"
+        onActivated: backend.stepReaderFontSize(1)
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        enabled: backend.activeTab === "search" || backend.activeTab === "reading"
+        onActivated: backend.stepReaderFontSize(-1)
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: backend.activeTab === "search" || backend.activeTab === "reading"
+        onActivated: backend.resetReaderPrefs()
+    }
 
     Connections {
         target: backend
@@ -70,6 +102,42 @@ ApplicationWindow {
         onTriggered: toastBanner.visible = false
     }
 
+    // Ambient soft-glow backdrop (05 柔光)
+    Canvas {
+        id: ambientBackdrop
+        anchors.fill: parent
+        property color bgCol: theme.background
+        property color acCol: theme.accent
+        property color roseCol: theme.colors.cyan || "#d7827e"
+        property bool isLight: theme.light
+
+        onBgColChanged: requestPaint()
+        onAcColChanged: requestPaint()
+        onRoseColChanged: requestPaint()
+        onIsLightChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            ctx.fillStyle = String(bgCol)
+            ctx.fillRect(0, 0, width, height)
+
+            const g1 = ctx.createRadialGradient(width * 0.84, -height * 0.08, 0, width * 0.84, -height * 0.08, Math.max(width * 0.56, 520))
+            g1.addColorStop(0.0, Qt.rgba(acCol.r, acCol.g, acCol.b, isLight ? 0.13 : 0.18).toString())
+            g1.addColorStop(0.65, "rgba(0,0,0,0)")
+            ctx.fillStyle = g1
+            ctx.fillRect(0, 0, width, height)
+
+            const g2 = ctx.createRadialGradient(width * 0.16, height * 1.08, 0, width * 0.16, height * 1.08, Math.max(width * 0.48, 460))
+            g2.addColorStop(0.0, Qt.rgba(roseCol.r, roseCol.g, roseCol.b, isLight ? 0.11 : 0.12).toString())
+            g2.addColorStop(0.68, "rgba(0,0,0,0)")
+            ctx.fillStyle = g2
+            ctx.fillRect(0, 0, width, height)
+        }
+    }
+
     RowLayout {
         anchors.fill: parent
         spacing: 0
@@ -88,41 +156,39 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
 
-            // Unified native toolbar
+            // Frosted topbar
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 46
-                color: theme.surface
+                Layout.preferredHeight: 48
+                color: Qt.rgba(theme.background.r, theme.background.g, theme.background.b, theme.light ? 0.78 : 0.72)
 
                 Rectangle {
                     anchors.bottom: parent.bottom
                     anchors.left: parent.left
                     anchors.right: parent.right
                     height: 1
-                    color: theme.border
+                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.07 : 0.14)
                 }
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 18
-                    anchors.rightMargin: 12
+                    anchors.leftMargin: 24
+                    anchors.rightMargin: 20
                     spacing: 10
 
                     Label {
                         text: win.pageTitle
                         font.pixelSize: theme.fontSize + 2
-                        font.bold: true
+                        font.weight: Font.Bold
                         color: theme.foreground
                     }
 
                     Rectangle {
                         visible: backend.currentWorkspace.length > 0
-                        implicitWidth: wsBadgeText.implicitWidth + 16
+                        implicitWidth: wsBadgeText.implicitWidth + 18
                         implicitHeight: 22
                         radius: 11
-                        color: theme.surfaceAlt
-                        border.color: theme.border
-                        border.width: 1
+                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.06 : 0.12)
                         Label {
                             id: wsBadgeText
                             anchors.centerIn: parent
@@ -134,29 +200,54 @@ ApplicationWindow {
 
                     Item { Layout.fillWidth: true }
 
-                    // Native command palette trigger
+                    // Pill command palette trigger
                     Rectangle {
-                        Layout.preferredWidth: 220
-                        Layout.preferredHeight: 30
-                        radius: Math.min(8, Math.max(theme.radius, 4))
-                        color: cmdBtnMa.containsMouse ? theme.colors.selection : theme.surfaceAlt
-                        border.color: theme.border
+                        Layout.preferredWidth: 214
+                        Layout.preferredHeight: 32
+                        radius: 16
+                        color: theme.light
+                               ? (cmdBtnMa.containsMouse ? "#fffdfa" : Qt.rgba(1, 0.992, 0.980, 0.80))
+                               : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, cmdBtnMa.containsMouse ? 0.92 : 0.74)
+                        border.color: cmdBtnMa.containsMouse
+                                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.40)
+                                      : (theme.light ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(1, 1, 1, 0.14))
                         border.width: 1
+
+                        Rectangle {
+                            visible: theme.light
+                            anchors.fill: parent
+                            anchors.margins: -1
+                            radius: parent.radius + 1
+                            color: "transparent"
+                            border.width: 1
+                            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                            z: -1
+                        }
 
                         RowLayout {
                             anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 8
+                            anchors.leftMargin: 13
+                            anchors.rightMargin: 7
+                            spacing: 8
                             Label {
                                 text: "跳转或执行命令…"
-                                font.pixelSize: Math.max(11, theme.fontSize - 2)
+                                font.pixelSize: Math.max(10, theme.fontSize - 2)
                                 color: theme.muted
                                 Layout.fillWidth: true
                             }
-                            Label {
-                                text: "Ctrl+K"
-                                font.pixelSize: Math.max(9, theme.fontSize - 3)
-                                color: theme.muted
+                            Rectangle {
+                                implicitWidth: kbdLbl.implicitWidth + 12
+                                implicitHeight: 20
+                                radius: 6
+                                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.06 : 0.14)
+                                Label {
+                                    id: kbdLbl
+                                    anchors.centerIn: parent
+                                    text: "Ctrl+K"
+                                    font.family: "monospace"
+                                    font.pixelSize: Math.max(9, theme.fontSize - 4)
+                                    color: theme.muted
+                                }
                             }
                         }
 
@@ -169,15 +260,32 @@ ApplicationWindow {
                         }
                     }
 
-                    ToolButton {
-                        text: "↻"
-                        implicitWidth: 32
-                        implicitHeight: 32
-                        padding: 0
-                        font.pixelSize: theme.fontSize + 2
-                        ToolTip.visible: hovered
+                    // Single contextual refresh button across all pages
+                    Rectangle {
+                        width: 32
+                        height: 32
+                        radius: 16
+                        color: rfMa.containsMouse
+                               ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.07)
+                               : "transparent"
+
+                        AppIcon {
+                            anchors.centerIn: parent
+                            name: "refresh"
+                            iconSize: 15
+                            iconColor: rfMa.containsMouse ? theme.foreground : theme.muted
+                        }
+
+                        ToolTip.visible: rfMa.containsMouse
                         ToolTip.text: "刷新数据"
-                        onClicked: backend.refreshAll()
+
+                        MouseArea {
+                            id: rfMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.refreshCurrentView()
+                        }
                     }
                 }
             }
@@ -194,7 +302,7 @@ ApplicationWindow {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.leftMargin: 16
+                    anchors.leftMargin: 20
                     anchors.rightMargin: 12
                     Label {
                         text: backend.errorMessage
@@ -209,7 +317,7 @@ ApplicationWindow {
                 }
             }
 
-            // Main content stack (all 5 top-level views are now native QML shells)
+            // Main content stack (5 native soft-glass views)
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -229,31 +337,31 @@ ApplicationWindow {
                 OpsPage {}
             }
 
-            // Native bottom status bar
+            // Slim frosted bottom status bar
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 26
-                color: theme.surfaceAlt
+                color: Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, theme.light ? 0.56 : 0.65)
 
                 Rectangle {
                     anchors.top: parent.top
                     anchors.left: parent.left
                     anchors.right: parent.right
                     height: 1
-                    color: theme.border
+                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.06 : 0.12)
                 }
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    spacing: 10
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    spacing: 9
 
                     Rectangle {
                         Layout.preferredWidth: 7
                         Layout.preferredHeight: 7
                         radius: 4
-                        color: backend.gatewayReady ? theme.success : theme.warning
+                        color: backend.gatewayReady ? (theme.light ? "#2f9d7e" : theme.success) : theme.warning
                     }
                     Label {
                         text: backend.statusMessage
@@ -315,10 +423,10 @@ ApplicationWindow {
         property bool isError: false
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 40
-        implicitWidth: toastLabel.implicitWidth + 32
+        anchors.bottomMargin: 42
+        implicitWidth: toastLabel.implicitWidth + 36
         implicitHeight: toastLabel.implicitHeight + 18
-        radius: Math.min(8, Math.max(theme.radius, 4))
+        radius: 999
         color: isError ? theme.danger : theme.foreground
         z: 100
 
@@ -327,7 +435,8 @@ ApplicationWindow {
             anchors.centerIn: parent
             text: toastBanner.text
             color: toastBanner.isError ? "#FFFFFF" : theme.background
-            font.pixelSize: theme.fontSize - 1
+            font.pixelSize: Math.max(11, theme.fontSize - 1)
+            font.weight: Font.Medium
         }
     }
 

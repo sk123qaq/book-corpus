@@ -3,14 +3,17 @@
 #include "backend.h"
 
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QGuiApplication>
+#include <QRegularExpression>
+#include <QTimer>
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
 
 namespace {
 
-constexpr int kLedgerPageSize = 50;
+constexpr int kLedgerPageSize = 100;
 
 QVariantMap makeStage(const QString &key, const QString &stepNo, const QString &name, const QString &targetTab,
                       const QString &state, const QString &word, const QString &metric, const QString &unit) {
@@ -26,6 +29,22 @@ QVariantMap makeStage(const QString &key, const QString &stepNo, const QString &
     };
 }
 
+bool isEbookFormat(const QString &fmt) {
+    static const QRegularExpression re(QStringLiteral("^(epub|mobi|azw3|azw)$"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    return re.match(fmt.trimmed()).hasMatch();
+}
+
+bool isDocFormat(const QString &fmt) {
+    static const QRegularExpression re(QStringLiteral("^(txt|md|docx|xlsx|xls|pptx)$"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    return re.match(fmt.trimmed()).hasMatch();
+}
+
+bool isPdfFormat(const QString &fmt) {
+    return fmt.trimmed().compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0;
+}
+
 } // namespace
 
 OpsController::OpsController(Backend *backend, QObject *parent) : QObject(parent), m_backend(backend) {
@@ -34,6 +53,11 @@ OpsController::OpsController(Backend *backend, QObject *parent) : QObject(parent
 
 void OpsController::resetState() {
     m_baseUrl.clear();
+    m_ensuringBase = false;
+    m_baseWaiters.clear();
+    m_statusLoading = false;
+    m_statusFetchedAt.invalidate();
+    m_mobileFetchedAt.invalidate();
     m_statusData.clear();
     m_pipelineStages.clear();
     m_alerts.clear();
@@ -45,17 +69,45 @@ void OpsController::resetState() {
     m_filteredLedger.clear();
     m_ledgerPageRows.clear();
     m_ledgerPage = 0;
-    m_jobs.clear();
-    m_selectedJobId.clear();
-    m_selectedJobLog.clear();
-    m_settings.clear();
+    m_retireDrop.clear();
+    m_retireSearchResults.clear();
+    m_retireDryRun.clear();
     m_coldInfo.clear();
-    m_docsReport.clear();
-    m_mobileStatus.clear();
+    m_coldBusy = false;
     m_pendingBooks.clear();
+    m_pendingEbooks.clear();
+    m_pendingDocs.clear();
+    m_pendingManual.clear();
+    m_splitBatch.clear();
+    m_splitBooks.clear();
+    m_docsReport.clear();
+    m_pdfQueue.clear();
+    m_pdfBooks.clear();
+    m_filteredPdfBooks.clear();
+    m_pdfCounts.clear();
+    m_pdfToday.clear();
+    m_pdfUntriaged.clear();
+    m_pdfTriageInfo.clear();
+    m_settings.clear();
+    m_mobileStatus.clear();
+    m_mobileCatalog.clear();
+    m_mobileOutbox.clear();
+    m_mobileProgress.clear();
+    m_mobileInbox.clear();
+    m_mobileLanPreview.clear();
+    m_jobs.clear();
+    m_filteredJobs.clear();
+    m_jobCounts.clear();
+    m_selectedJobId.clear();
+    m_selectedJobDetail.clear();
+    m_selectedJobSteps.clear();
+    m_selectedJobLog.clear();
     emit statusChanged();
     emit inboxChanged();
     emit ledgerChanged();
+    emit retireChanged();
+    emit contentChanged();
+    emit pdfChanged();
     emit jobsChanged();
     emit settingsChanged();
     emit maintainChanged();
@@ -69,38 +121,100 @@ int OpsController::ledgerTotalPages() const {
     return (m_filteredLedger.size() + kLedgerPageSize - 1) / kLedgerPageSize;
 }
 
-void OpsController::setSubTab(const QString &tab) {
-    if (m_subTab == tab)
-        return;
-    m_subTab = tab;
-    m_webFallback = false;
+void OpsController::openSection(const QString &tab, const QString &sub) {
+    QString normTab = tab.trimmed();
+    if (normTab == QLatin1String("inbox"))
+        normTab = QStringLiteral("import");
+    else if (normTab == QLatin1String("jobs"))
+        normTab = QStringLiteral("logs");
+    else if (normTab == QLatin1String("retire") || normTab == QLatin1String("cold")) {
+        const QString target = normTab;
+        normTab = QStringLiteral("ledger");
+        m_ledgerSubTab = target;
+    } else if (normTab == QLatin1String("docs") || normTab == QLatin1String("pdf")
+               || normTab == QLatin1String("pdf-list") || normTab == QLatin1String("manual")) {
+        const QString target = normTab == QLatin1String("pdf-list") ? QStringLiteral("pdf") : normTab;
+        normTab = QStringLiteral("split");
+        m_contentSubTab = target;
+    }
+
+    if (!sub.isEmpty()) {
+        if (normTab == QLatin1String("ledger"))
+            m_ledgerSubTab = sub;
+        else if (normTab == QLatin1String("split"))
+            m_contentSubTab = sub;
+    }
+
+    m_subTab = normTab;
     emit stateChanged();
-    if (tab == QLatin1String("overview"))
-        refreshStatus();
-    else if (tab == QLatin1String("inbox"))
+
+    if (m_subTab == QLatin1String("overview")) {
+        refreshStatus(false);
+    } else if (m_subTab == QLatin1String("import")) {
         refreshInbox();
-    else if (tab == QLatin1String("ledger") && m_ledgerRows.isEmpty())
-        refreshLedger();
-    else if (tab == QLatin1String("jobs"))
+    } else if (m_subTab == QLatin1String("ledger")) {
+        if (m_ledgerSubTab == QLatin1String("retire"))
+            refreshRetire();
+        else if (m_ledgerSubTab == QLatin1String("cold"))
+            refreshCold();
+        else if (m_ledgerRows.isEmpty())
+            refreshLedger();
+    } else if (m_subTab == QLatin1String("split")) {
+        refreshContent();
+    } else if (m_subTab == QLatin1String("maintain")) {
+        refreshStatus(false);
+        if (m_settings.isEmpty())
+            refreshSettings();
+        refreshMaintain(false);
+    } else if (m_subTab == QLatin1String("mobile")) {
+        refreshMobile(false);
+    } else if (m_subTab == QLatin1String("logs")) {
         refreshJobs();
-    else if (tab == QLatin1String("maintain")) {
-        refreshSettings();
-        refreshMaintain();
-        refreshMobile();
     }
 }
 
-void OpsController::setWebFallback(bool fallback) {
-    if (m_webFallback == fallback)
+void OpsController::setSubTab(const QString &tab) {
+    openSection(tab);
+}
+
+void OpsController::setLedgerSubTab(const QString &sub) {
+    if (m_ledgerSubTab == sub)
         return;
-    m_webFallback = fallback;
+    m_ledgerSubTab = sub;
     emit stateChanged();
+    if (sub == QLatin1String("retire"))
+        refreshRetire();
+    else if (sub == QLatin1String("cold"))
+        refreshCold();
+    else if (m_ledgerRows.isEmpty())
+        refreshLedger();
+}
+
+void OpsController::setContentSubTab(const QString &sub) {
+    if (m_contentSubTab == sub)
+        return;
+    m_contentSubTab = sub;
+    emit stateChanged();
+    if (sub == QLatin1String("pdf"))
+        refreshPdf();
+    else if (sub == QLatin1String("docs"))
+        refreshDocsReport();
+    else if (m_pendingBooks.isEmpty())
+        refreshContent();
 }
 
 void OpsController::setLedgerQuery(const QString &query) {
     if (m_ledgerQuery == query)
         return;
     m_ledgerQuery = query;
+    m_ledgerPage = 0;
+    rebuildLedgerSlice();
+}
+
+void OpsController::setLedgerPendingOnly(bool pendingOnly) {
+    if (m_ledgerPendingOnly == pendingOnly)
+        return;
+    m_ledgerPendingOnly = pendingOnly;
     m_ledgerPage = 0;
     rebuildLedgerSlice();
 }
@@ -113,23 +227,86 @@ void OpsController::setLedgerPage(int page) {
     rebuildLedgerSlice();
 }
 
+void OpsController::setRetireSearchQuery(const QString &query) {
+    if (m_retireSearchQuery == query)
+        return;
+    m_retireSearchQuery = query;
+    emit retireChanged();
+}
+
+void OpsController::setSplitBatch(const QString &batch) {
+    if (m_splitBatch == batch)
+        return;
+    m_splitBatch = batch;
+    emit contentChanged();
+    if (!batch.isEmpty())
+        refreshSplitBooks(batch);
+}
+
+void OpsController::setPdfFilterTag(const QString &tag) {
+    if (m_pdfFilterTag == tag)
+        return;
+    m_pdfFilterTag = tag;
+    rebuildFilteredPdf();
+}
+
+void OpsController::setPdfFilterProgress(const QString &progress) {
+    if (m_pdfFilterProgress == progress)
+        return;
+    m_pdfFilterProgress = progress;
+    rebuildFilteredPdf();
+}
+
+void OpsController::setPdfQuery(const QString &query) {
+    if (m_pdfQuery == query)
+        return;
+    m_pdfQuery = query;
+    rebuildFilteredPdf();
+}
+
+void OpsController::setPdfSort(const QString &sort) {
+    if (m_pdfSort == sort)
+        return;
+    m_pdfSort = sort;
+    rebuildFilteredPdf();
+}
+
+void OpsController::setMobileQuery(const QString &query) {
+    if (m_mobileQuery == query)
+        return;
+    m_mobileQuery = query;
+    emit mobileChanged();
+}
+
+void OpsController::setJobStateFilter(const QString &state) {
+    if (m_jobStateFilter == state)
+        return;
+    m_jobStateFilter = state;
+    rebuildFilteredJobs();
+}
+
 void OpsController::rebuildLedgerSlice() {
     const QString q = m_ledgerQuery.trimmed().toLower();
     m_filteredLedger.clear();
     for (const QVariant &item : m_ledgerRows) {
         const QVariantMap row = item.toMap();
-        if (q.isEmpty()) {
-            m_filteredLedger.append(row);
-            continue;
+        if (m_ledgerPendingOnly) {
+            const QString note = row.value(QStringLiteral("备注")).toString();
+            const QString l1 = row.value(QStringLiteral("一级")).toString().trimmed();
+            if (!note.contains(QStringLiteral("待复核")) && !l1.isEmpty())
+                continue;
         }
-        const QString hay = (row.value(QStringLiteral("uid")).toString() + QLatin1Char(' ')
-                             + row.value(QStringLiteral("正式书名")).toString() + QLatin1Char(' ')
-                             + row.value(QStringLiteral("一级")).toString() + QLatin1Char(' ')
-                             + row.value(QStringLiteral("二级")).toString() + QLatin1Char(' ')
-                             + row.value(QStringLiteral("备注")).toString())
-                                .toLower();
-        if (hay.contains(q))
-            m_filteredLedger.append(row);
+        if (!q.isEmpty()) {
+            const QString hay = (row.value(QStringLiteral("uid")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("正式书名")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("一级")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("二级")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("备注")).toString())
+                                    .toLower();
+            if (!hay.contains(q))
+                continue;
+        }
+        m_filteredLedger.append(row);
     }
     const int pages = ledgerTotalPages();
     if (m_ledgerPage >= pages)
@@ -142,45 +319,163 @@ void OpsController::rebuildLedgerSlice() {
     emit ledgerChanged();
 }
 
+QVariantMap OpsController::partitionPendingBooks(const QVariantList &pending) {
+    QVariantList ebooks, docs, manual, pdfs;
+    for (const QVariant &item : pending) {
+        const QVariantMap row = item.toMap();
+        const QString fmt = row.value(QStringLiteral("format")).toString();
+        if (isEbookFormat(fmt))
+            ebooks.append(row);
+        else if (isDocFormat(fmt))
+            docs.append(row);
+        else if (isPdfFormat(fmt))
+            pdfs.append(row);
+        else
+            manual.append(row);
+    }
+    return {
+        {QStringLiteral("ebooks"), ebooks},
+        {QStringLiteral("docs"), docs},
+        {QStringLiteral("pdfs"), pdfs},
+        {QStringLiteral("manual"), manual},
+    };
+}
+
+void OpsController::rebuildPendingPartitions() {
+    const QVariantMap parts = partitionPendingBooks(m_pendingBooks);
+    m_pendingEbooks = parts.value(QStringLiteral("ebooks")).toList();
+    m_pendingDocs = parts.value(QStringLiteral("docs")).toList();
+    m_pendingManual = parts.value(QStringLiteral("manual")).toList();
+    emit contentChanged();
+}
+
+QVariantList OpsController::filterPdfList(const QVariantList &books, const QString &tag, const QString &progress,
+                                          const QString &query, const QString &sortKey) {
+    const QString q = query.trimmed().toLower();
+    QVariantList out;
+    for (const QVariant &item : books) {
+        const QVariantMap row = item.toMap();
+        if (!tag.isEmpty() && tag != QLatin1String("all")
+            && row.value(QStringLiteral("disposition")).toString() != tag)
+            continue;
+        if (!progress.isEmpty() && progress != QLatin1String("all")
+            && row.value(QStringLiteral("progress")).toString() != progress)
+            continue;
+        if (!q.isEmpty()) {
+            const QString hay = (row.value(QStringLiteral("uid")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("title")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("subject1")).toString() + QLatin1Char(' ')
+                                 + row.value(QStringLiteral("subject2")).toString())
+                                    .toLower();
+            if (!hay.contains(q))
+                continue;
+        }
+        out.append(row);
+    }
+    std::sort(out.begin(), out.end(), [&sortKey](const QVariant &a, const QVariant &b) {
+        const QVariantMap ma = a.toMap();
+        const QVariantMap mb = b.toMap();
+        if (sortKey == QLatin1String("uid"))
+            return ma.value(QStringLiteral("uid")).toString() < mb.value(QStringLiteral("uid")).toString();
+        const int pa = ma.value(QStringLiteral("pages")).toInt();
+        const int pb = mb.value(QStringLiteral("pages")).toInt();
+        if (pa != pb)
+            return sortKey == QLatin1String("pages-asc") ? (pa < pb) : (pa > pb);
+        return ma.value(QStringLiteral("uid")).toString() < mb.value(QStringLiteral("uid")).toString();
+    });
+    return out;
+}
+
+void OpsController::rebuildFilteredPdf() {
+    m_filteredPdfBooks = filterPdfList(m_pdfBooks, m_pdfFilterTag, m_pdfFilterProgress, m_pdfQuery, m_pdfSort);
+    emit pdfChanged();
+}
+
+void OpsController::rebuildFilteredJobs() {
+    m_filteredJobs.clear();
+    QVariantMap counts;
+    for (const QVariant &item : m_jobs) {
+        const QVariantMap j = item.toMap();
+        const QString st = j.value(QStringLiteral("state")).toString();
+        counts.insert(st, counts.value(st).toInt() + 1);
+        if (m_jobStateFilter.isEmpty() || m_jobStateFilter == QLatin1String("all") || st == m_jobStateFilter)
+            m_filteredJobs.append(j);
+    }
+    m_jobCounts = counts;
+    emit jobsChanged();
+}
+
 void OpsController::withBase(std::function<void(const QString &)> fn) {
     if (!m_baseUrl.isEmpty()) {
         fn(m_baseUrl);
         return;
     }
+    if (fn)
+        m_baseWaiters.append(std::move(fn));
+    if (m_ensuringBase)
+        return;
+    m_ensuringBase = true;
     m_backend->ensureAppUrl(QStringLiteral("ops"),
-                            [this, fn = std::move(fn)](bool ok, const QString &url, const QString &err) {
+                            [this](bool ok, const QString &url, const QString &err) {
+                                m_ensuringBase = false;
+                                const auto waiters = std::move(m_baseWaiters);
+                                m_baseWaiters.clear();
                                 if (!ok) {
                                     m_backend->showToast(err, true);
                                     return;
                                 }
                                 m_baseUrl = url;
                                 emit stateChanged();
-                                fn(url);
+                                for (const auto &w : waiters) {
+                                    if (w)
+                                        w(url);
+                                }
                             });
 }
 
 void OpsController::activate() {
     withBase([this](const QString &) {
-        refreshJobs();
-        refreshInbox();
-        refreshSettings();
-        refreshMobile();
         if (m_statusData.isEmpty())
-            refreshStatus();
-        if (m_ledgerRows.isEmpty() && m_subTab == QLatin1String("ledger"))
-            refreshLedger();
+            refreshStatus(false);
+        if (m_subTab == QLatin1String("import"))
+            refreshInbox();
+        else if (m_subTab == QLatin1String("ledger")) {
+            if (m_ledgerSubTab == QLatin1String("cold"))
+                refreshCold();
+            else if (m_ledgerSubTab == QLatin1String("retire"))
+                refreshRetire();
+            else if (m_ledgerRows.isEmpty())
+                refreshLedger();
+        } else if (m_subTab == QLatin1String("split"))
+            refreshContent();
+        else if (m_subTab == QLatin1String("maintain")) {
+            if (m_settings.isEmpty())
+                refreshSettings();
+            refreshMaintain(false);
+        } else if (m_subTab == QLatin1String("mobile"))
+            refreshMobile(false);
+        else if (m_subTab == QLatin1String("logs"))
+            refreshJobs();
     });
 }
 
 void OpsController::refreshAll() {
-    refreshStatus();
-    refreshInbox();
-    refreshJobs();
-    refreshSettings();
-    refreshMaintain();
-    refreshMobile();
-    if (m_subTab == QLatin1String("ledger") || !m_ledgerRows.isEmpty())
+    refreshStatus(true);
+    if (m_subTab == QLatin1String("import"))
+        refreshInbox();
+    else if (m_subTab == QLatin1String("ledger")) {
         refreshLedger();
+        refreshRetire();
+        refreshCold();
+    } else if (m_subTab == QLatin1String("split"))
+        refreshContent();
+    else if (m_subTab == QLatin1String("maintain")) {
+        refreshSettings();
+        refreshMaintain(true);
+    } else if (m_subTab == QLatin1String("mobile"))
+        refreshMobile(true);
+    else if (m_subTab == QLatin1String("logs"))
+        refreshJobs();
 }
 
 QVariantMap OpsController::buildPipelineFromStatus(const QVariantMap &payload) {
@@ -233,30 +528,30 @@ QVariantMap OpsController::buildPipelineFromStatus(const QVariantMap &payload) {
 
     QVariantList stages;
     stages.append(makeStage(QStringLiteral("inbox"), QStringLiteral("01"), QStringLiteral("收书"),
-                            QStringLiteral("inbox"), inboxFiles > 0 ? QStringLiteral("warn") : QStringLiteral("ok"),
+                            QStringLiteral("import"), inboxFiles > 0 ? QStringLiteral("warn") : QStringLiteral("ok"),
                             inboxFiles > 0 ? QStringLiteral("待核对 %1").arg(inboxFiles) : QStringLiteral("正常"),
                             QString::number(inboxFiles), QStringLiteral("本")));
 
     const QString ledgerState = !libKnown ? QStringLiteral("miss")
                                           : (ledgerGap != 0 ? QStringLiteral("miss")
                                                             : (ledgerStale ? QStringLiteral("warn") : QStringLiteral("ok")));
-    stages.append(makeStage(QStringLiteral("ledger"), QStringLiteral("02"), QStringLiteral("入账"),
+    stages.append(makeStage(QStringLiteral("ledger"), QStringLiteral("02"), QStringLiteral("书目核对"),
                             QStringLiteral("ledger"), ledgerState,
                             !libKnown ? QStringLiteral("未知")
                                       : (ledgerGap != 0 ? QStringLiteral("需核对")
                                                         : (ledgerStale ? QStringLiteral("需同步") : QStringLiteral("正常"))),
                             !libKnown ? QStringLiteral("—") : QString::number(ledgerGap != 0 ? std::abs(ledgerGap) : books),
-                            ledgerGap != 0 ? QStringLiteral("行差额") : QStringLiteral("本")));
+                            ledgerGap != 0 ? QStringLiteral("行差异") : QStringLiteral("本")));
 
-    stages.append(makeStage(QStringLiteral("views"), QStringLiteral("03"), QStringLiteral("上架"),
+    stages.append(makeStage(QStringLiteral("views"), QStringLiteral("03"), QStringLiteral("分类入口"),
                             QStringLiteral("maintain"),
                             !viewsKnown ? QStringLiteral("miss") : (broken > 0 ? QStringLiteral("miss") : QStringLiteral("ok")),
                             !viewsKnown ? QStringLiteral("未知") : (broken > 0 ? QStringLiteral("需处理") : QStringLiteral("正常")),
                             !viewsKnown ? QStringLiteral("—") : QString::number(broken > 0 ? broken : awards),
-                            broken > 0 ? QStringLiteral("处断链") : QStringLiteral("个入口")));
+                            broken > 0 ? QStringLiteral("处失效") : QStringLiteral("个入口")));
 
     stages.append(makeStage(QStringLiteral("split"), QStringLiteral("04"), QStringLiteral("正文生产"),
-                            QStringLiteral("maintain"),
+                            QStringLiteral("split"),
                             !libKnown ? QStringLiteral("miss") : (toConvert > 0 ? QStringLiteral("warn") : QStringLiteral("ok")),
                             !libKnown ? QStringLiteral("未知")
                                       : (toConvert > 0 ? QStringLiteral("待转 %1").arg(toConvert) : QStringLiteral("正常")),
@@ -296,15 +591,21 @@ QVariantMap OpsController::buildPipelineFromStatus(const QVariantMap &payload) {
                             failCnt > 0 ? QStringLiteral("处失败") : QStringLiteral("条提醒")));
 
     const double pct = (libKnown && books > 0) ? std::clamp((double(readable) / double(books)) * 100.0, 0.0, 100.0) : 0.0;
+    const QVariantMap cg = st.value(QStringLiteral("convertible_groups")).toMap();
     const QVariantMap metrics{
         {QStringLiteral("books"), books},
         {QStringLiteral("readable"), readable},
         {QStringLiteral("chapters"), chapters},
         {QStringLiteral("indexedChapters"), idxCh},
         {QStringLiteral("toConvert"), toConvert},
+        {QStringLiteral("ebooksToConvert"), cg.value(QStringLiteral("ebook")).toInt()},
+        {QStringLiteral("docsToConvert"), cg.value(QStringLiteral("doc")).toInt()},
+        {QStringLiteral("pdfsToConvert"), cg.value(QStringLiteral("pdf")).toInt()},
+        {QStringLiteral("otherToConvert"), cg.value(QStringLiteral("other")).toInt()},
         {QStringLiteral("archiveBooks"), archBooks},
         {QStringLiteral("archiveGallery"), arch.value(QStringLiteral("gallery")).toInt()},
         {QStringLiteral("archiveJa"), arch.value(QStringLiteral("ja")).toInt()},
+        {QStringLiteral("coldCount"), st.value(QStringLiteral("sync_delta")).toMap().value(QStringLiteral("cold_count")).toInt()},
         {QStringLiteral("readyPct"), pct},
         {QStringLiteral("readyPctText"), (libKnown && books > 0) ? QString::number(pct, 'f', 1) + QLatin1Char('%')
                                                                  : QStringLiteral("—")},
@@ -317,11 +618,18 @@ QVariantMap OpsController::buildPipelineFromStatus(const QVariantMap &payload) {
     };
 }
 
-void OpsController::refreshStatus() {
-    withBase([this](const QString &base) {
+void OpsController::refreshStatus(bool force) {
+    if (m_statusLoading)
+        return;
+    if (!force && !m_statusData.isEmpty() && m_statusFetchedAt.isValid() && m_statusFetchedAt.elapsed() < 20000)
+        return;
+    withBase([this, force](const QString &base) {
+        if (m_statusLoading)
+            return;
         m_statusLoading = true;
         emit statusChanged();
-        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/status"), {}, 60000,
+        const QString url = base + (force ? QStringLiteral("/api/status?refresh=1") : QStringLiteral("/api/status"));
+        m_backend->httpJson(QStringLiteral("GET"), url, {}, 60000,
                             [this](bool ok, int, const QVariantMap &data) {
                                 m_statusLoading = false;
                                 if (!ok) {
@@ -332,6 +640,7 @@ void OpsController::refreshStatus() {
                                     return;
                                 }
                                 m_statusData = data;
+                                m_statusFetchedAt.start();
                                 const QVariantMap built = buildPipelineFromStatus(data);
                                 m_pipelineStages = built.value(QStringLiteral("stages")).toList();
                                 m_summaryMetrics = built.value(QStringLiteral("metrics")).toMap();
@@ -369,7 +678,7 @@ void OpsController::refreshLedger() {
                             [this](bool ok, int, const QVariantMap &data) {
                                 m_busy = false;
                                 if (!ok) {
-                                    m_backend->showToast(QStringLiteral("读取人账失败：")
+                                    m_backend->showToast(QStringLiteral("读取台账失败：")
                                                              + data.value(QStringLiteral("error")).toString(),
                                                          true);
                                     emit stateChanged();
@@ -382,14 +691,111 @@ void OpsController::refreshLedger() {
     });
 }
 
+void OpsController::refreshRetire() {
+    withBase([this](const QString &base) {
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/retire/drop"), {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok)
+                                    return;
+                                m_retireDrop = data.value(QStringLiteral("books")).toList();
+                                emit retireChanged();
+                            });
+    });
+}
+
+void OpsController::refreshCold() {
+    withBase([this](const QString &base) {
+        m_coldBusy = true;
+        emit maintainChanged();
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/cold"), {}, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                m_coldBusy = false;
+                                if (ok)
+                                    m_coldInfo = data;
+                                else
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                emit maintainChanged();
+                            });
+    });
+}
+
+void OpsController::refreshContent() {
+    withBase([this](const QString &base) {
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/pending"), {}, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_pendingBooks = data.value(QStringLiteral("items")).toList();
+                                    rebuildPendingPartitions();
+                                }
+                            });
+    });
+    if (m_contentSubTab == QLatin1String("pdf"))
+        refreshPdf();
+    else if (m_contentSubTab == QLatin1String("docs"))
+        refreshDocsReport();
+}
+
+void OpsController::refreshSplitBooks(const QString &batch) {
+    const QString b = batch.isEmpty() ? m_splitBatch : batch;
+    if (b.isEmpty())
+        return;
+    withBase([this, b](const QString &base) {
+        const QString enc = QString::fromUtf8(QUrl::toPercentEncoding(b));
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/split/books?batch=") + enc, {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_splitBooks = data.value(QStringLiteral("books")).toList();
+                                    emit contentChanged();
+                                }
+                            });
+    });
+}
+
+void OpsController::refreshDocsReport(const QString &jobId) {
+    withBase([this, jobId](const QString &base) {
+        QString url = base + QStringLiteral("/api/docs/report");
+        if (!jobId.isEmpty())
+            url += QStringLiteral("?job_id=") + QString::fromUtf8(QUrl::toPercentEncoding(jobId));
+        m_backend->httpJson(QStringLiteral("GET"), url, {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_docsReport = data;
+                                    emit maintainChanged();
+                                }
+                            });
+    });
+}
+
+void OpsController::refreshPdf() {
+    withBase([this](const QString &base) {
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/pdf/queue"), {}, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_pdfQueue = data;
+                                    emit pdfChanged();
+                                }
+                            });
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/pdf/books"), {}, 30000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_pdfBooks = data.value(QStringLiteral("books")).toList();
+                                    m_pdfCounts = data.value(QStringLiteral("counts")).toMap();
+                                    m_pdfToday = data.value(QStringLiteral("today")).toMap();
+                                    m_pdfUntriaged = data.value(QStringLiteral("untriaged")).toMap();
+                                    rebuildFilteredPdf();
+                                }
+                            });
+    });
+}
+
 void OpsController::refreshJobs() {
     withBase([this](const QString &base) {
-        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/jobs"), {}, 15000,
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/jobs?limit=200"), {}, 15000,
                             [this](bool ok, int, const QVariantMap &data) {
                                 if (!ok)
                                     return;
                                 m_jobs = data.value(QStringLiteral("jobs")).toList();
-                                emit jobsChanged();
+                                rebuildFilteredJobs();
                                 if (m_selectedJobId.isEmpty() && !m_jobs.isEmpty()) {
                                     const QString firstId = m_jobs.first().toMap().value(QStringLiteral("id")).toString();
                                     if (!firstId.isEmpty())
@@ -404,23 +810,21 @@ void OpsController::selectJob(const QString &jobId) {
         return;
     m_selectedJobId = jobId;
     m_selectedJobLog = QStringLiteral("正在读取日志…");
+    m_selectedJobSteps.clear();
     emit jobsChanged();
     withBase([this, jobId](const QString &base) {
         const QString enc = QString::fromUtf8(QUrl::toPercentEncoding(jobId));
-        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/jobs/") + enc + QStringLiteral("/log"),
-                            {}, 15000, [this, jobId](bool ok, int, const QVariantMap &data) {
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/jobs/") + enc, {}, 15000,
+                            [this, jobId](bool ok, int, const QVariantMap &data) {
                                 if (m_selectedJobId != jobId)
                                     return;
                                 if (!ok) {
                                     m_selectedJobLog = data.value(QStringLiteral("error")).toString();
                                 } else {
-                                    m_selectedJobLog = data.value(QStringLiteral("text")).toString();
-                                    if (m_selectedJobLog.isEmpty())
-                                        m_selectedJobLog = data.value(QStringLiteral("log")).toString();
-                                    if (m_selectedJobLog.isEmpty())
-                                        m_selectedJobLog = data.value(QStringLiteral("tail")).toString();
-                                    if (m_selectedJobLog.isEmpty())
-                                        m_selectedJobLog = QStringLiteral("（暂无日志输出）");
+                                    m_selectedJobDetail = data.value(QStringLiteral("job")).toMap();
+                                    m_selectedJobSteps = data.value(QStringLiteral("steps")).toList();
+                                    const QString tail = data.value(QStringLiteral("log_tail")).toString();
+                                    m_selectedJobLog = tail.isEmpty() ? QStringLiteral("（暂无日志输出）") : tail;
                                 }
                                 emit jobsChanged();
                             });
@@ -439,6 +843,15 @@ void OpsController::rerunJob(const QString &jobId) {
             {});
 }
 
+void OpsController::resolveJob(const QString &jobId, const QString &resolution, const QString &note) {
+    QVariantMap body{{QStringLiteral("resolution"), resolution}};
+    if (!note.trimmed().isEmpty())
+        body.insert(QStringLiteral("note"), note.trimmed());
+    callApi(QStringLiteral("POST"),
+            QStringLiteral("/api/jobs/") + QString::fromUtf8(QUrl::toPercentEncoding(jobId)) + QStringLiteral("/resolve"),
+            body);
+}
+
 void OpsController::cleanJobs() {
     callApi(QStringLiteral("POST"), QStringLiteral("/api/jobs/clean"), {});
 }
@@ -447,32 +860,270 @@ void OpsController::scanInbox() {
     callApi(QStringLiteral("POST"), QStringLiteral("/api/import/scan"), {});
 }
 
-void OpsController::applyLatestImport() {
-    callApi(QStringLiteral("POST"), QStringLiteral("/api/import/apply"), m_importPlan);
-}
-
-void OpsController::saveLedgerRow(const QVariantMap &row) {
-    withBase([this, row](const QString &base) {
-        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/ledger/row"), row, 15000,
+void OpsController::saveImportPlan(const QString &jobId, const QVariantList &items) {
+    withBase([this, jobId, items](const QString &base) {
+        QVariantMap body{{QStringLiteral("job_id"), jobId}, {QStringLiteral("items"), items}};
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/import/plan"), body, 20000,
                             [this](bool ok, int, const QVariantMap &data) {
                                 if (!ok) {
                                     m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
                                     return;
                                 }
-                                m_backend->showToast(QStringLiteral("已保存人账记录"));
+                                m_backend->showToast(QStringLiteral("已保存入库计划"));
+                                refreshInbox();
+                            });
+    });
+}
+
+void OpsController::applyLatestImport() {
+    const QString jid = m_importPlan.value(QStringLiteral("job_id")).toString();
+    if (jid.isEmpty()) {
+        m_backend->showToast(QStringLiteral("请先扫描收件箱生成入库计划"), true);
+        return;
+    }
+    applyImportPlan(QStringLiteral("工作区/运维/jobs/") + jid + QStringLiteral("/plan.json"));
+}
+
+void OpsController::applyImportPlan(const QString &planPath) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/import/apply"),
+            {{QStringLiteral("plan_path"), planPath}});
+}
+
+void OpsController::saveLedgerRow(const QVariantMap &row) {
+    withBase([this, row](const QString &base) {
+        QVariantMap body{{QStringLiteral("row"), row}};
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/ledger/row"), body, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                m_backend->showToast(QStringLiteral("已保存台账记录"));
                                 refreshLedger();
+                                refreshRetire();
                             });
     });
 }
 
 void OpsController::confirmLedgerRows(const QStringList &uids) {
+    if (uids.isEmpty())
+        return;
     callApi(QStringLiteral("POST"), QStringLiteral("/api/ledger/rows/confirm"),
             {{QStringLiteral("uids"), uids}});
 }
 
 void OpsController::deleteLedgerRows(const QStringList &uids) {
+    if (uids.isEmpty())
+        return;
     callApi(QStringLiteral("POST"), QStringLiteral("/api/ledger/rows/delete"),
             {{QStringLiteral("uids"), uids}});
+}
+
+void OpsController::searchRetire(const QString &query) {
+    const QString q = query.trimmed();
+    m_retireSearchQuery = q;
+    if (q.isEmpty()) {
+        m_retireSearchResults.clear();
+        emit retireChanged();
+        return;
+    }
+    withBase([this, q](const QString &base) {
+        const QString enc = QString::fromUtf8(QUrl::toPercentEncoding(q));
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/retire/search?q=") + enc, {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                m_retireSearchResults = data.value(QStringLiteral("books")).toList();
+                                emit retireChanged();
+                            });
+    });
+}
+
+void OpsController::clearRetireDryRun() {
+    m_retireDryRun.clear();
+    emit retireChanged();
+}
+
+void OpsController::runDeleteDry(const QString &uid, const QString &reason) {
+    withBase([this, uid, reason](const QString &base) {
+        m_busy = true;
+        emit stateChanged();
+        QVariantMap body{{QStringLiteral("uid"), uid}, {QStringLiteral("reason"), reason}};
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/delete/dry-run"), body, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_busy = false;
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    emit stateChanged();
+                                    return;
+                                }
+                                const QString jid = data.value(QStringLiteral("job_id")).toString();
+                                if (jid.isEmpty()) {
+                                    m_busy = false;
+                                    emit stateChanged();
+                                    return;
+                                }
+                                pollDeleteDryJob(jid, 40);
+                            });
+    });
+}
+
+void OpsController::pollDeleteDryJob(const QString &jobId, int attemptsLeft) {
+    if (attemptsLeft <= 0) {
+        m_busy = false;
+        m_backend->showToast(QStringLiteral("移出预览超时，请在任务与日志中查看"), true);
+        emit stateChanged();
+        return;
+    }
+    withBase([this, jobId, attemptsLeft](const QString &base) {
+        const QString enc = QString::fromUtf8(QUrl::toPercentEncoding(jobId));
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/jobs/") + enc, {}, 15000,
+                            [this, base, jobId, attemptsLeft](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_busy = false;
+                                    emit stateChanged();
+                                    return;
+                                }
+                                const QString st = data.value(QStringLiteral("job")).toMap().value(QStringLiteral("state")).toString();
+                                if (st == QLatin1String("queued") || st == QLatin1String("running")) {
+                                    QTimer::singleShot(500, this, [this, jobId, attemptsLeft] {
+                                        pollDeleteDryJob(jobId, attemptsLeft - 1);
+                                    });
+                                    return;
+                                }
+                                m_busy = false;
+                                emit stateChanged();
+                                if (st != QLatin1String("succeeded")) {
+                                    m_backend->showToast(QStringLiteral("移出预览失败，请在任务与日志中查看"), true);
+                                    return;
+                                }
+                                const QString rel = QStringLiteral("工作区/运维/jobs/") + jobId + QStringLiteral("/dry-run.json");
+                                const QString p = QString::fromUtf8(QUrl::toPercentEncoding(rel));
+                                m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/file?path=") + p, {}, 15000,
+                                                    [this](bool fok, int, const QVariantMap &fdata) {
+                                                        if (!fok) {
+                                                            m_backend->showToast(QStringLiteral("读取预览文件失败"), true);
+                                                            return;
+                                                        }
+                                                        m_retireDryRun = fdata;
+                                                        emit retireChanged();
+                                                        emit retireDryRunReady();
+                                                    });
+                            });
+    });
+}
+
+void OpsController::runDeleteApply(const QString &uid, const QString &reason, const QString &planHash,
+                                   const QString &confirmUid, bool confirmed) {
+    QVariantMap body{
+        {QStringLiteral("uid"), uid},
+        {QStringLiteral("reason"), reason},
+        {QStringLiteral("plan_hash"), planHash},
+        {QStringLiteral("confirm_uid"), confirmUid},
+        {QStringLiteral("confirm"), confirmed},
+    };
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/delete/apply"), body);
+}
+
+void OpsController::reconcileCold() {
+    withBase([this](const QString &base) {
+        m_coldBusy = true;
+        emit maintainChanged();
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/cold/reconcile"), {}, 30000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                m_coldBusy = false;
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                } else {
+                                    if (data.contains(QStringLiteral("view")))
+                                        m_coldInfo = data.value(QStringLiteral("view")).toMap();
+                                    else
+                                        m_coldInfo = data;
+                                    const int changed = data.value(QStringLiteral("changed")).toInt();
+                                    m_backend->showToast(changed > 0
+                                                             ? QStringLiteral("冷宫核对完成，更新 %1 处").arg(changed)
+                                                             : QStringLiteral("冷宫台账与实物一致"));
+                                }
+                                emit maintainChanged();
+                            });
+    });
+}
+
+void OpsController::runSplit(const QStringList &uids, bool replace, const QString &batch, const QString &only) {
+    QVariantMap body{{QStringLiteral("uids"), uids}, {QStringLiteral("replace"), replace}};
+    if (!batch.isEmpty())
+        body.insert(QStringLiteral("batch"), batch);
+    if (!only.isEmpty())
+        body.insert(QStringLiteral("only"), only);
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/split/run"), body);
+}
+
+void OpsController::recheckSplit(const QString &batch, const QString &uid) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/split/recheck"),
+            {{QStringLiteral("batch"), batch}, {QStringLiteral("uid"), uid}});
+}
+
+void OpsController::inspectSplit(const QString &batch, const QString &uid) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/split/inspect"),
+            {{QStringLiteral("batch"), batch}, {QStringLiteral("uid"), uid}});
+}
+
+void OpsController::acceptSplit(const QString &batch, const QString &uid, const QString &reason) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/split/accept"),
+            {{QStringLiteral("batch"), batch}, {QStringLiteral("uid"), uid}, {QStringLiteral("reason"), reason}});
+}
+
+void OpsController::runDocs(const QStringList &uids) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/docs/run"), {{QStringLiteral("uids"), uids}});
+}
+
+void OpsController::fetchPdfTriageInfo(const QString &uid) {
+    withBase([this, uid](const QString &base) {
+        const QString enc = QString::fromUtf8(QUrl::toPercentEncoding(uid));
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/pdf/triage-info?uid=") + enc, {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_pdfTriageInfo = data;
+                                    emit pdfChanged();
+                                }
+                            });
+    });
+}
+
+void OpsController::triagePdf(const QString &uid) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/pdf/triage"), {{QStringLiteral("uid"), uid}});
+}
+
+void OpsController::triagePdfBatch(const QStringList &uids) {
+    QVariantMap body;
+    if (!uids.isEmpty())
+        body.insert(QStringLiteral("uids"), uids);
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/pdf/triage-batch"), body);
+}
+
+void OpsController::settlePdf(const QVariantList &items) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/pdf/settle"), {{QStringLiteral("items"), items}});
+}
+
+void OpsController::confirmPdf(const QString &uid, const QString &route, const QString &reason) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/pdf/confirm"),
+            {{QStringLiteral("uid"), uid}, {QStringLiteral("route"), route}, {QStringLiteral("reason"), reason}});
+}
+
+void OpsController::runPdf(const QStringList &uids, bool force, bool replace) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/pdf/run"),
+            {{QStringLiteral("uids"), uids}, {QStringLiteral("force"), force}, {QStringLiteral("replace"), replace}});
+}
+
+void OpsController::acceptPdf(const QString &batch, const QString &uid, const QString &reason) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/pdf/accept"),
+            {{QStringLiteral("batch"), batch}, {QStringLiteral("uid"), uid}, {QStringLiteral("reason"), reason}});
+}
+
+void OpsController::rescanManual() {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/manual/rescan"), {});
 }
 
 void OpsController::refreshSettings() {
@@ -500,62 +1151,115 @@ void OpsController::saveSetting(const QString &key, bool value) {
                                 }
                                 m_settings = data;
                                 emit settingsChanged();
-                                m_backend->showToast(QStringLiteral("运维偏好已更新"));
+                                m_backend->showToast(QStringLiteral("设置已保存"));
                             });
     });
 }
 
-void OpsController::refreshMaintain() {
-    withBase([this](const QString &base) {
-        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/cold"), {}, 15000,
-                            [this](bool ok, int, const QVariantMap &data) {
-                                if (ok) {
-                                    m_coldInfo = data;
-                                    emit maintainChanged();
-                                }
-                            });
-        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/docs/report"), {}, 15000,
-                            [this](bool ok, int, const QVariantMap &data) {
-                                if (ok) {
-                                    m_docsReport = data;
-                                    emit maintainChanged();
-                                }
-                            });
-        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/pending"), {}, 15000,
-                            [this](bool ok, int, const QVariantMap &data) {
-                                if (ok) {
-                                    m_pendingBooks = data.value(QStringLiteral("items")).toList();
-                                    emit maintainChanged();
-                                }
-                            });
-    });
+void OpsController::refreshMaintain(bool force) {
+    if (force || m_coldInfo.isEmpty())
+        refreshCold();
+    if (force || m_docsReport.isEmpty())
+        refreshDocsReport();
+    if (force)
+        refreshContent();
 }
 
 void OpsController::runMaintain(const QString &action) {
     if (action == QLatin1String("reconcile"))
-        callApi(QStringLiteral("POST"), QStringLiteral("/api/sync/reconcile"), {});
+        runSyncReconcile();
     else if (action == QLatin1String("expand"))
-        callApi(QStringLiteral("POST"), QStringLiteral("/api/sync/expand"), {});
+        runSyncExpand();
     else if (action == QLatin1String("split"))
-        callApi(QStringLiteral("POST"), QStringLiteral("/api/split/run"), {});
+        openSection(QStringLiteral("split"));
     else
         callApi(QStringLiteral("POST"), QStringLiteral("/api/maintain"), {{QStringLiteral("action"), action}});
 }
 
+void OpsController::runMaintainSteps(const QStringList &steps) {
+    if (steps.isEmpty()) {
+        m_backend->showToast(QStringLiteral("请先勾选至少一个步骤"), true);
+        return;
+    }
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/maintain"), {{QStringLiteral("steps"), steps}});
+}
+
+void OpsController::runSyncReconcile(const QStringList &steps) {
+    QVariantMap body;
+    if (!steps.isEmpty())
+        body.insert(QStringLiteral("steps"), steps);
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/sync/reconcile"), body);
+}
+
+void OpsController::runSyncExpand(const QStringList &uids) {
+    QVariantMap body;
+    if (!uids.isEmpty())
+        body.insert(QStringLiteral("uids"), uids);
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/sync/expand"), body);
+}
+
+void OpsController::runMaintainAdvanced(const QString &action) {
+    callApi(QStringLiteral("POST"), QStringLiteral("/api/maintain/advanced"),
+            {{QStringLiteral("action"), action}});
+}
+
 void OpsController::runDocsCheck() {
-    callApi(QStringLiteral("POST"), QStringLiteral("/api/docs/run"), {});
+    runDocs();
 }
 
-void OpsController::reconcileCold() {
-    callApi(QStringLiteral("POST"), QStringLiteral("/api/cold/reconcile"), {});
+void OpsController::openExportFile(const QString &relpath) {
+    withBase([this, relpath](const QString &base) {
+        const QString enc = QString::fromUtf8(QUrl::toPercentEncoding(relpath));
+        QDesktopServices::openUrl(QUrl(base + QStringLiteral("/api/file?path=") + enc));
+    });
 }
 
-void OpsController::refreshMobile() {
-    withBase([this](const QString &base) {
+void OpsController::refreshMobile(bool force) {
+    withBase([this, force](const QString &base) {
         m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/mobile/status"), {}, 15000,
                             [this](bool ok, int, const QVariantMap &data) {
                                 if (ok) {
                                     m_mobileStatus = data;
+                                    m_mobileFetchedAt.start();
+                                    emit mobileChanged();
+                                }
+                            });
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/mobile/outbox"), {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_mobileOutbox = data.value(QStringLiteral("tickets")).toList();
+                                    emit mobileChanged();
+                                }
+                            });
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/mobile/progress"), {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_mobileProgress = data.value(QStringLiteral("books")).toList();
+                                    emit mobileChanged();
+                                }
+                            });
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/mobile/inbox"), {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_mobileInbox = data.value(QStringLiteral("items")).toList();
+                                    emit mobileChanged();
+                                }
+                            });
+        if (force || m_mobileCatalog.isEmpty())
+            refreshMobileCatalog(m_mobileQuery);
+    });
+}
+
+void OpsController::refreshMobileCatalog(const QString &query) {
+    m_mobileQuery = query;
+    withBase([this, query](const QString &base) {
+        QString url = base + QStringLiteral("/api/mobile/catalog");
+        if (!query.trimmed().isEmpty())
+            url += QStringLiteral("?q=") + QString::fromUtf8(QUrl::toPercentEncoding(query.trimmed()));
+        m_backend->httpJson(QStringLiteral("GET"), url, {}, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_mobileCatalog = data.value(QStringLiteral("books")).toList();
                                     emit mobileChanged();
                                 }
                             });
@@ -587,6 +1291,123 @@ void OpsController::mobileAction(const QString &action) {
     });
 }
 
+void OpsController::mobileUpdateConfig(const QVariantMap &cfg) {
+    withBase([this, cfg](const QString &base) {
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/mobile/config"), cfg, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                m_backend->showToast(data.value(QStringLiteral("restarted")).toBool()
+                                                         ? QStringLiteral("网络设置已保存，网关已重启")
+                                                         : QStringLiteral("网络设置已保存"));
+                                refreshMobile();
+                            });
+    });
+}
+
+void OpsController::mobileStartSearch() {
+    withBase([this](const QString &base) {
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/search/start"), {}, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                m_backend->showToast(QStringLiteral("检索服务已启动"));
+                                refreshMobile();
+                            });
+    });
+}
+
+void OpsController::mobileEnqueue(const QStringList &uids, bool includeCache) {
+    if (uids.isEmpty())
+        return;
+    withBase([this, uids, includeCache](const QString &base) {
+        QVariantMap body{{QStringLiteral("uids"), uids}, {QStringLiteral("include_cache"), includeCache}};
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/mobile/outbox/enqueue"), body, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                m_mobileOutbox = data.value(QStringLiteral("tickets")).toList();
+                                m_backend->showToast(QStringLiteral("已加入推送队列"));
+                                emit mobileChanged();
+                            });
+    });
+}
+
+void OpsController::mobileRemoveOutbox(const QStringList &ticketIds) {
+    if (ticketIds.isEmpty())
+        return;
+    withBase([this, ticketIds](const QString &base) {
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/mobile/outbox/remove"),
+                            {{QStringLiteral("ticket_ids"), ticketIds}}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (ok) {
+                                    m_mobileOutbox = data.value(QStringLiteral("tickets")).toList();
+                                    emit mobileChanged();
+                                }
+                            });
+    });
+}
+
+void OpsController::mobileClearOutbox() {
+    withBase([this](const QString &base) {
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/mobile/outbox/clear"), {}, 15000,
+                            [this](bool ok, int, const QVariantMap &) {
+                                if (ok) {
+                                    m_mobileOutbox.clear();
+                                    m_backend->showToast(QStringLiteral("已清空推送队列"));
+                                    emit mobileChanged();
+                                }
+                            });
+    });
+}
+
+void OpsController::mobileLanPull(const QString &action, const QString &url, const QString &code, bool includeBook) {
+    withBase([this, action, url, code, includeBook](const QString &base) {
+        QVariantMap body{
+            {QStringLiteral("action"), action},
+            {QStringLiteral("url"), url},
+            {QStringLiteral("code"), code},
+            {QStringLiteral("include_book"), includeBook},
+        };
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/mobile/lan-pull"), body, 30000,
+                            [this, action](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                if (action == QLatin1String("preview")) {
+                                    m_mobileLanPreview = data;
+                                    emit mobileChanged();
+                                } else {
+                                    m_backend->showToast(QStringLiteral("已从手机拉取资料"));
+                                    refreshMobile();
+                                }
+                            });
+    });
+}
+
+void OpsController::mobileInboxToImport(const QString &itemId) {
+    withBase([this, itemId](const QString &base) {
+        m_backend->httpJson(QStringLiteral("POST"), base + QStringLiteral("/api/mobile/inbox/to-import"),
+                            {{QStringLiteral("item_id"), itemId}}, 20000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                    return;
+                                }
+                                m_backend->showToast(QStringLiteral("已转入收件箱"));
+                                refreshMobile();
+                                refreshInbox();
+                            });
+    });
+}
+
 void OpsController::copyText(const QString &text) {
     if (auto *cb = QGuiApplication::clipboard()) {
         cb->setText(text);
@@ -600,13 +1421,15 @@ void OpsController::callApi(const QString &method, const QString &route, const Q
         m_busy = true;
         emit stateChanged();
         m_backend->httpJson(method, base + cleanRoute, body, 30000,
-                            [this, cleanRoute](bool ok, int, const QVariantMap &data) {
+                            [this, method, cleanRoute](bool ok, int, const QVariantMap &data) {
                                 m_busy = false;
                                 if (!ok) {
                                     const QString err = data.value(QStringLiteral("error")).toString();
                                     m_lastActionMessage = err;
                                     m_backend->showToast(err.isEmpty() ? QStringLiteral("操作失败") : err, true);
                                 } else {
+                                    if (method == QLatin1String("POST"))
+                                        m_statusFetchedAt.invalidate();
                                     const QString jid = data.value(QStringLiteral("job_id")).toString();
                                     m_lastActionMessage = jid.isEmpty() ? QStringLiteral("操作已提交")
                                                                         : QStringLiteral("已创建任务 %1").arg(jid);
@@ -614,14 +1437,21 @@ void OpsController::callApi(const QString &method, const QString &route, const Q
                                 }
                                 emit stateChanged();
                                 emit apiResponded(cleanRoute, ok, data);
-                                if (cleanRoute.contains(QLatin1String("/jobs")) || !data.value(QStringLiteral("job_id")).toString().isEmpty())
+                                if (cleanRoute.contains(QLatin1String("/jobs"))
+                                    || !data.value(QStringLiteral("job_id")).toString().isEmpty())
                                     refreshJobs();
                                 if (cleanRoute.contains(QLatin1String("/import")))
                                     refreshInbox();
                                 if (cleanRoute.contains(QLatin1String("/ledger")))
                                     refreshLedger();
-                                if (cleanRoute.contains(QLatin1String("/cold")) || cleanRoute.contains(QLatin1String("/docs")))
-                                    refreshMaintain();
+                                if (cleanRoute.contains(QLatin1String("/delete"))) {
+                                    refreshRetire();
+                                    refreshCold();
+                                }
+                                if (cleanRoute.contains(QLatin1String("/pdf")))
+                                    refreshPdf();
+                                if (cleanRoute.contains(QLatin1String("/docs")))
+                                    refreshDocsReport();
                             });
     });
 }

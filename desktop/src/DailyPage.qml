@@ -1,12 +1,12 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Item {
     id: root
 
     readonly property var issue: backend.selectedIssue || ({})
+    readonly property string serif: "Noto Serif CJK SC"
 
     function issueTitle(item) {
         if (!item) return "未命名日课"
@@ -49,6 +49,14 @@ Item {
         return item.excerpt || ""
     }
 
+    function quoteLine(item) {
+        if (!item || !item.quote || typeof item.quote !== "object") return ""
+        const ch = chapterText(item)
+        const ln = item.quote.line ? ("L" + item.quote.line) : ""
+        if (ch && ln) return ch + " · " + ln
+        return ch || ln
+    }
+
     function bodyParagraphs(item) {
         if (!item) return []
         if (Array.isArray(item.body)) return item.body
@@ -58,21 +66,17 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        spacing: 0
+        anchors.leftMargin: 24
+        anchors.rightMargin: 22
+        anchors.topMargin: 16
+        anchors.bottomMargin: 16
+        spacing: 16
 
-        // Archive list pane
-        Rectangle {
-            Layout.preferredWidth: 300
+        // Left: Archive list glass panel
+        GlassCard {
+            Layout.preferredWidth: 278
             Layout.fillHeight: true
-            color: theme.surface
-
-            Rectangle {
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                width: 1
-                color: theme.border
-            }
+            cardRadius: 20
 
             ColumnLayout {
                 anchors.fill: parent
@@ -80,11 +84,14 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 14
+                    Layout.leftMargin: 16
+                    Layout.rightMargin: 16
+                    Layout.topMargin: 15
+                    Layout.bottomMargin: 10
                     Label {
                         text: "往期归档"
                         font.pixelSize: theme.fontSize + 1
-                        font.bold: true
+                        font.weight: Font.Bold
                         color: theme.foreground
                         Layout.fillWidth: true
                     }
@@ -95,17 +102,15 @@ Item {
                     }
                 }
 
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: theme.border
-                }
-
                 ListView {
                     id: archiveList
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    Layout.leftMargin: 10
+                    Layout.rightMargin: 10
+                    Layout.bottomMargin: 12
                     clip: true
+                    spacing: 4
                     model: backend.dailyIssues
                     currentIndex: backend.selectedIssueIndex
                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -114,17 +119,39 @@ Item {
                         required property int index
                         required property var modelData
                         readonly property bool isCurrent: index === backend.selectedIssueIndex
+                        readonly property string kl: modelData.kindLabel || ""
+                        readonly property bool isFiction: kl.indexOf("小说") >= 0
                         width: ListView.view.width
-                        height: itemCol.implicitHeight + 22
-                        color: isCurrent ? theme.colors.selection
-                                         : (rowMa.containsMouse ? theme.surfaceAlt : "transparent")
+                        height: itemCol.implicitHeight + 20
+                        radius: 13
+                        border.width: 1
+                        border.color: isCurrent
+                                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.28)
+                                      : (rowMa.containsMouse
+                                         ? (theme.light ? Qt.rgba(1, 1, 1, 0.86) : Qt.rgba(1, 1, 1, 0.12))
+                                         : "transparent")
+                        gradient: isCurrent ? issueActiveGrad : null
+                        color: isCurrent ? "transparent"
+                                         : (rowMa.containsMouse
+                                            ? (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.65) : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.55))
+                                            : "transparent")
+
+                        Gradient {
+                            id: issueActiveGrad
+                            orientation: Gradient.Horizontal
+                            GradientStop { position: 0.0; color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.17 : 0.24) }
+                            GradientStop { position: 1.0; color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, theme.light ? 0.78 : 0.55) }
+                        }
 
                         Rectangle {
                             visible: isCurrent
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
+                            anchors.topMargin: 12
+                            anchors.bottomMargin: 12
                             width: 3
+                            radius: 2
                             color: theme.accent
                         }
 
@@ -133,9 +160,9 @@ Item {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 14
-                            spacing: 3
+                            anchors.leftMargin: 14
+                            anchors.rightMargin: 12
+                            spacing: 4
 
                             RowLayout {
                                 Layout.fillWidth: true
@@ -143,40 +170,47 @@ Item {
                                 Label {
                                     text: modelData.date || ""
                                     font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                    color: isCurrent ? theme.accent : theme.muted
+                                    font.weight: Font.DemiBold
+                                    color: isCurrent ? (theme.light ? Qt.darker(theme.accent, 1.3) : theme.accent) : theme.muted
                                 }
-                                Label {
-                                    visible: (modelData.kindLabel || "").length > 0
-                                    text: modelData.kindLabel || ""
-                                    font.pixelSize: Math.max(9, theme.fontSize - 4)
-                                    color: theme.muted
+                                Rectangle {
+                                    visible: kl.length > 0
+                                    implicitWidth: klLbl.implicitWidth + 12
+                                    implicitHeight: 16
+                                    radius: 8
+                                    color: isFiction
+                                           ? Qt.rgba(0.843, 0.510, 0.494, 0.16)
+                                           : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
+                                    Label {
+                                        id: klLbl
+                                        anchors.centerIn: parent
+                                        text: kl
+                                        font.pixelSize: Math.max(9, theme.fontSize - 4)
+                                        color: isFiction
+                                               ? (theme.light ? "#a35652" : "#e5a3a0")
+                                               : (theme.light ? Qt.darker(theme.accent, 1.3) : theme.accent)
+                                    }
                                 }
                             }
+
                             Label {
                                 text: root.issueTitle(modelData)
-                                font.pixelSize: theme.fontSize
-                                font.weight: isCurrent ? Font.DemiBold : Font.Normal
-                                color: theme.foreground
+                                font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                font.weight: Font.DemiBold
+                                color: isCurrent ? (theme.light ? Qt.darker(theme.accent, 1.45) : theme.foreground) : theme.foreground
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
+
                             Label {
                                 readonly property string bt: root.bookTitle(modelData)
-                                text: bt
+                                text: bt ? ("《" + bt + "》") : ""
                                 visible: bt.length > 0
                                 font.pixelSize: Math.max(10, theme.fontSize - 2)
                                 color: theme.muted
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
-                        }
-
-                        Rectangle {
-                            anchors.bottom: parent.bottom
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            height: 1
-                            color: theme.border
                         }
 
                         MouseArea {
@@ -198,176 +232,251 @@ Item {
             }
         }
 
-        // Reading card pane
-        Item {
+        // Right: Daily reader glass surface
+        GlassCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            cardRadius: 20
+
+            // Subtle corner glows
+            SoftGlow {
+                anchors.fill: parent
+                glowColor: theme.accent
+                glowAlpha: theme.light ? 0.14 : 0.16
+                centerX: 0.90
+                centerY: -0.05
+                radiusPx: 260
+            }
+            SoftGlow {
+                anchors.fill: parent
+                glowColor: theme.colors.cyan || "#d7827e"
+                glowAlpha: theme.light ? 0.10 : 0.12
+                centerX: 0.08
+                centerY: 1.05
+                radiusPx: 220
+            }
+
+            // Editorial seal stamp
+            Rectangle {
+                visible: backend.dailyIssues.length > 0
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.rightMargin: 34
+                anchors.topMargin: 74
+                width: 34
+                height: 34
+                radius: 6
+                rotation: -4
+                color: "transparent"
+                border.width: 1.5
+                border.color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.36)
+                Label {
+                    anchors.centerIn: parent
+                    text: "课"
+                    font.family: root.serif
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    color: Qt.rgba(theme.danger.r, theme.danger.g, theme.danger.b, 0.56)
+                }
+            }
 
             Flickable {
                 anchors.fill: parent
                 visible: backend.dailyIssues.length > 0
                 contentWidth: width
-                contentHeight: card.implicitHeight + 64
+                contentHeight: articleCol.implicitHeight + 60
                 clip: true
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                Rectangle {
-                    id: card
-                    width: Math.min(parent.width - 64, 760)
-                    implicitHeight: cardCol.implicitHeight + 72
+                ColumnLayout {
+                    id: articleCol
+                    width: Math.min(parent.width - 68, 720)
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.top: parent.top
-                    anchors.topMargin: 32
-                    radius: Math.min(12, Math.max(theme.radius, 6))
-                    color: theme.surface
-                    border.color: theme.border
-                    border.width: 1
+                    anchors.topMargin: 28
+                    spacing: 14
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Label {
+                            text: "每日一章 · " + (root.issue.date || "")
+                            font.pixelSize: Math.max(11, theme.fontSize - 2)
+                            font.weight: Font.DemiBold
+                            color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                        }
+                        GlassChip {
+                            visible: (root.issue.subject || "").length > 0
+                            text: root.issue.subject || ""
+                            variant: "accent"
+                            chipHeight: 22
+                        }
+                        GlassChip {
+                            visible: (root.issue.kindLabel || "").length > 0
+                            text: root.issue.kindLabel || ""
+                            variant: "neutral"
+                            chipHeight: 22
+                        }
+                        Item { Layout.fillWidth: true }
+                        PillButton {
+                            visible: root.bookUid(root.issue).length > 0
+                            text: "在伴读中打开"
+                            variant: "ghost"
+                            compact: true
+                            trailingIcon: "arrowRight"
+                            onClicked: {
+                                const uid = root.bookUid(root.issue)
+                                const ch = (root.issue.chapter && typeof root.issue.chapter === "object")
+                                           ? Number(root.issue.chapter.index || 0) : 0
+                                backend.openBookInReader(uid, ch)
+                            }
+                        }
+                    }
+
+                    Label {
+                        text: root.issueTitle(root.issue)
+                        font.family: root.serif
+                        font.pixelSize: theme.fontSize + 15
+                        font.weight: Font.Bold
+                        lineHeight: 1.32
+                        color: theme.foreground
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                        Layout.rightMargin: 44
+                    }
+
+                    Label {
+                        readonly property string bt: root.bookTitle(root.issue)
+                        readonly property string au: root.bookAuthor(root.issue)
+                        readonly property string ch: root.chapterText(root.issue)
+                        visible: bt.length > 0
+                        text: "出自《" + bt + "》"
+                              + (au ? (" · " + au) : "")
+                              + (ch ? (" · " + ch) : "")
+                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                        color: theme.muted
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        Layout.topMargin: 2
+                        Layout.bottomMargin: 2
+                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+                    }
+
+                    // Body paragraphs
                     ColumnLayout {
-                        id: cardCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 36
-                        spacing: 18
+                        Layout.fillWidth: true
+                        spacing: 13
+                        Repeater {
+                            model: root.bodyParagraphs(root.issue)
+                            delegate: Label {
+                                required property string modelData
+                                text: modelData
+                                font.family: root.serif
+                                font.pixelSize: theme.fontSize + 1
+                                lineHeight: 1.95
+                                color: theme.foreground
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
 
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
+                    // Decorated verbatim quote block
+                    Rectangle {
+                        readonly property string qt: root.quoteText(root.issue)
+                        readonly property string ql: root.quoteLine(root.issue)
+                        visible: qt.length > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        implicitHeight: qInner.implicitHeight + 30
+                        radius: 14
+                        clip: true
+                        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.09 : 0.16)
+                        border.width: 1
+                        border.color: theme.light ? Qt.rgba(1, 1, 1, 0.90) : Qt.rgba(1, 1, 1, 0.12)
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            anchors.topMargin: 12
+                            anchors.bottomMargin: 12
+                            width: 3
+                            radius: 2
+                            color: theme.accent
+                        }
+
+                        Label {
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.rightMargin: 12
+                            anchors.topMargin: -12
+                            text: "”"
+                            font.family: root.serif
+                            font.pixelSize: 82
+                            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
+                        }
+
+                        ColumnLayout {
+                            id: qInner
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.leftMargin: 22
+                            anchors.rightMargin: 20
+                            spacing: 6
+
                             Label {
-                                text: "每日一章 · " + (root.issue.date || "")
-                                font.pixelSize: Math.max(11, theme.fontSize - 2)
+                                text: "「" + parent.parent.qt + "」"
+                                font.family: root.serif
+                                font.pixelSize: theme.fontSize + 1
                                 font.weight: Font.DemiBold
-                                color: theme.accent
+                                lineHeight: 1.85
+                                color: theme.light ? Qt.darker(theme.accent, 1.48) : theme.foreground
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
                             }
-                            Rectangle {
-                                visible: (root.issue.subject || root.issue.kindLabel || "").length > 0
-                                implicitWidth: tagLbl.implicitWidth + 14
-                                implicitHeight: 22
-                                radius: 11
-                                color: theme.surfaceAlt
-                                border.color: theme.border
-                                border.width: 1
-                                Label {
-                                    id: tagLbl
-                                    anchors.centerIn: parent
-                                    text: root.issue.subject || root.issue.kindLabel || ""
-                                    font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                    color: theme.muted
-                                }
-                            }
-                            Item { Layout.fillWidth: true }
-                            Button {
-                                text: "在伴读中打开 →"
-                                flat: true
-                                visible: root.bookUid(root.issue).length > 0
-                                onClicked: {
-                                    const uid = root.bookUid(root.issue)
-                                    const ch = (root.issue.chapter && typeof root.issue.chapter === "object")
-                                               ? Number(root.issue.chapter.index || 0) : 0
-                                    backend.openBookInReader(uid, ch)
-                                }
+                            Label {
+                                visible: parent.parent.ql.length > 0
+                                text: parent.parent.ql
+                                font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                color: theme.muted
                             }
                         }
+                    }
 
-                        Label {
-                            text: root.issueTitle(root.issue)
-                            font.pixelSize: theme.fontSize + 13
-                            font.bold: true
-                            color: theme.foreground
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
-
-                        Label {
-                            readonly property string bt: root.bookTitle(root.issue)
-                            readonly property string au: root.bookAuthor(root.issue)
-                            readonly property string ch: root.chapterText(root.issue)
-                            visible: bt.length > 0
-                            text: "出自《" + bt + "》"
-                                  + (au ? (" · " + au) : "")
-                                  + (ch ? (" · " + ch) : "")
-                            font.pixelSize: theme.fontSize
-                            color: theme.muted
-                            wrapMode: Text.Wrap
-                            Layout.fillWidth: true
-                        }
+                    // Editorial note ("why")
+                    ColumnLayout {
+                        visible: (root.issue.why || "").length > 0
+                        Layout.fillWidth: true
+                        Layout.topMargin: 8
+                        spacing: 6
 
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
-                            color: theme.border
+                            Layout.bottomMargin: 6
+                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.10 : 0.16)
                         }
-
-                        // Body paragraphs
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 14
-                            Repeater {
-                                model: root.bodyParagraphs(root.issue)
-                                delegate: Label {
-                                    required property string modelData
-                                    text: modelData
-                                    font.pixelSize: theme.fontSize + 1
-                                    lineHeight: 1.85
-                                    color: theme.foreground
-                                    wrapMode: Text.Wrap
-                                    Layout.fillWidth: true
-                                }
-                            }
+                        Label {
+                            text: "为什么读这一章"
+                            font.pixelSize: Math.max(11, theme.fontSize - 2)
+                            font.weight: Font.Bold
+                            color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
                         }
-
-                        // Verbatim quote block
-                        Rectangle {
-                            readonly property string qt: root.quoteText(root.issue)
-                            visible: qt.length > 0
+                        Label {
+                            text: root.issue.why || ""
+                            font.pixelSize: Math.max(11, theme.fontSize - 1)
+                            lineHeight: 1.8
+                            color: theme.muted
+                            wrapMode: Text.Wrap
                             Layout.fillWidth: true
-                            implicitHeight: exLbl.implicitHeight + 28
-                            radius: Math.min(8, Math.max(theme.radius, 4))
-                            color: theme.surfaceAlt
-
-                            Rectangle {
-                                anchors.left: parent.left
-                                anchors.top: parent.top
-                                anchors.bottom: parent.bottom
-                                width: 3
-                                color: theme.accent
-                            }
-
-                            Label {
-                                id: exLbl
-                                anchors.left: parent.left
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.leftMargin: 18
-                                anchors.rightMargin: 16
-                                text: "「" + parent.qt + "」"
-                                font.pixelSize: theme.fontSize + 1
-                                lineHeight: 1.75
-                                color: theme.foreground
-                                wrapMode: Text.Wrap
-                            }
-                        }
-
-                        // Editorial note ("why")
-                        ColumnLayout {
-                            visible: (root.issue.why || "").length > 0
-                            Layout.fillWidth: true
-                            spacing: 4
-                            Label {
-                                text: "为什么读这一章"
-                                font.pixelSize: Math.max(11, theme.fontSize - 2)
-                                font.weight: Font.DemiBold
-                                color: theme.accent
-                            }
-                            Label {
-                                text: root.issue.why || ""
-                                font.pixelSize: theme.fontSize
-                                lineHeight: 1.7
-                                color: theme.muted
-                                wrapMode: Text.Wrap
-                                Layout.fillWidth: true
-                            }
                         }
                     }
                 }
@@ -379,13 +488,14 @@ Item {
                 spacing: 8
                 Label {
                     text: "还没有日课"
-                    font.pixelSize: theme.fontSize + 4
-                    font.bold: true
+                    font.family: root.serif
+                    font.pixelSize: theme.fontSize + 6
+                    font.weight: Font.Bold
                     color: theme.foreground
                     Layout.alignment: Qt.AlignHCenter
                 }
                 Label {
-                    text: "在终端运行 book-corpus daily 后刷新即可在此阅读。"
+                    text: "生成日课后刷新即可在此阅读。"
                     color: theme.muted
                     Layout.alignment: Qt.AlignHCenter
                 }

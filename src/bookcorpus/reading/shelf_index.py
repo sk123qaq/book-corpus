@@ -366,6 +366,32 @@ class ShelfIndex:
             for row in rows
         ]
 
+    def all_chapters_by_uid(self):
+        return self._recover(self._all_chapters_by_uid)
+
+    def _all_chapters_by_uid(self):
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT uid, name, n, stem, title, chars, full_chars, fm_role FROM chapter ORDER BY uid, n, name"
+            ).fetchall()
+        finally:
+            conn.close()
+        out = {}
+        for uid, name, n, stem, title, chars, full_chars, fm_role in rows:
+            out.setdefault(uid, []).append(
+                {
+                    "file": name,
+                    "n": n,
+                    "stem": stem,
+                    "title": title,
+                    "chars": chars,
+                    "full_chars": full_chars,
+                    "fm_role": fm_role,
+                }
+            )
+        return out
+
     def iter_chapters(self):
         """逐本产出 ``(uid, 章行列表)``，内存只占一本书；首行之前坏库会自愈一次。"""
 

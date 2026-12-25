@@ -4,11 +4,14 @@
 #include "portalfilepicker.h"
 #include "secretstore.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +25,8 @@
 #include <functional>
 
 namespace {
+
+bool s_webEngineAvailable = false;
 
 QString defaultConfigPath() {
     const QString cfgBase = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
@@ -69,6 +74,57 @@ QString findInstalledAppBase() {
     return {};
 }
 
+QString firstInstalledFont(const QStringList &candidates, const QStringList &installed) {
+    for (const QString &cand : candidates) {
+        if (installed.contains(cand, Qt::CaseInsensitive))
+            return cand;
+    }
+    return {};
+}
+
+QVariantList detectChineseFontOptions() {
+    const QStringList installed = QFontDatabase::families();
+    QVariantList out;
+    struct FontSpec {
+        const char *label;
+        QStringList candidates;
+    };
+    const QList<FontSpec> specs{
+        {"宋体", {QStringLiteral("Noto Serif CJK SC"), QStringLiteral("Source Han Serif SC"),
+                  QStringLiteral("Songti SC"), QStringLiteral("AR PL UMing CN")}},
+        {"黑体", {QStringLiteral("Noto Sans CJK SC"), QStringLiteral("Source Han Sans SC"),
+                  QStringLiteral("WenQuanYi Micro Hei"), QStringLiteral("PingFang SC")}},
+        {"楷体", {QStringLiteral("LXGW WenKai"), QStringLiteral("LXGW WenKai Screen"),
+                  QStringLiteral("Kaiti SC"), QStringLiteral("AR PL UKai CN"),
+                  QStringLiteral("FZKai-Z03")}},
+        {"等宽", {QStringLiteral("Noto Sans Mono CJK SC"), QStringLiteral("Sarasa Mono SC"),
+                  QStringLiteral("WenQuanYi Zen Hei Mono")}},
+    };
+    for (const auto &spec : specs) {
+        const QString hit = firstInstalledFont(spec.candidates, installed);
+        if (!hit.isEmpty()) {
+            out.append(QVariantMap{
+                {QStringLiteral("label"), QString::fromUtf8(spec.label)},
+                {QStringLiteral("family"), hit},
+            });
+        }
+    }
+    if (out.isEmpty()) {
+        out.append(QVariantMap{
+            {QStringLiteral("label"), QStringLiteral("默认")},
+            {QStringLiteral("family"), QString()},
+        });
+    }
+    return out;
+}
+
+QString normalizeLineHeightMode(const QString &raw) {
+    const QString m = raw.trimmed().toLower();
+    if (m == QLatin1String("compact") || m == QLatin1String("relaxed"))
+        return m;
+    return QStringLiteral("normal");
+}
+
 } // namespace
 
 Backend::Backend(const QString &configPath, FilePicker *picker, QObject *parent)
@@ -89,7 +145,11 @@ Backend::Backend(const QString &configPath, FilePicker *picker, QObject *parent)
     });
     connect(m_picker, &FilePicker::filesChosen, this, &Backend::onFilesChosen);
     connect(m_picker, &FilePicker::failed, this, &Backend::onPickerFailed);
+    m_readerFontOptions = detectChineseFontOptions();
+    m_readerFontFamily = m_readerFontOptions.first().toMap().value(QStringLiteral("family")).toString();
     loadConfig();
+    if (m_readerFontFamily.isEmpty())
+        m_readerFontFamily = m_readerFontOptions.first().toMap().value(QStringLiteral("family")).toString();
     m_hasApiKey = m_secrets->hasSecret(secretSlot());
 }
 
@@ -122,6 +182,95 @@ void Backend::showToast(const QString &message, bool isError) {
     emitToast(message, isError);
 }
 
+void Backend::setWebEngineAvailable(bool available) {
+    s_webEngineAvailable = available;
+}
+
+bool Backend::webEngineAvailable() const {
+    return s_webEngineAvailable;
+}
+
+double Backend::readerLineHeight() const {
+    if (m_readerLineHeightMode == QLatin1String("compact"))
+        return 1.60;
+    if (m_readerLineHeightMode == QLatin1String("relaxed"))
+        return 2.10;
+    return 1.85;
+}
+
+void Backend::setReaderFontFamily(const QString &family) {
+    const QString clean = family.trimmed();
+    QString resolved;
+    for (const QVariant &v : m_readerFontOptions) {
+        const QString f = v.toMap().value(QStringLiteral("family")).toString();
+        if (f.compare(clean, Qt::CaseInsensitive) == 0) {
+            resolved = f;
+            break;
+        }
+    }
+    if (resolved.isEmpty() && !m_readerFontOptions.isEmpty())
+        resolved = m_readerFontOptions.first().toMap().value(QStringLiteral("family")).toString();
+    if (m_readerFontFamily == resolved)
+        return;
+    m_readerFontFamily = resolved;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::setReaderFontSize(int size) {
+    const int clamped = qBound(13, size, 24);
+    if (m_readerFontSize == clamped)
+        return;
+    m_readerFontSize = clamped;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::setReaderLineHeightMode(const QString &mode) {
+    const QString norm = normalizeLineHeightMode(mode);
+    if (m_readerLineHeightMode == norm)
+        return;
+    m_readerLineHeightMode = norm;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::stepReaderFontSize(int delta) {
+    setReaderFontSize(m_readerFontSize + delta);
+}
+
+void Backend::copyText(const QString &text) {
+    if (text.isEmpty())
+        return;
+    if (auto *cb = QGuiApplication::clipboard()) {
+        cb->setText(text);
+        emitToast(QStringLiteral("已复制到剪贴板"));
+    }
+}
+
+void Backend::resetReaderPrefs() {
+    const QString defaultFamily = m_readerFontOptions.isEmpty()
+                                      ? QString()
+                                      : m_readerFontOptions.first().toMap().value(QStringLiteral("family")).toString();
+    bool changed = false;
+    if (m_readerFontFamily != defaultFamily) {
+        m_readerFontFamily = defaultFamily;
+        changed = true;
+    }
+    if (m_readerFontSize != 16) {
+        m_readerFontSize = 16;
+        changed = true;
+    }
+    if (m_readerLineHeightMode != QLatin1String("normal")) {
+        m_readerLineHeightMode = QStringLiteral("normal");
+        changed = true;
+    }
+    if (changed) {
+        saveConfig();
+        emit readerPrefsChanged();
+    }
+}
+
 void Backend::openBookInReader(const QString &uid, int chapterNum) {
     const QString cleanUid = uid.trimmed();
     if (cleanUid.isEmpty())
@@ -143,19 +292,40 @@ void Backend::ensureAppUrl(const QString &key,
             done(false, {}, QStringLiteral("后端网关尚未就绪"));
         return;
     }
+    const QString cached = m_appUrls.value(key).toString();
+    if (m_startedApps.contains(key) && !cached.isEmpty()) {
+        if (done)
+            done(true, cached, {});
+        return;
+    }
+    if (m_ensuringApps.contains(key)) {
+        if (done)
+            m_ensuringApps[key].append(std::move(done));
+        return;
+    }
+    auto &waiters = m_ensuringApps[key];
+    if (done)
+        waiters.append(std::move(done));
     requestJson(QStringLiteral("POST"), QStringLiteral("/_desktop/ensure/") + key, {},
-                [this, key, done = std::move(done)](bool ok, int, const QVariantMap &data) {
+                [this, key](bool ok, int, const QVariantMap &data) {
+                    const auto callbacks = m_ensuringApps.take(key);
                     if (!ok) {
                         const QString err = data.value(QStringLiteral("error")).toString();
-                        if (done)
-                            done(false, {}, err.isEmpty() ? QStringLiteral("启动模块失败") : err);
+                        const QString msg = err.isEmpty() ? QStringLiteral("启动模块失败") : err;
+                        for (const auto &cb : callbacks) {
+                            if (cb)
+                                cb(false, {}, msg);
+                        }
                         return;
                     }
                     const QString url = data.value(QStringLiteral("url")).toString();
+                    m_startedApps.insert(key);
                     m_appUrls.insert(key, url);
                     emit appUrlReady(key, url);
-                    if (done)
-                        done(true, url, {});
+                    for (const auto &cb : callbacks) {
+                        if (cb)
+                            cb(true, url, {});
+                    }
                 });
 }
 
@@ -232,6 +402,20 @@ bool Backend::loadConfig() {
     const QJsonObject obj = doc.object();
     m_currentWorkspace = obj.value(QStringLiteral("currentWorkspace")).toString();
     m_sidebarCollapsed = obj.value(QStringLiteral("sidebarCollapsed")).toBool(false);
+    if (obj.contains(QStringLiteral("readerFontSize")))
+        m_readerFontSize = qBound(13, obj.value(QStringLiteral("readerFontSize")).toInt(16), 24);
+    if (obj.contains(QStringLiteral("readerLineHeightMode")))
+        m_readerLineHeightMode = normalizeLineHeightMode(obj.value(QStringLiteral("readerLineHeightMode")).toString());
+    if (obj.contains(QStringLiteral("readerFontFamily"))) {
+        const QString savedFamily = obj.value(QStringLiteral("readerFontFamily")).toString().trimmed();
+        for (const QVariant &v : m_readerFontOptions) {
+            const QString f = v.toMap().value(QStringLiteral("family")).toString();
+            if (!savedFamily.isEmpty() && f.compare(savedFamily, Qt::CaseInsensitive) == 0) {
+                m_readerFontFamily = f;
+                break;
+            }
+        }
+    }
     m_recentWorkspaces.clear();
     for (const QJsonValue &v : obj.value(QStringLiteral("recentWorkspaces")).toArray()) {
         const QString p = v.toString();
@@ -251,6 +435,9 @@ bool Backend::saveConfig() const {
     QJsonObject obj;
     obj.insert(QStringLiteral("currentWorkspace"), m_currentWorkspace);
     obj.insert(QStringLiteral("sidebarCollapsed"), m_sidebarCollapsed);
+    obj.insert(QStringLiteral("readerFontFamily"), m_readerFontFamily);
+    obj.insert(QStringLiteral("readerFontSize"), m_readerFontSize);
+    obj.insert(QStringLiteral("readerLineHeightMode"), m_readerLineHeightMode);
     QJsonArray rec;
     for (int i = 0; i < m_recentWorkspaces.size() && i < 8; ++i)
         rec.append(m_recentWorkspaces.at(i));
@@ -317,6 +504,8 @@ void Backend::launchGateway(const QString &workspace) {
     m_controlUrl.clear();
     m_stdoutBuf.clear();
     m_appUrls.clear();
+    m_startedApps.clear();
+    m_ensuringApps.clear();
     m_activeWebUrl.clear();
     m_errorMessage.clear();
     m_controlToken = QUuid::createUuid().toString(QUuid::Id128);
@@ -391,6 +580,12 @@ void Backend::onGatewayStdout() {
         if (obj.value(QStringLiteral("event")).toString() == QLatin1String("ready")) {
             m_controlUrl = obj.value(QStringLiteral("control_url")).toString();
             m_appUrls = obj.value(QStringLiteral("urls")).toObject().toVariantMap();
+            m_startedApps.clear();
+            for (const QJsonValue &v : obj.value(QStringLiteral("started")).toArray()) {
+                const QString k = v.toString();
+                if (!k.isEmpty())
+                    m_startedApps.insert(k);
+            }
             m_gatewayReady = true;
             m_statusMessage = isValidWorkspace(m_currentWorkspace) ? QStringLiteral("就绪")
                                                                    : QStringLiteral("请先创建或打开书库");
@@ -419,6 +614,8 @@ void Backend::onGatewayFinished(int exitCode, QProcess::ExitStatus status) {
         return;
     m_gatewayReady = false;
     m_busy = false;
+    m_startedApps.clear();
+    m_ensuringApps.clear();
     const QString stderrText = QString::fromUtf8(m_gateway.readAllStandardError()).trimmed();
     m_errorMessage = QStringLiteral("后端网关已退出（code=%1, status=%2）%3")
                          .arg(exitCode)
@@ -507,7 +704,8 @@ void Backend::switchTab(const QString &tab, const QString &relPath) {
             m_pendingWebPath = relPath;
             return;
         }
-        ensureWebApp(cleanTab, relPath);
+        // Native tabs lazily call Backend::ensureAppUrl() on activation; avoid duplicate ensureWebApp storms.
+        return;
     }
 }
 
@@ -529,6 +727,7 @@ void Backend::ensureWebApp(const QString &tab, const QString &relPath) {
                     const QString rel = relPath.startsWith('/') ? relPath : QStringLiteral("/") + relPath;
                     if (m_activeTab == tab)
                         m_activeWebUrl = base + rel;
+                    m_startedApps.insert(tab);
                     m_appUrls.insert(tab, base);
                     m_statusMessage = QStringLiteral("就绪");
                     emit stateChanged();

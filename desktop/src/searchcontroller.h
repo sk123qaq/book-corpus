@@ -20,7 +20,6 @@ class Backend;
 class SearchController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString searchBaseUrl READ searchBaseUrl NOTIFY stateChanged)
-    Q_PROPERTY(bool webFallback READ webFallback WRITE setWebFallback NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
     Q_PROPERTY(bool streaming READ streaming NOTIFY stateChanged)
     Q_PROPERTY(QString thinkingLevel READ thinkingLevel WRITE setThinkingLevel NOTIFY stateChanged)
@@ -34,6 +33,19 @@ class SearchController : public QObject {
     Q_PROPERTY(QVariantList activeCards READ activeCards NOTIFY sessionChanged)
     Q_PROPERTY(QVariantList activeCitations READ activeCitations NOTIFY sessionChanged)
     Q_PROPERTY(QString activeAnswerText READ activeAnswerText NOTIFY streamChanged)
+    Q_PROPERTY(QVariantList bookChoices READ bookChoices NOTIFY sessionChanged)
+    Q_PROPERTY(int chosenBookCount READ chosenBookCount NOTIFY sessionChanged)
+    Q_PROPERTY(int answerBookCount READ answerBookCount NOTIFY sessionChanged)
+    Q_PROPERTY(bool booksStale READ booksStale NOTIFY sessionChanged)
+    Q_PROPERTY(bool relatedMode READ relatedMode NOTIFY sessionChanged)
+    Q_PROPERTY(double relatedThreshold READ relatedThreshold WRITE setRelatedThresholdValue NOTIFY sessionChanged)
+    Q_PROPERTY(QVariantList relatedQualified READ relatedQualified NOTIFY sessionChanged)
+    Q_PROPERTY(QVariantList relatedBelow READ relatedBelow NOTIFY sessionChanged)
+    Q_PROPERTY(QString relatedSummary READ relatedSummary NOTIFY sessionChanged)
+    Q_PROPERTY(QString relatedExcludeText READ relatedExcludeText NOTIFY sessionChanged)
+    Q_PROPERTY(int relatedRecoveryPct READ relatedRecoveryPct NOTIFY sessionChanged)
+    Q_PROPERTY(int relatedChosenCount READ relatedChosenCount NOTIFY sessionChanged)
+    Q_PROPERTY(bool relatedBooksStale READ relatedBooksStale NOTIFY sessionChanged)
     Q_PROPERTY(QString streamStatus READ streamStatus NOTIFY streamChanged)
     Q_PROPERTY(QString streamThinking READ streamThinking NOTIFY streamChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY stateChanged)
@@ -43,7 +55,6 @@ public:
     ~SearchController() override;
 
     QString searchBaseUrl() const { return m_baseUrl; }
-    bool webFallback() const { return m_webFallback; }
     bool running() const { return m_running; }
     bool streaming() const { return m_streaming; }
     QString thinkingLevel() const { return m_thinkingLevel; }
@@ -57,14 +68,27 @@ public:
     QVariantList activeCards() const;
     QVariantList activeCitations() const;
     QString activeAnswerText() const;
+    QVariantList bookChoices() const;
+    int chosenBookCount() const;
+    int answerBookCount() const;
+    bool booksStale() const;
+    bool relatedMode() const;
+    double relatedThreshold() const;
+    QVariantList relatedQualified() const;
+    QVariantList relatedBelow() const;
+    QString relatedSummary() const;
+    QString relatedExcludeText() const;
+    int relatedRecoveryPct() const;
+    int relatedChosenCount() const;
+    bool relatedBooksStale() const;
     QString streamStatus() const { return m_streamStatus; }
     QString streamThinking() const { return m_streamThinking; }
     QString lastError() const { return m_lastError; }
 
-    void setWebFallback(bool fallback);
     void setThinkingLevel(const QString &level);
     void setSessionQuery(const QString &query);
     void setSelectedTurnIndex(int index);
+    void setRelatedThresholdValue(double value);
 
     Q_INVOKABLE void activate();
     Q_INVOKABLE void refreshSessions();
@@ -77,12 +101,29 @@ public:
     Q_INVOKABLE void openCitation(const QVariantMap &citation);
     Q_INVOKABLE void openBookCard(const QVariantMap &card);
     Q_INVOKABLE void exportCurrentSession();
+    Q_INVOKABLE void toggleBookChoice(const QString &sourceKey);
+    Q_INVOKABLE void toggleAllBooks();
+    Q_INVOKABLE void reanswerWithChosen();
+    Q_INVOKABLE void setRelatedThreshold(int pct);
+    Q_INVOKABLE void toggleRelatedPick(const QString &uid);
+    Q_INVOKABLE void lowerRelatedThresholdToMax();
+    Q_INVOKABLE void startRelated(const QVariantMap &citation);
 
     // Pure helpers exposed for unit tests.
+    static QString normalizeThinkingLevel(const QString &level);
+    static QString backendThinkingLevel(const QString &level);
     static QVariantList extractSseEvents(QByteArray &buffer);
     static QVariantList extractCardsFromTurn(const QVariantMap &turn);
     static QVariantMap extractAnswerFromDoneEvent(const QVariantMap &event);
     static QVariantMap buildTurnFromRunResponse(const QVariantMap &data);
+    static QString sourceKeyOf(const QVariantMap &src);
+    static QVariantList sourcesFromFocus(const QVariantMap &trace);
+    static QVariantList sourcesFromResult(const QVariantMap &trace);
+    static QVariantList cardSourcesFromTrace(const QVariantMap &trace);
+    static QVariantList defaultSourcesForTrace(const QVariantMap &trace);
+    static QVariantList bookChoicesForTurn(const QVariantMap &turn);
+    static QVariantList relatedCandidatesForTrace(const QVariantMap &trace);
+    static QVariantMap normalizeTurnSources(QVariantMap turn);
 
 signals:
     void stateChanged();
@@ -95,13 +136,14 @@ private:
     void withBase(std::function<void(const QString &baseUrl)> fn);
     void rebuildFilteredSessions();
     void loadSessionInternal(const QString &sessionId, bool autoAnswer, const QVariantMap &fallbackTurn = {});
-    void startAnswerStream(const QVariantMap &turn, bool fresh, bool resume);
+    void startAnswerStream(const QVariantMap &turn, bool fresh, bool resume,
+                           const QVariantList &sourcesOverride = {}, const QString &questionOverride = {});
+    void runQuery(const QString &question, const QVariantMap &extraBody, bool related);
     void handleSseEvent(const QVariantMap &event);
     void abortActiveStream();
 
     Backend *m_backend = nullptr;
     QString m_baseUrl;
-    bool m_webFallback = false;
     bool m_running = false;
     bool m_streaming = false;
     QString m_thinkingLevel = QStringLiteral("low");

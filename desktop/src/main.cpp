@@ -40,6 +40,7 @@ int main(int argc, char *argv[]) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
     } else if (qEnvironmentVariable("QT_QPA_PLATFORM") != QLatin1String("offscreen")) {
         QtWebEngineQuick::initialize();
+        Backend::setWebEngineAvailable(true);
     }
 
     QGuiApplication app(argc, argv);

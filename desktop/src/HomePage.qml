@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Item {
@@ -11,6 +10,7 @@ Item {
     readonly property var ov: backend.overview
     readonly property var latest: ov.latest_issue || null
     readonly property var recentBooks: ov.recent_books || []
+    readonly property string serif: "Noto Serif CJK SC"
 
     function issueTitle(item) {
         if (!item) return "还没有生成日课"
@@ -24,7 +24,7 @@ Item {
     }
 
     function issueSummary(item) {
-        if (!item) return "运行 book-corpus daily 后，每天会从书库挑出一章做成一页夹页。"
+        if (!item) return "运行日课任务后，每天会从书库挑出一章做成一页夹页。"
         if (item.quote && typeof item.quote === "object" && item.quote.text) return "「" + item.quote.text + "」"
         if (Array.isArray(item.body) && item.body.length > 0) return String(item.body[0])
         return item.summary || item.excerpt || (typeof item.body === "string" ? item.body : "") || "打开往期日课查看全文与原文摘录。"
@@ -43,44 +43,61 @@ Item {
         return String(num)
     }
 
+    function tintBg(kind) {
+        if (kind === "rose") return theme.light ? Qt.rgba(0.843, 0.510, 0.494, 0.17) : Qt.rgba(0.843, 0.510, 0.494, 0.24)
+        if (kind === "gold") return theme.light ? Qt.rgba(0.918, 0.616, 0.204, 0.18) : Qt.rgba(0.918, 0.616, 0.204, 0.24)
+        if (kind === "iris") return theme.light ? Qt.rgba(0.565, 0.478, 0.663, 0.18) : Qt.rgba(0.565, 0.478, 0.663, 0.24)
+        return Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.15 : 0.24)
+    }
+
+    function tintFg(kind) {
+        if (kind === "rose") return theme.light ? "#a85a56" : "#e5a3a0"
+        if (kind === "gold") return theme.light ? "#8f5a10" : "#f2c179"
+        if (kind === "iris") return theme.light ? "#6e558a" : "#c7b2e0"
+        return theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+    }
+
     Flickable {
         anchors.fill: parent
         contentWidth: width
-        contentHeight: mainCol.implicitHeight + 64
+        contentHeight: mainCol.implicitHeight + 48
         clip: true
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {
             id: mainCol
-            width: Math.min(parent.width - 64, 1080)
+            width: Math.min(parent.width - 56, 1120)
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.top: parent.top
-            anchors.topMargin: 32
-            spacing: 24
+            anchors.topMargin: 14
+            spacing: 13
 
             // Hero greeting row
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 16
+                spacing: 24
 
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: 8
+
+                    GlassChip {
+                        text: ov.today ? (ov.today.replace(/-/g, ".") + (ov.weekday ? (" · " + ov.weekday) : "")) : "个人书库工作台"
+                        variant: "accent"
+                        showDot: true
+                        chipHeight: 24
+                    }
 
                     Label {
-                        text: (ov.today ? (ov.today + " · " + (ov.weekday || "")) : "个人书库工作台")
-                        font.pixelSize: Math.max(11, theme.fontSize - 2)
-                        color: theme.accent
-                        font.weight: Font.DemiBold
-                    }
-                    Label {
                         text: ov.workspace_name ? ("今天读哪一页，" + ov.workspace_name) : "欢迎使用书库"
-                        font.pixelSize: theme.fontSize + 15
-                        font.bold: true
+                        font.family: root.serif
+                        font.pixelSize: theme.fontSize + 19
+                        font.weight: Font.Bold
                         color: theme.foreground
                         wrapMode: Text.Wrap
                         Layout.fillWidth: true
                     }
+
                     Label {
                         text: backend.needsWizard
                               ? "先创建一个空书库或打开已有目录，拖入 EPUB / PDF / DOCX 即可开始。"
@@ -93,170 +110,186 @@ Item {
                 }
 
                 RowLayout {
-                    spacing: 8
-                    Button {
-                        id: searchCta
+                    Layout.alignment: Qt.AlignBottom
+                    Layout.bottomMargin: 4
+                    spacing: 10
+
+                    PillButton {
                         text: "找一段"
-                        implicitHeight: 36
-                        leftPadding: 18
-                        rightPadding: 18
-                        background: Rectangle {
-                            radius: Math.min(8, Math.max(theme.radius, 4))
-                            color: searchCta.pressed ? Qt.darker(theme.accent, 1.15)
-                                 : (searchCta.hovered ? Qt.lighter(theme.accent, 1.08) : theme.accent)
-                        }
-                        contentItem: Label {
-                            text: searchCta.text
-                            color: theme.accentForeground
-                            font.pixelSize: theme.fontSize
-                            font.weight: Font.DemiBold
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
+                        variant: "primary"
+                        horizontalPadding: 22
                         onClicked: backend.switchTab("search")
                     }
-                    Button {
-                        id: readCta
+                    PillButton {
                         text: "翻开书"
-                        implicitHeight: 36
-                        leftPadding: 18
-                        rightPadding: 18
-                        background: Rectangle {
-                            radius: Math.min(8, Math.max(theme.radius, 4))
-                            color: readCta.hovered ? theme.surfaceAlt : theme.surface
-                            border.color: theme.border
-                            border.width: 1
-                        }
-                        contentItem: Label {
-                            text: readCta.text
-                            color: theme.foreground
-                            font.pixelSize: theme.fontSize
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                        }
+                        variant: "ghost"
+                        horizontalPadding: 22
                         onClicked: backend.switchTab("reading")
                     }
                 }
             }
 
-            // Key stat tiles
+            // 4 glass stat tiles
             GridLayout {
                 Layout.fillWidth: true
-                columns: width < 680 ? 2 : 4
-                columnSpacing: 14
-                rowSpacing: 14
+                columns: width < 720 ? 2 : 4
+                columnSpacing: 15
+                rowSpacing: 15
 
                 Repeater {
                     model: [
-                        { label: "可读藏书", value: root.formatNumber(ov.readable), unit: "本", hint: "已拆章可检索正文" },
-                        { label: "累计章节", value: root.formatNumber(ov.chapters), unit: "章", hint: "Markdown 结构化章" },
-                        { label: "正文体量", value: root.formatChars(ov.chars), unit: "字", hint: "全库可引证文本" },
-                        { label: "往期日课", value: root.formatNumber(ov.issue_count), unit: "期", hint: ov.daily_is_today ? "今日已更新" : "点击浏览归档" }
+                        { label: "可读藏书", value: root.formatNumber(ov.readable), unit: "本", hint: "已拆章可检索正文", icon: "bookOpen", tint: "teal" },
+                        { label: "累计章节", value: root.formatNumber(ov.chapters), unit: "章", hint: "Markdown 结构化章", icon: "layers", tint: "rose" },
+                        { label: "正文体量", value: root.formatChars(ov.chars), unit: "字", hint: "全库可引证文本", icon: "type", tint: "gold" },
+                        { label: "往期日课", value: root.formatNumber(ov.issue_count), unit: "期", hint: ov.daily_is_today ? "今日已更新" : "点击浏览归档", icon: "calendar", tint: "iris" }
                     ]
 
-                    delegate: Rectangle {
+                    delegate: GlassCard {
                         required property var modelData
                         Layout.fillWidth: true
-                        implicitHeight: statInner.implicitHeight + 32
-                        radius: Math.min(10, Math.max(theme.radius, 6))
-                        color: theme.surface
-                        border.color: theme.border
-                        border.width: 1
+                        implicitHeight: statInner.implicitHeight + 24
+                        cardRadius: 18
+                        hovered: stMa.containsMouse
 
                         ColumnLayout {
                             id: statInner
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.margins: 18
+                            anchors.leftMargin: 18
+                            anchors.rightMargin: 18
                             spacing: 6
 
-                            Label {
-                                text: modelData.label
-                                font.pixelSize: Math.max(11, theme.fontSize - 2)
-                                color: theme.muted
-                            }
                             RowLayout {
-                                spacing: 4
+                                Layout.fillWidth: true
+                                Label {
+                                    text: modelData.label
+                                    font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                    color: theme.muted
+                                    Layout.fillWidth: true
+                                }
+                                Rectangle {
+                                    width: 28
+                                    height: 28
+                                    radius: 14
+                                    color: root.tintBg(modelData.tint)
+                                    AppIcon {
+                                        anchors.centerIn: parent
+                                        name: modelData.icon
+                                        iconSize: 14
+                                        iconColor: root.tintFg(modelData.tint)
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                spacing: 5
                                 Label {
                                     text: modelData.value
-                                    font.pixelSize: theme.fontSize + 13
-                                    font.bold: true
+                                    font.pixelSize: theme.fontSize + 15
+                                    font.weight: Font.Bold
                                     color: theme.foreground
                                 }
                                 Label {
                                     text: modelData.unit
-                                    font.pixelSize: theme.fontSize - 1
+                                    font.pixelSize: Math.max(11, theme.fontSize - 1)
                                     color: theme.muted
                                     Layout.alignment: Qt.AlignBottom
                                     Layout.bottomMargin: 3
                                 }
                             }
+
                             Label {
                                 text: modelData.hint
-                                font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                font.pixelSize: Math.max(10, theme.fontSize - 2)
                                 color: theme.muted
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
                         }
+
+                        MouseArea {
+                            id: stMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            acceptedButtons: modelData.icon === "calendar" ? Qt.LeftButton : Qt.NoButton
+                            cursorShape: modelData.icon === "calendar" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: if (modelData.icon === "calendar") backend.switchTab("daily")
+                        }
                     }
                 }
             }
 
-            // Today's daily card + Quick actions
+            // Equal-height split: Daily card + Quick actions
             GridLayout {
                 Layout.fillWidth: true
-                columns: width < 780 ? 1 : 3
+                columns: width < 820 ? 1 : 2
                 columnSpacing: 16
                 rowSpacing: 16
 
-                Rectangle {
-                    Layout.columnSpan: width < 780 ? 1 : 2
+                GlassCard {
                     Layout.fillWidth: true
-                    implicitHeight: dailyCol.implicitHeight + 44
-                    radius: Math.min(12, Math.max(theme.radius, 6))
-                    color: theme.surface
-                    border.color: theme.border
-                    border.width: 1
+                    Layout.fillHeight: true
+                    implicitHeight: Math.max(dailyCol.implicitHeight + 36, 194)
+                    cardRadius: 20
+
+                    // Soft corner glow
+                    SoftGlow {
+                        anchors.fill: parent
+                        glowColor: theme.accent
+                        glowAlpha: theme.light ? 0.16 : 0.20
+                        centerX: 0.92
+                        centerY: -0.10
+                        radiusPx: 230
+                    }
+                    SoftGlow {
+                        anchors.fill: parent
+                        glowColor: theme.colors.cyan || "#d7827e"
+                        glowAlpha: theme.light ? 0.12 : 0.14
+                        centerX: 0.08
+                        centerY: 1.15
+                        radiusPx: 200
+                    }
 
                     ColumnLayout {
                         id: dailyCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 22
+                        anchors.fill: parent
+                        anchors.leftMargin: 24
+                        anchors.rightMargin: 24
+                        anchors.topMargin: 22
+                        anchors.bottomMargin: 20
                         spacing: 10
 
                         RowLayout {
                             Layout.fillWidth: true
-                            Label {
+                            GlassChip {
                                 text: ov.daily_is_today ? "今日夹页 · 日课" : "最近一期 · 日课"
-                                font.pixelSize: Math.max(11, theme.fontSize - 2)
-                                font.weight: Font.DemiBold
-                                color: theme.accent
+                                variant: "accent"
+                                chipHeight: 24
                             }
                             Item { Layout.fillWidth: true }
-                            Label {
+                            GlassChip {
                                 visible: root.latest !== null
                                 text: root.latest ? (root.latest.date || "") : ""
-                                font.pixelSize: Math.max(11, theme.fontSize - 2)
-                                color: theme.muted
+                                variant: "neutral"
+                                chipHeight: 22
                             }
                         }
 
                         Label {
                             text: root.issueTitle(root.latest)
-                            font.pixelSize: theme.fontSize + 7
-                            font.bold: true
+                            font.pixelSize: theme.fontSize + 12
+                            font.weight: Font.Bold
                             color: theme.foreground
                             wrapMode: Text.Wrap
                             Layout.fillWidth: true
+                            Layout.topMargin: 2
                         }
 
                         Label {
                             text: root.issueSummary(root.latest)
                             font.pixelSize: theme.fontSize
+                            lineHeight: 1.65
                             color: theme.muted
                             wrapMode: Text.Wrap
                             maximumLineCount: 3
@@ -264,90 +297,120 @@ Item {
                             Layout.fillWidth: true
                         }
 
+                        Item { Layout.fillHeight: true }
+
                         RowLayout {
                             Layout.fillWidth: true
-                            Layout.topMargin: 6
                             spacing: 10
 
                             Label {
                                 readonly property string bt: root.issueBookTitle(root.latest)
                                 visible: bt.length > 0
                                 text: "《" + bt + "》"
-                                font.pixelSize: theme.fontSize - 1
-                                color: theme.foreground
+                                font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                font.weight: Font.Medium
+                                color: theme.muted
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
                             Item { visible: root.issueBookTitle(root.latest).length === 0; Layout.fillWidth: true }
 
-                            Button {
-                                text: "读这一期 →"
-                                flat: true
+                            PillButton {
+                                text: "读这一期"
+                                variant: "primary"
+                                compact: true
+                                trailingIcon: "arrowRight"
+                                horizontalPadding: 15
                                 enabled: root.latest !== null
-                                Material.roundedScale: theme.radius
                                 onClicked: backend.switchTab("daily")
                             }
                         }
                     }
                 }
 
-                Rectangle {
+                GlassCard {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    implicitHeight: actCol.implicitHeight + 40
-                    radius: Math.min(12, Math.max(theme.radius, 6))
-                    color: theme.surface
-                    border.color: theme.border
-                    border.width: 1
+                    implicitHeight: Math.max(actCol.implicitHeight + 36, 210)
+                    cardRadius: 20
 
                     ColumnLayout {
                         id: actCol
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 20
-                        spacing: 10
+                        anchors.fill: parent
+                        anchors.margins: 18
+                        spacing: 9
 
                         Label {
                             text: "快捷操作"
                             font.pixelSize: Math.max(11, theme.fontSize - 2)
                             font.weight: Font.DemiBold
                             color: theme.muted
+                            Layout.leftMargin: 2
                         }
 
                         Repeater {
                             model: [
-                                { title: "导入电子书到收件箱", desc: "EPUB · PDF · MOBI · DOCX", action: "import" },
-                                { title: "打开统一操作台", desc: "入库拆章、人账与移动同步", action: "ops" },
-                                { title: "AI 端点与系统体检", desc: "OpenAI / Anthropic · libsecret", action: "settings" }
+                                { title: "导入电子书到收件箱", desc: "EPUB · PDF · MOBI · DOCX", icon: "upload", action: "import" },
+                                { title: "打开统一操作台", desc: "新书入库、书目分类与维护", icon: "sliders", action: "ops" },
+                                { title: "AI 端点与系统体检", desc: "OpenAI / Anthropic", icon: "sparkles", action: "settings" }
                             ]
 
                             delegate: Rectangle {
                                 required property var modelData
                                 Layout.fillWidth: true
-                                implicitHeight: rowC.implicitHeight + 18
-                                radius: Math.min(8, Math.max(theme.radius, 4))
-                                color: qMa.containsMouse ? theme.surfaceAlt : "transparent"
-                                border.color: theme.border
+                                implicitHeight: 54
+                                radius: 13
+                                color: theme.light
+                                       ? (qMa.containsMouse ? "#fffdfa" : Qt.rgba(1, 0.992, 0.980, 0.72))
+                                       : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, qMa.containsMouse ? 0.90 : 0.62)
                                 border.width: 1
+                                border.color: qMa.containsMouse
+                                              ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.34)
+                                              : (theme.light ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(1, 1, 1, 0.10))
 
-                                ColumnLayout {
-                                    id: rowC
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    anchors.margins: 10
-                                    spacing: 1
-                                    Label {
-                                        text: modelData.title
-                                        font.pixelSize: theme.fontSize - 1
-                                        font.weight: Font.DemiBold
-                                        color: theme.foreground
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 12
+                                    anchors.rightMargin: 12
+                                    spacing: 11
+
+                                    Rectangle {
+                                        width: 30
+                                        height: 30
+                                        radius: 15
+                                        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.16 : 0.24)
+                                        AppIcon {
+                                            anchors.centerIn: parent
+                                            name: modelData.icon
+                                            iconSize: 14
+                                            iconColor: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                                        }
                                     }
-                                    Label {
-                                        text: modelData.desc
-                                        font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                        color: theme.muted
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label {
+                                            text: modelData.title
+                                            font.pixelSize: theme.fontSize
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        Label {
+                                            text: modelData.desc
+                                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                            color: theme.muted
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                    }
+
+                                    AppIcon {
+                                        name: "chevronRight"
+                                        iconSize: 15
+                                        iconColor: qMa.containsMouse ? theme.accent : theme.muted
                                     }
                                 }
 
@@ -368,58 +431,78 @@ Item {
                 }
             }
 
-            // Recent / sample readable books grid
+            // Shelf preview grid
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.topMargin: 2
                 spacing: 12
                 visible: root.recentBooks.length > 0
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 9
                     Label {
                         text: "书架速览"
-                        font.pixelSize: theme.fontSize + 2
-                        font.bold: true
+                        font.pixelSize: theme.fontSize + 4
+                        font.weight: Font.Bold
                         color: theme.foreground
                     }
+                    GlassChip {
+                        text: root.recentBooks.length + " 本"
+                        variant: "accent"
+                        chipHeight: 22
+                    }
                     Item { Layout.fillWidth: true }
-                    Button {
-                        text: "进入完整书架 →"
-                        flat: true
-                        Material.roundedScale: theme.radius
+                    PillButton {
+                        text: "进入完整书架"
+                        variant: "ghost"
+                        compact: true
+                        trailingIcon: "arrowRight"
+                        horizontalPadding: 14
                         onClicked: backend.switchTab("reading")
                     }
                 }
 
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: width < 680 ? 2 : 4
-                    columnSpacing: 14
-                    rowSpacing: 14
+                    columns: width < 720 ? 2 : 4
+                    columnSpacing: 13
+                    rowSpacing: 13
 
                     Repeater {
                         model: root.recentBooks
 
-                        delegate: Rectangle {
+                        delegate: GlassCard {
                             required property var modelData
                             Layout.fillWidth: true
-                            implicitHeight: bkCol.implicitHeight + 28
-                            radius: Math.min(10, Math.max(theme.radius, 5))
-                            color: bMa.containsMouse ? theme.surfaceAlt : theme.surface
-                            border.color: theme.border
-                            border.width: 1
+                            implicitHeight: bkCol.implicitHeight + 22
+                            cardRadius: 16
+                            hovered: bMa.containsMouse
+
+                            // Subtle top accent marker bar
+                            Rectangle {
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.leftMargin: 16
+                                width: bMa.containsMouse ? 56 : 28
+                                height: 3
+                                radius: 2
+                                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, bMa.containsMouse ? 0.95 : 0.55)
+                                Behavior on width { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                            }
 
                             ColumnLayout {
                                 id: bkCol
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
-                                anchors.margins: 14
-                                spacing: 5
+                                anchors.leftMargin: 16
+                                anchors.rightMargin: 16
+                                spacing: 4
 
                                 Label {
                                     text: modelData.title || modelData.uid
-                                    font.pixelSize: theme.fontSize
+                                    font.pixelSize: theme.fontSize + 1
                                     font.weight: Font.DemiBold
                                     color: theme.foreground
                                     elide: Text.ElideRight
@@ -434,8 +517,9 @@ Item {
                                 }
                                 Label {
                                     text: (modelData.chapters || 0) + " 章 · " + root.formatChars(modelData.chars || 0) + " 字"
-                                    font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                    color: theme.accent
+                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                    color: theme.light ? Qt.darker(theme.accent, 1.15) : theme.accent
+                                    Layout.topMargin: 4
                                 }
                             }
 
