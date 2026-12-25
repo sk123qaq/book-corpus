@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS chunk(
   active INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS chunk_book ON chunk(book);
 CREATE INDEX IF NOT EXISTS chunk_active ON chunk(active);
+CREATE INDEX IF NOT EXISTS chunk_book_active ON chunk(book, active);
 """
 
 IMG_ONLY = re.compile(r"^!\[[^\]]*\]\([^)]*\)$")
@@ -555,7 +556,7 @@ class Store:
         deactivated_books = 0
         with self.db:
             for uid in targets:
-                n = self.db.execute("UPDATE chunk SET active=0 WHERE book=? AND active=1", (uid,)).rowcount
+                n = self.db.execute("UPDATE chunk SET active=0 WHERE book=? AND +active=1", (uid,)).rowcount
                 row = self.book_row(uid)
                 if n > 0 or (row and row["status"] != "removed"):
                     deactivated_chunks += max(n, 0)
@@ -995,7 +996,7 @@ def diff_embed(root, db_path=None, server_url=None, check_network=True, disk_sig
             )
         }
         for u in chunk_books - db_live:
-            if con.execute("SELECT 1 FROM chunk WHERE book=? AND active=1 LIMIT 1", (u,)).fetchone():
+            if con.execute("SELECT 1 FROM chunk WHERE book=? AND +active=1 LIMIT 1", (u,)).fetchone():
                 db_live.add(u)
         total_chunks = con.execute("SELECT count(*) FROM chunk").fetchone()[0]
         inactive_chunks = con.execute("SELECT count(*) FROM chunk WHERE active=0").fetchone()[0]

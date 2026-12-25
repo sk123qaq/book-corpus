@@ -736,7 +736,9 @@ def test_auto_audit_refresh_after_writes_and_swr_cache(workspace):
         assert st["audit"]["ran"] is True
         assert st["audit"]["stale"] is False
 
-        # 2) SWR cache window returns cached value immediately while refreshing in background
+        # 2) Fingerprint-validated status cache:
+        #    (a) Matching fingerprint with backdated timestamp skips rescan (zero gen bump)
+        #    (b) Mismatched/cleared fingerprint returns cached immediately and triggers background SWR refresh
         code_s, st_live = _http_json(base + "/api/status")
         assert code_s == 200
         assert st_live["ok"] is True
@@ -744,16 +746,25 @@ def test_auto_audit_refresh_after_writes_and_swr_cache(workspace):
             at_old, val_old = app.status_cache
             app.status_cache = (time.time() - (server.STATUS_TTL + 5.0), val_old)
             gen_before = app.status_gen
+        st_fp_hit = app.status(refresh=False)
+        assert st_fp_hit["ok"] is True
+        with app.status_lock:
+            assert app.status_gen == gen_before
+            assert app.status_cache[0] > at_old - (server.STATUS_TTL + 1.0)
+            at_hit = app.status_cache[0]
+            app.status_cache_fp = None
+            app.status_cache = (time.time() - (server.STATUS_TTL + 5.0), val_old)
         st_swr = app.status(refresh=False)
         assert st_swr["ok"] is True
         deadline = time.time() + 5.0
         while time.time() < deadline:
             with app.status_lock:
-                if app.status_gen > gen_before and not app._swr_running and app.status_cache[0] > at_old:
+                if app.status_gen > gen_before and not app._swr_running and app.status_cache[0] > at_hit:
                     break
             time.sleep(0.02)
         with app.status_lock:
-            assert app.status_cache[0] > at_old
+            assert app.status_gen > gen_before
+            assert app.status_cache[0] > at_hit
 
 
 def test_diff_embed_loose_scan_and_pruned_catalog_audit(workspace):

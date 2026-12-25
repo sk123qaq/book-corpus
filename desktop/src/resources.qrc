@@ -6,12 +6,33 @@
     <file alias="HomePage.qml">HomePage.qml</file>
     <file alias="DailyPage.qml">DailyPage.qml</file>
     <file alias="OpsPage.qml">OpsPage.qml</file>
+    <file alias="OpsOverviewView.qml">OpsOverviewView.qml</file>
+    <file alias="OpsImportView.qml">OpsImportView.qml</file>
+    <file alias="OpsLedgerView.qml">OpsLedgerView.qml</file>
+    <file alias="OpsContentView.qml">OpsContentView.qml</file>
+    <file alias="OpsMaintainView.qml">OpsMaintainView.qml</file>
+    <file alias="OpsMobileView.qml">OpsMobileView.qml</file>
+    <file alias="OpsLogsView.qml">OpsLogsView.qml</file>
     <file alias="ReadingPage.qml">ReadingPage.qml</file>
+    <file alias="ReadingCompanionDock.qml">ReadingCompanionDock.qml</file>
+    <file alias="DiagramWebView.qml">DiagramWebView.qml</file>
+    <file alias="TypographyPopover.qml">TypographyPopover.qml</file>
     <file alias="SearchPage.qml">SearchPage.qml</file>
     <file alias="WebWorkspacePage.qml">WebWorkspacePage.qml</file>
     <file alias="WizardDialog.qml">WizardDialog.qml</file>
     <file alias="SettingsDialog.qml">SettingsDialog.qml</file>
     <file alias="CommandPalette.qml">CommandPalette.qml</file>
     <file alias="ShortcutsOverlay.qml">ShortcutsOverlay.qml</file>
+    <file alias="AppIcon.qml">AppIcon.qml</file>
+    <file alias="GlassCard.qml">GlassCard.qml</file>
+    <file alias="PillButton.qml">PillButton.qml</file>
+    <file alias="GlassChip.qml">GlassChip.qml</file>
+    <file alias="GlassComboBox.qml">GlassComboBox.qml</file>
+    <file alias="GlassInput.qml">GlassInput.qml</file>
+    <file alias="GlassCheckBox.qml">GlassCheckBox.qml</file>
+    <file alias="GlassDialog.qml">GlassDialog.qml</file>
+    <file alias="SegmentedBar.qml">SegmentedBar.qml</file>
+    <file alias="SoftSwitch.qml">SoftSwitch.qml</file>
+    <file alias="SoftGlow.qml">SoftGlow.qml</file>
   </qresource>
 </RCC>

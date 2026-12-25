@@ -86,13 +86,27 @@ def _load_daily_feed(root: Path) -> dict[str, Any]:
     return daily_feed.load_feed(root)
 
 
+_HOME_LIB_LOCK = threading.Lock()
+_HOME_LIB_CACHE: dict[str, Library] = {}
+
+
+def _shared_home_library(root: Path) -> Library:
+    key = str(root.resolve())
+    with _HOME_LIB_LOCK:
+        lib = _HOME_LIB_CACHE.get(key)
+        if lib is None:
+            lib = Library(key)
+            _HOME_LIB_CACHE[key] = lib
+        return lib
+
+
 def _load_home_overview(root: Path) -> dict[str, Any]:
     home_dir = platform_paths.apps_dir() / "home"
     if str(home_dir) not in sys.path:
         sys.path.insert(0, str(home_dir))
     import overview as home_overview
 
-    library = Library(str(root))
+    library = _shared_home_library(root)
     raw_feed = _load_daily_feed(root)
     info = home_overview.build_overview(library, root, feed=raw_feed)
     books = library.books()

@@ -20,7 +20,6 @@ class Backend;
 class SearchController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString searchBaseUrl READ searchBaseUrl NOTIFY stateChanged)
-    Q_PROPERTY(bool webFallback READ webFallback WRITE setWebFallback NOTIFY stateChanged)
     Q_PROPERTY(bool running READ running NOTIFY stateChanged)
     Q_PROPERTY(bool streaming READ streaming NOTIFY stateChanged)
     Q_PROPERTY(QString thinkingLevel READ thinkingLevel WRITE setThinkingLevel NOTIFY stateChanged)
@@ -56,7 +55,6 @@ public:
     ~SearchController() override;
 
     QString searchBaseUrl() const { return m_baseUrl; }
-    bool webFallback() const { return m_webFallback; }
     bool running() const { return m_running; }
     bool streaming() const { return m_streaming; }
     QString thinkingLevel() const { return m_thinkingLevel; }
@@ -87,7 +85,6 @@ public:
     QString streamThinking() const { return m_streamThinking; }
     QString lastError() const { return m_lastError; }
 
-    void setWebFallback(bool fallback);
     void setThinkingLevel(const QString &level);
     void setSessionQuery(const QString &query);
     void setSelectedTurnIndex(int index);
@@ -113,6 +110,8 @@ public:
     Q_INVOKABLE void startRelated(const QVariantMap &citation);
 
     // Pure helpers exposed for unit tests.
+    static QString normalizeThinkingLevel(const QString &level);
+    static QString backendThinkingLevel(const QString &level);
     static QVariantList extractSseEvents(QByteArray &buffer);
     static QVariantList extractCardsFromTurn(const QVariantMap &turn);
     static QVariantMap extractAnswerFromDoneEvent(const QVariantMap &event);
@@ -145,7 +144,6 @@ private:
 
     Backend *m_backend = nullptr;
     QString m_baseUrl;
-    bool m_webFallback = false;
     bool m_running = false;
     bool m_streaming = false;
     QString m_thinkingLevel = QStringLiteral("low");

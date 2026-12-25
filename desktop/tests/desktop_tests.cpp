@@ -2,6 +2,11 @@
 #include <QFile>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>
@@ -166,6 +171,67 @@ private slots:
         QCOMPARE(ledgerStage.value(QStringLiteral("state")).toString(), QStringLiteral("ok"));
         QCOMPARE(ledgerStage.value(QStringLiteral("metric")).toString(), QStringLiteral("1903"));
         QCOMPARE(ledgerStage.value(QStringLiteral("unit")).toString(), QStringLiteral("本"));
+    }
+
+    void opsPartitionPendingBooksSplitsByFormat() {
+        const QVariantList pending{
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0001")}, {QStringLiteral("format"), QStringLiteral("epub")}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0002")}, {QStringLiteral("format"), QStringLiteral("MOBI")}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0003")}, {QStringLiteral("format"), QStringLiteral("txt")}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0004")}, {QStringLiteral("format"), QStringLiteral("docx")}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0005")}, {QStringLiteral("format"), QStringLiteral("pdf")}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0006")}, {QStringLiteral("format"), QStringLiteral("djvu")}},
+        };
+        const QVariantMap parts = OpsController::partitionPendingBooks(pending);
+        QCOMPARE(parts.value(QStringLiteral("ebooks")).toList().size(), 2);
+        QCOMPARE(parts.value(QStringLiteral("docs")).toList().size(), 2);
+        QCOMPARE(parts.value(QStringLiteral("pdfs")).toList().size(), 1);
+        QCOMPARE(parts.value(QStringLiteral("manual")).toList().size(), 1);
+    }
+
+    void opsFilterPdfListSupportsArchiveTagsAndSort() {
+        const QVariantList books{
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0010")}, {QStringLiteral("title"), QStringLiteral("设定集")}, {QStringLiteral("disposition"), QStringLiteral("gallery")}, {QStringLiteral("progress"), QStringLiteral("deferred")}, {QStringLiteral("pages"), 120}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0011")}, {QStringLiteral("title"), QStringLiteral("日文原版")}, {QStringLiteral("disposition"), QStringLiteral("ja")}, {QStringLiteral("progress"), QStringLiteral("deferred")}, {QStringLiteral("pages"), 200}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0012")}, {QStringLiteral("title"), QStringLiteral("历史研究")}, {QStringLiteral("disposition"), QStringLiteral("convert")}, {QStringLiteral("progress"), QStringLiteral("todo")}, {QStringLiteral("pages"), 350}},
+            QVariantMap{{QStringLiteral("uid"), QStringLiteral("B0013")}, {QStringLiteral("title"), QStringLiteral("未分诊PDF")}, {QStringLiteral("disposition"), QStringLiteral("untriaged")}, {QStringLiteral("progress"), QStringLiteral("todo")}, {QStringLiteral("pages"), 80}},
+        };
+        QCOMPARE(OpsController::filterPdfList(books, QStringLiteral("gallery"), QStringLiteral("all"), {}, QStringLiteral("pages")).size(), 1);
+        QCOMPARE(OpsController::filterPdfList(books, QStringLiteral("ja"), QStringLiteral("all"), {}, QStringLiteral("pages")).size(), 1);
+        const QVariantList allDesc = OpsController::filterPdfList(books, QStringLiteral("all"), QStringLiteral("all"), {}, QStringLiteral("pages"));
+        QCOMPARE(allDesc.first().toMap().value(QStringLiteral("uid")).toString(), QStringLiteral("B0012"));
+        const QVariantList allAsc = OpsController::filterPdfList(books, QStringLiteral("all"), QStringLiteral("all"), {}, QStringLiteral("pages-asc"));
+        QCOMPARE(allAsc.first().toMap().value(QStringLiteral("uid")).toString(), QStringLiteral("B0013"));
+        const QVariantList byUid = OpsController::filterPdfList(books, QStringLiteral("all"), QStringLiteral("deferred"), QStringLiteral("日文"), QStringLiteral("uid"));
+        QCOMPARE(byUid.size(), 1);
+        QCOMPARE(byUid.first().toMap().value(QStringLiteral("uid")).toString(), QStringLiteral("B0011"));
+    }
+
+    void opsOpenSectionResolvesWebAliases() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        OpsController ops(&backend);
+
+        ops.openSection(QStringLiteral("inbox"));
+        QCOMPARE(ops.subTab(), QStringLiteral("import"));
+        ops.openSection(QStringLiteral("jobs"));
+        QCOMPARE(ops.subTab(), QStringLiteral("logs"));
+        ops.openSection(QStringLiteral("cold"));
+        QCOMPARE(ops.subTab(), QStringLiteral("ledger"));
+        QCOMPARE(ops.ledgerSubTab(), QStringLiteral("cold"));
+        ops.openSection(QStringLiteral("retire"));
+        QCOMPARE(ops.subTab(), QStringLiteral("ledger"));
+        QCOMPARE(ops.ledgerSubTab(), QStringLiteral("retire"));
+        ops.openSection(QStringLiteral("pdf-list"));
+        QCOMPARE(ops.subTab(), QStringLiteral("split"));
+        QCOMPARE(ops.contentSubTab(), QStringLiteral("pdf"));
+        ops.openSection(QStringLiteral("docs"));
+        QCOMPARE(ops.subTab(), QStringLiteral("split"));
+        QCOMPARE(ops.contentSubTab(), QStringLiteral("docs"));
+        ops.openSection(QStringLiteral("manual"));
+        QCOMPARE(ops.subTab(), QStringLiteral("split"));
+        QCOMPARE(ops.contentSubTab(), QStringLiteral("manual"));
     }
 
     void searchSseParserHandlesIncrementalFrames() {
@@ -348,11 +414,26 @@ private slots:
         QVERIFY(dir.isValid());
         Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
         ReadingController reading(&backend);
+        QVERIFY(!reading.companionPanelOpen());
+        reading.setCompanionPanelOpen(true);
+        QVERIFY(reading.companionPanelOpen());
         QVERIFY(reading.toolEnabled(QStringLiteral("companion_before")));
         reading.toggleTool(QStringLiteral("companion_before"));
         QVERIFY(!reading.toolEnabled(QStringLiteral("companion_before")));
         reading.toggleTool(QStringLiteral("post_custom_tool"));
         QVERIFY(!reading.toolEnabled(QStringLiteral("post_custom_tool")));
+    }
+
+    void searchControllerMapsAllSixThinkingLevels() {
+        for (const QString &lvl : {QStringLiteral("none"), QStringLiteral("low"), QStringLiteral("medium"),
+                                   QStringLiteral("high"), QStringLiteral("xhigh"), QStringLiteral("max")}) {
+            QCOMPARE(SearchController::normalizeThinkingLevel(lvl), lvl);
+        }
+        QCOMPARE(SearchController::normalizeThinkingLevel(QStringLiteral("off")), QStringLiteral("none"));
+        QCOMPARE(SearchController::backendThinkingLevel(QStringLiteral("none")), QStringLiteral("off"));
+        QCOMPARE(SearchController::backendThinkingLevel(QStringLiteral("xhigh")), QStringLiteral("xhigh"));
+        QCOMPARE(SearchController::backendThinkingLevel(QStringLiteral("max")), QStringLiteral("max"));
+        QCOMPARE(SearchController::normalizeThinkingLevel(QStringLiteral("bogus")), QStringLiteral("low"));
     }
 
     void readingControllerBuildsCanonicalChapterUrl() {
@@ -365,6 +446,585 @@ private slots:
         QCOMPARE(ReadingController::chapterUrlFor(QStringLiteral("http://127.0.0.1:8771"), QStringLiteral("B0001"), 0),
                  QString());
         QCOMPARE(ReadingController::chapterUrlFor(QString(), QStringLiteral("B0001"), 1), QString());
+    }
+
+    void readingControllerPostToolCacheAndRun() {
+        // Exact parity with web toolCacheKey(readType, action, blueprint)
+        QCOMPARE(ReadingController::postToolCacheKey(QStringLiteral("history"), QStringLiteral("diagram"),
+                                                     QStringLiteral("relations")),
+                 QStringLiteral("history_diagram_relations"));
+        QCOMPARE(ReadingController::postToolCacheKey(QStringLiteral("literature"), QStringLiteral("extension"),
+                                                     QStringLiteral("imagery")),
+                 QStringLiteral("literature_imagery_imagery"));
+        QCOMPARE(ReadingController::postToolCacheKey(QString(), QStringLiteral("extension"),
+                                                     QStringLiteral("timeline")),
+                 QStringLiteral("social_timeline_timeline"));
+        QCOMPARE(ReadingController::postToolCacheKey(QStringLiteral("  "), QStringLiteral("diagram"),
+                                                     QStringLiteral("decision_tree")),
+                 QStringLiteral("social_diagram_decision_tree"));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        int assistCalls = 0;
+        QString lastAssistAction;
+        QString lastAssistBlueprint;
+        bool lastAssistForce = false;
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray head = raw.left(headerEnd);
+                    const QByteArray body = raw.mid(headerEnd + 4);
+                    const QList<QByteArray> lines = head.split('\n');
+                    const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"ok":true,"book":{"uid":"B0001","title":"甲书"},"chapters":[{"n":1,"title":"第一章"}]})";
+                    } else if (path == "/api/chapter/B0001/1") {
+                        respJson = R"({"ok":true,"chapter":{"n":1,"title":"第一章"},"blocks":[],"reading_profile":{"read_type":"history","name":"历史传记","post_tools":[{"kind":"diagram","key":"relations","label":"人物关系"},{"kind":"extension","key":"timeline","label":"时间轴"}]}})";
+                    } else if (path == "/api/chapter/B0001/1/companion") {
+                        respJson = R"({"ok":true,"companion":{}})";
+                    } else if (path == "/api/chapter/B0001/1/cached-tools") {
+                        respJson = R"({"ok":true,"cached_tools":["history_timeline_timeline"]})";
+                    } else if (path == "/api/assist") {
+                        ++assistCalls;
+                        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+                        lastAssistAction = obj.value(QStringLiteral("action")).toString();
+                        lastAssistBlueprint = obj.value(QStringLiteral("blueprint")).toString();
+                        lastAssistForce = obj.value(QStringLiteral("force")).toBool();
+                        respJson = R"({"ok":true,"cached":false,"content":"## 人物关系\n正文","diagram_html":"<div><svg viewBox='0 0 100 100'></svg></div>","sources":[{"book_title":"甲书","snippet":"原文"}]})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController reading(&backend);
+        reading.openBook(QStringLiteral("B0001"), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.readingProfile().isEmpty()
+                                     && reading.isPostToolCached(QStringLiteral("extension"), QStringLiteral("timeline")),
+                                 2000);
+        QVERIFY(!reading.isPostToolCached(QStringLiteral("diagram"), QStringLiteral("relations")));
+
+        reading.runPostTool(QStringLiteral("diagram"), QStringLiteral("relations"), QStringLiteral("人物关系"), false);
+        QVERIFY(reading.toolRunning());
+        QCOMPARE(reading.activeToolKey(), QStringLiteral("diagram:relations"));
+        QCOMPARE(reading.activeToolLabel(), QStringLiteral("人物关系"));
+
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.toolRunning(), 2000);
+        QCOMPARE(assistCalls, 1);
+        QCOMPARE(lastAssistAction, QStringLiteral("diagram"));
+        QCOMPARE(lastAssistBlueprint, QStringLiteral("relations"));
+        QVERIFY(!lastAssistForce);
+        QVERIFY(reading.toolError().isEmpty());
+        QVERIFY(reading.toolResult().value(QStringLiteral("content")).toString().contains(QStringLiteral("人物关系")));
+        QVERIFY(reading.isPostToolCached(QStringLiteral("diagram"), QStringLiteral("relations")));
+
+        reading.clearToolResult();
+        QVERIFY(!reading.toolRunning());
+        QVERIFY(reading.activeToolKey().isEmpty());
+        QVERIFY(reading.activeToolLabel().isEmpty());
+        QVERIFY(reading.toolResult().isEmpty());
+        QVERIFY(reading.toolError().isEmpty());
+    }
+
+    void opsControllerCoalescesBaseAndSkipsFreshStatus() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        int ensureCalls = 0;
+        int statusCalls = 0;
+        int refreshStatusCalls = 0;
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QList<QByteArray> lines = raw.left(headerEnd).split('\n');
+                    const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/ops") {
+                        ++ensureCalls;
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/status") {
+                        ++statusCalls;
+                        respJson = R"({"ok":true,"status":{"books":10,"books_readable":10,"stats_chapters":100,"library":{"ok":true},"inbox":{"files":0},"ledger":{"rows":10,"stale":false},"views":{"ok":true,"awards":1,"broken":0},"convertible":0,"index":{"ok":true,"chapters":100,"lag_books":0},"audit":{"ran":true,"stale":false,"fail":0,"warn":0}}})";
+                    } else if (path == "/api/status?refresh=1") {
+                        ++refreshStatusCalls;
+                        respJson = R"({"ok":true,"status":{"books":11,"books_readable":11,"stats_chapters":110,"library":{"ok":true},"inbox":{"files":0},"ledger":{"rows":11,"stale":false},"views":{"ok":true,"awards":1,"broken":0},"convertible":0,"index":{"ok":true,"chapters":110,"lag_books":0},"audit":{"ran":true,"stale":false,"fail":0,"warn":0}}})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        OpsController ops(&backend);
+        ops.activate();
+        ops.refreshStatus(false);
+        QTRY_VERIFY_WITH_TIMEOUT(!ops.statusData().isEmpty(), 2000);
+        QCOMPARE(ensureCalls, 1);
+        QCOMPARE(statusCalls, 1);
+
+        // Freshness window: re-entering overview within 20s must not re-fetch /api/status
+        ops.openSection(QStringLiteral("overview"));
+        QTest::qWait(80);
+        QCOMPARE(statusCalls, 1);
+        QCOMPARE(refreshStatusCalls, 0);
+
+        // Explicit force refresh must hit /api/status?refresh=1
+        ops.refreshStatus(true);
+        QTRY_COMPARE_WITH_TIMEOUT(refreshStatusCalls, 1, 2000);
+    }
+
+    void backendEnsureAppUrlStartsLazyAppEvenWhenPreassignedUrlExists() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QHash<QByteArray, int> ensureCounts;
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QList<QByteArray> lines = raw.left(headerEnd).split('\n');
+                    const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+
+                    QByteArray respJson = "{}";
+                    int status = 200;
+                    if (path.startsWith("/_desktop/ensure/")) {
+                        const QByteArray key = path.mid(QByteArray("/_desktop/ensure/").size());
+                        ensureCounts[key] += 1;
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/settings" || path == "/api/sessions" || path == "/api/shelf") {
+                        respJson = R"({"ok":true})";
+                    } else {
+                        status = 404;
+                    }
+                    const QByteArray http = "HTTP/1.1 " + QByteArray::number(status)
+                                            + (status == 200 ? " OK" : " Not Found")
+                                            + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+        // Simulate initial ready event: URLs pre-assigned, zero lazy apps started yet.
+        backend.m_appUrls = {
+            {QStringLiteral("ops"), baseUrl},
+            {QStringLiteral("search"), baseUrl},
+            {QStringLiteral("reading"), baseUrl},
+        };
+
+        auto checkApp = [&](const QString &key, const QString &probePath) {
+            bool done1 = false, ok1 = false;
+            QString url1;
+            backend.ensureAppUrl(key, [&](bool ok, const QString &u, const QString &) {
+                ok1 = ok;
+                url1 = u;
+                done1 = true;
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(done1, 2000);
+            QVERIFY(ok1);
+            QCOMPARE(ensureCounts.value(key.toUtf8()), 1);
+
+            bool probeDone = false, probeOk = false;
+            int probeStatus = 0;
+            backend.httpJson(QStringLiteral("GET"), url1 + probePath, {}, 2000,
+                             [&](bool ok, int st, const QVariantMap &) {
+                                 probeOk = ok;
+                                 probeStatus = st;
+                                 probeDone = true;
+                             });
+            QTRY_VERIFY_WITH_TIMEOUT(probeDone, 2000);
+            QVERIFY(probeOk);
+            QCOMPARE(probeStatus, 200);
+
+            bool done2 = false, ok2 = false;
+            backend.ensureAppUrl(key, [&](bool ok, const QString &, const QString &) {
+                ok2 = ok;
+                done2 = true;
+            });
+            QVERIFY(done2);
+            QVERIFY(ok2);
+            QCOMPARE(ensureCounts.value(key.toUtf8()), 1);
+        };
+
+        checkApp(QStringLiteral("ops"), QStringLiteral("/api/settings"));
+        checkApp(QStringLiteral("search"), QStringLiteral("/api/sessions"));
+        checkApp(QStringLiteral("reading"), QStringLiteral("/api/shelf"));
+    }
+
+    void backendPersistsSharedReaderTypography() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgPath = dir.path() + QStringLiteral("/desktop.json");
+        {
+            Backend b(cfgPath, new FakeFilePicker());
+            QVERIFY(!b.readerFontOptions().isEmpty());
+            QCOMPARE(b.readerFontSize(), 16);
+            QCOMPARE(b.readerLineHeightMode(), QStringLiteral("normal"));
+            QCOMPARE(b.readerLineHeight(), 1.85);
+
+            b.setReaderFontSize(30);
+            QCOMPARE(b.readerFontSize(), 24);
+            b.stepReaderFontSize(-20);
+            QCOMPARE(b.readerFontSize(), 13);
+            b.setReaderFontSize(19);
+            b.setReaderLineHeightMode(QStringLiteral("relaxed"));
+            QCOMPARE(b.readerLineHeight(), 2.10);
+            const QString altFam = b.readerFontOptions().last().toMap().value(QStringLiteral("family")).toString();
+            b.setReaderFontFamily(altFam);
+        }
+        {
+            Backend b2(cfgPath, new FakeFilePicker());
+            QCOMPARE(b2.readerFontSize(), 19);
+            QCOMPARE(b2.readerLineHeightMode(), QStringLiteral("relaxed"));
+            const QString altFam = b2.readerFontOptions().last().toMap().value(QStringLiteral("family")).toString();
+            QCOMPARE(b2.readerFontFamily(), altFam);
+            b2.resetReaderPrefs();
+            QCOMPARE(b2.readerFontSize(), 16);
+            QCOMPARE(b2.readerLineHeightMode(), QStringLiteral("normal"));
+        }
+    }
+
+    void searchControllerReconstructsMarkdownHeadings() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QList<QByteArray> reqLine = raw.left(headerEnd).split('\n').first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/search") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/session?id=s1") {
+                        respJson = QJsonDocument(QJsonObject{
+                            {QStringLiteral("session"), QJsonObject{
+                                {QStringLiteral("id"), QStringLiteral("s1")},
+                                {QStringLiteral("turns"), QJsonArray{QJsonObject{
+                                    {QStringLiteral("question"), QStringLiteral("黑洞")},
+                                    {QStringLiteral("answer"), QJsonObject{
+                                        {QStringLiteral("lead"), QStringLiteral("引言段落。")},
+                                        {QStringLiteral("sections"), QJsonArray{QJsonObject{
+                                            {QStringLiteral("heading"), QStringLiteral("它是怎么形成的")},
+                                            {QStringLiteral("body"), QStringLiteral("恒星坍缩形成。")},
+                                        }}},
+                                        {QStringLiteral("answer"), QStringLiteral("扁平文本不应覆盖结构化标题")},
+                                    }},
+                                }}},
+                            }},
+                        }).toJson(QJsonDocument::Compact);
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        SearchController search(&backend);
+        search.loadSession(QStringLiteral("s1"));
+        QTRY_VERIFY_WITH_TIMEOUT(!search.activeAnswerText().isEmpty(), 2000);
+        QVERIFY(search.activeAnswerText().contains(QStringLiteral("引言段落。")));
+        QVERIFY(search.activeAnswerText().contains(QStringLiteral("### 它是怎么形成的")));
+        QVERIFY(search.activeAnswerText().contains(QStringLiteral("恒星坍缩形成。")));
+    }
+
+    void readingControllerPopulatesTermDefs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QList<QByteArray> reqLine = raw.left(headerEnd).split('\n').first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"book":{"uid":"B0001","title":"万历十五年"},"chapters":[{"n":2,"title":"第二章"}]})";
+                    } else if (path == "/api/chapter/B0001/2") {
+                        respJson = R"({"chapter":{"n":2,"title":"第二章"},"blocks":[],"reading_profile":{"read_type":"history","term_badge":"背景与典故"},"chapter_map":{"terms":[{"term":"申时行","definition":"万历朝内阁首辅"}]}})";
+                    } else if (path == "/api/chapter/B0001/2/companion") {
+                        respJson = R"({"companion":{"concept_terms":["排除词"],"pre":{"glossary":[{"term":"内阁","def":"明代最高政务机构"}]},"during":{"notes":[{"terms":[{"key":"经筵","def":"御前讲学制度","label":"制度词"},{"key":"排除词","def":"不应高亮"}]}]}}})";
+                    } else if (path == "/api/chapter/B0001/2/cached-tools") {
+                        respJson = R"({"cached_tools":[]})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController reading(&backend);
+        reading.openBook(QStringLiteral("B0001"), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(reading.chapterTermDefs().contains(QStringLiteral("经筵"))
+                                     && reading.chapterTermDefs().contains(QStringLiteral("申时行")),
+                                 2000);
+        const QVariantMap jy = reading.chapterTermDefs().value(QStringLiteral("经筵")).toMap();
+        QCOMPARE(jy.value(QStringLiteral("def")).toString(), QStringLiteral("御前讲学制度"));
+        QCOMPARE(jy.value(QStringLiteral("noteIdx")).toInt(), 0);
+        QVERIFY(reading.chapterTermDefs().contains(QStringLiteral("内阁")));
+        QVERIFY(!reading.chapterTermDefs().contains(QStringLiteral("排除词")));
+    }
+
+    void readingControllerToolbarPinsAndSelectionAssist() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QList<QPair<QByteArray, QByteArray>> requests;
+        QByteArray lastAssistBody;
+        QByteArray lastPinBody;
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf]() {
+                    buf->append(sock->readAll());
+                    const int headerEnd = buf->indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray head = buf->left(headerEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : head.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            contentLen = line.mid(15).trimmed().toInt();
+                    }
+                    const QByteArray body = buf->mid(headerEnd + 4);
+                    if (body.size() < contentLen)
+                        return;
+                    const QList<QByteArray> reqLine = head.split('\n').first().trimmed().split(' ');
+                    const QByteArray method = reqLine.size() > 0 ? reqLine.at(0) : QByteArray("GET");
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+                    requests.append({method, path});
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"book":{"uid":"B0001","title":"测试书"},"chapters":[{"n":1,"title":"第一章"}]})";
+                    } else if (path == "/api/chapter/B0001/1") {
+                        respJson = R"({"chapter":{"n":1,"title":"第一章"},"blocks":[{"id":"B01","kind":"paragraph","text":"第一段"},{"id":"B02","kind":"paragraph","text":"第二段"}],"toolbar":[{"action":"explain","label":"说透这句"},{"action":"diagram","label":"图解"},{"action":"ask","label":"问这段"}],"assist_notes":[{"id":"n0","action":"explain","block_ids":["B01"],"content":"已有批注"}],"reading_profile":{"read_type":"history"},"chapter_map":{}})";
+                    } else if (path == "/api/chapter/B0001/1/companion") {
+                        respJson = R"({"companion":{}})";
+                    } else if (path == "/api/chapter/B0001/1/cached-tools") {
+                        respJson = R"({"cached_tools":[]})";
+                    } else if (method == "POST" && path == "/api/assist") {
+                        lastAssistBody = body;
+                        const QJsonObject reqObj = QJsonDocument::fromJson(body).object();
+                        QJsonObject resp{
+                            {QStringLiteral("action"), reqObj.value(QStringLiteral("action"))},
+                            {QStringLiteral("scope"), reqObj.value(QStringLiteral("scope"))},
+                            {QStringLiteral("block_ids"), reqObj.value(QStringLiteral("block_ids"))},
+                            {QStringLiteral("selected_text"), reqObj.value(QStringLiteral("selected_text"))},
+                            {QStringLiteral("question"), reqObj.value(QStringLiteral("question"))},
+                            {QStringLiteral("content"), QStringLiteral("这是解读结果")},
+                        };
+                        respJson = QJsonDocument(resp).toJson(QJsonDocument::Compact);
+                    } else if (method == "POST" && path == "/api/assist/pin") {
+                        lastPinBody = body;
+                        QJsonObject saved = QJsonDocument::fromJson(body).object();
+                        saved.insert(QStringLiteral("id"), QStringLiteral("n1"));
+                        respJson = QJsonDocument(saved).toJson(QJsonDocument::Compact);
+                    } else if (method == "DELETE" && path == "/api/assist/pin/B0001/1/n1") {
+                        respJson = R"({"ok":true,"deleted":"n1"})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController reading(&backend);
+        QSignalSpy pinSpy(&reading, &ReadingController::notePinned);
+        reading.openBook(QStringLiteral("B0001"), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(reading.assistNotes().size() == 1, 2000);
+        // "diagram" must be filtered out of chapterToolbar
+        QCOMPARE(reading.chapterToolbar().size(), 2);
+        QCOMPARE(reading.chapterToolbar().at(0).toMap().value(QStringLiteral("action")).toString(),
+                 QStringLiteral("explain"));
+
+        // Selection assist sends scope=selection, block_ids, selected_text
+        reading.runSelectionAssist(QStringLiteral("explain"), QStringLiteral("说透这句"),
+                                   {QStringLiteral("B02")}, QStringLiteral("第二段"), {});
+        QTRY_VERIFY_WITH_TIMEOUT(reading.canPinResult(), 2000);
+        QVERIFY(reading.companionPanelOpen());
+        QCOMPARE(reading.activeToolScope(), QStringLiteral("selection"));
+        const QJsonObject assistObj = QJsonDocument::fromJson(lastAssistBody).object();
+        QCOMPARE(assistObj.value(QStringLiteral("scope")).toString(), QStringLiteral("selection"));
+        QCOMPARE(assistObj.value(QStringLiteral("selected_text")).toString(), QStringLiteral("第二段"));
+
+        // Pin current result appends to assistNotes and emits notePinned
+        reading.pinCurrentResult();
+        QTRY_VERIFY_WITH_TIMEOUT(reading.assistNotes().size() == 2, 2000);
+        QCOMPARE(pinSpy.count(), 1);
+        QCOMPARE(pinSpy.first().at(0).toString(), QStringLiteral("n1"));
+        QCOMPARE(pinSpy.first().at(1).toString(), QStringLiteral("B02"));
+
+        // Delete pinned note removes it
+        reading.deleteAssistNote(QStringLiteral("n1"));
+        QTRY_VERIFY_WITH_TIMEOUT(reading.assistNotes().size() == 1, 2000);
+
+        // Switch selection tool to chapter scope
+        reading.switchActiveToolToChapter();
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.toolRunning() && reading.activeToolScope() == QStringLiteral("chapter"), 2000);
+        QCOMPARE(QJsonDocument::fromJson(lastAssistBody).object().value(QStringLiteral("scope")).toString(),
+                 QStringLiteral("chapter"));
+
+        // firstValidAnchorForResult picks valid block inside figure data
+        const QVariantMap figRes{{QStringLiteral("figure"), QVariantMap{
+            {QStringLiteral("data"), QVariantMap{
+                {QStringLiteral("rows"), QVariantList{QVariantMap{
+                    {QStringLiteral("cells"), QVariantList{QVariantMap{
+                        {QStringLiteral("blocks"), QVariantList{QStringLiteral("MISSING"), QStringLiteral("B02")}},
+                    }}},
+                }}},
+            }},
+        }}};
+        QCOMPARE(ReadingController::firstValidAnchorForResult(figRes, reading.chapterBlocks()),
+                 QStringLiteral("B02"));
+
+        // askCompanion with active selection uses selection scope
+        reading.setSelection({QStringLiteral("B01")}, QStringLiteral("第一段"));
+        reading.askCompanion(QStringLiteral("什么意思"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.toolRunning() && reading.activeToolScope() == QStringLiteral("selection"), 2000);
+        QCOMPARE(QJsonDocument::fromJson(lastAssistBody).object().value(QStringLiteral("question")).toString(),
+                 QStringLiteral("什么意思"));
     }
 
     void mainWindowLoadsWithoutQmlWarnings() {
@@ -402,11 +1062,21 @@ private slots:
             backend.switchTab(tab);
             QCOMPARE(backend.activeTab(), tab);
         }
-        opsModel.setSubTab(QStringLiteral("ledger"));
-        opsModel.setSubTab(QStringLiteral("jobs"));
-        opsModel.setSubTab(QStringLiteral("maintain"));
-        opsModel.setSubTab(QStringLiteral("inbox"));
-        opsModel.setSubTab(QStringLiteral("overview"));
+        for (const QString &tab : {QStringLiteral("overview"), QStringLiteral("import"),
+                                   QStringLiteral("ledger"), QStringLiteral("split"),
+                                   QStringLiteral("maintain"), QStringLiteral("mobile"),
+                                   QStringLiteral("logs"), QStringLiteral("overview")}) {
+            opsModel.openSection(tab);
+            QCOMPARE(opsModel.subTab(), tab);
+        }
+        opsModel.openSection(QStringLiteral("ledger"), QStringLiteral("retire"));
+        opsModel.openSection(QStringLiteral("ledger"), QStringLiteral("cold"));
+        opsModel.openSection(QStringLiteral("ledger"), QStringLiteral("ledger"));
+        opsModel.openSection(QStringLiteral("split"), QStringLiteral("split"));
+        opsModel.openSection(QStringLiteral("split"), QStringLiteral("docs"));
+        opsModel.openSection(QStringLiteral("split"), QStringLiteral("pdf"));
+        opsModel.openSection(QStringLiteral("split"), QStringLiteral("manual"));
+        opsModel.openSection(QStringLiteral("overview"));
         readingModel.setViewMode(QStringLiteral("catalog"));
         readingModel.setViewMode(QStringLiteral("records"));
         readingModel.setViewMode(QStringLiteral("reader"));

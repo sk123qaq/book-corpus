@@ -79,8 +79,8 @@ DONE_STATES = ("succeeded", "failed", "cancelled", "orphaned")
 READ_SLOTS = 2
 JSON_MAX = 1024 * 1024
 UPLOAD_MAX = 2 * 1024**3
-STATUS_TTL = 15.0
-STATUS_SWR_TTL = 60.0
+STATUS_TTL = 30.0
+STATUS_SWR_TTL = 300.0
 PDF_PROBE_RETRY = 30.0
 KILL_WAIT = 10
 LOG_TAIL_LINES = 200
@@ -424,6 +424,7 @@ class Env:
         self.search_log = os.path.join(self.ops, "search.log")
         self.search_pid = os.path.join(self.ops, "search.pid")
         self.audit_cache = os.path.join(self.ops, "last-audit.json")
+        self.status_cache_file = os.path.join(self.ops, "last-status-cache.json")
         self.status_script = os.path.join(self.scripts, "ops_status.py")
 
     def prepare(self):
@@ -1257,7 +1258,8 @@ class Runner:
             picked = None
             try:
                 with self.cv:
-                    for row in self.store.queued():
+                    queued_rows = self.store.queued()
+                    for row in queued_rows:
                         if row["id"] in self.active:
                             continue
                         fresh = self.store.get(row["id"]) or {}
@@ -1277,7 +1279,8 @@ class Runner:
                         picked = row
                         break
                     if picked is None:
-                        self.cv.wait(0.4)
+                        wait_s = 5.0 if (not queued_rows and not self.active) else 0.4
+                        self.cv.wait(wait_s)
                         continue
             except Exception:
                 # 调度线程死了 = 队列永久停摆（ops.db 被外部锁住等）。吞掉记日志，
@@ -1942,6 +1945,7 @@ class App:
         self.store = Store(env.ops_db)
         self.runner = Runner(env, self.store, app=self)
         self.status_cache = (0.0, None)
+        self.status_cache_fp = None
         self.status_lock = threading.Lock()
         self.status_gen = 0
         self._swr_running = False
@@ -1955,6 +1959,9 @@ class App:
         self.pdf_page_cache = {}
         self.pdf_page_lock = threading.Lock()
         self._mobile_mgr = None
+        self._mobile_lib = None
+        self._mobile_catalog_lock = threading.Lock()
+        self._mobile_catalog_cache = None
         # 先接管再起调度：把还在跑的写任务登记进 active_write，再启动调度循环
         self.runner.adopt()
         self.reconcile_stale_reviews()
@@ -2140,6 +2147,86 @@ class App:
         with lock:
             self.status_gen = getattr(self, "status_gen", 0) + 1
             self.status_cache = (0.0, None)
+            self.status_cache_fp = None
+        cat_lock = getattr(self, "_mobile_catalog_lock", None)
+        if cat_lock is not None:
+            with cat_lock:
+                self._mobile_catalog_cache = None
+        else:
+            self._mobile_catalog_cache = None
+        env = getattr(self, "env", None)
+        cache_file = getattr(env, "status_cache_file", None) if env is not None else None
+        if cache_file:
+            with suppress(OSError):
+                os.remove(cache_file)
+
+    def _status_fingerprint(self):
+        env = getattr(self, "env", None)
+        if env is None:
+            return None
+        targets = (
+            ("libdb", env.libdb),
+            ("ledger_db", os.path.join(env.cat, "ledger.db")),
+            ("class_csv", os.path.join(env.cat, "分类表.csv")),
+            ("indexdb", env.indexdb),
+            ("emb_db", os.path.join(env.root, "build", "检索", "embeddings", "emb.db")),
+            ("catalog_csv", env.catalog_csv),
+            ("audit_cache", env.audit_cache),
+            ("books", env.lib),
+            ("inbox", env.inbox),
+            ("batches", env.batches),
+            ("views_awards", os.path.join(env.views, "奖项")),
+            ("settings", env.settings),
+        )
+        fp = []
+        for name, path in targets:
+            try:
+                st = os.stat(path)
+                fp.append([name, int(st.st_mtime_ns), int(st.st_size)])
+            except OSError:
+                fp.append([name, 0, 0])
+        return fp
+
+    def _can_use_disk_status_cache(self):
+        env = getattr(self, "env", None)
+        if env is None or os.environ.get("OPS_STATUS_FIXTURE"):
+            return False
+        cache_file = getattr(env, "status_cache_file", None)
+        if not cache_file:
+            return False
+        return os.path.realpath(env.scripts) == os.path.realpath(_package_scripts())
+
+    def _read_disk_status_cache(self, expected_fp):
+        if expected_fp is None or not self._can_use_disk_status_cache():
+            return None
+        data = read_json(self.env.status_cache_file)
+        if not isinstance(data, dict):
+            return None
+        if data.get("schema") != 1:
+            return None
+        if os.path.realpath(str(data.get("root") or "")) != os.path.realpath(self.env.root):
+            return None
+        if data.get("fingerprint") != expected_fp:
+            return None
+        payload = data.get("value")
+        if not isinstance(payload, dict) or payload.get("state") == "unknown":
+            return None
+        return payload
+
+    def _write_disk_status_cache(self, fp, value):
+        if fp is None or not self._can_use_disk_status_cache():
+            return
+        if not isinstance(value, dict) or value.get("state") == "unknown":
+            return
+        doc = {
+            "schema": 1,
+            "root": self.env.root,
+            "at": time.time(),
+            "fingerprint": fp,
+            "value": value,
+        }
+        with suppress(OSError):
+            write_json_atomic(self.env.status_cache_file, doc)
 
     def _patch_live_status(self, value):
         if not isinstance(value, dict) or not hasattr(self, "store") or not hasattr(self, "runner"):
@@ -2164,10 +2251,16 @@ class App:
     def _swr_refresh(self, gen):
         lock = self.status_lock
         try:
+            fp_before = self._status_fingerprint()
             value = self._load_status(deep=False)
+            stored = False
             with lock:
                 if gen + 1 == self.status_gen:
                     self.status_cache = (time.time(), value)
+                    self.status_cache_fp = fp_before
+                    stored = True
+            if stored:
+                self._write_disk_status_cache(fp_before, value)
         except Exception:
             traceback.print_exc()
         finally:
@@ -2179,23 +2272,27 @@ class App:
         if deep:
             refresh = True
         lock = self.status_lock
+        cur_fp = self._status_fingerprint() if not refresh else None
         cold_ev = None
         wait_ev = None
+        need_disk_check = False
         gen = 0
         with lock:
-            at, value = self.status_cache
-            age = time.time() - at
+            _at, value = self.status_cache
+            cached_fp = getattr(self, "status_cache_fp", None)
             if not refresh and value is not None:
-                if age < STATUS_TTL:
+                if cached_fp == cur_fp:
+                    self.status_cache = (time.time(), value)
                     return self._patch_live_status(value)
-                if age < STATUS_SWR_TTL:
-                    if not getattr(self, "_swr_running", False):
-                        self._swr_running = True
-                        gen = self.status_gen
-                        self.status_gen += 1
-                        threading.Thread(target=self._swr_refresh, args=(gen,), daemon=True).start()
-                    return self._patch_live_status(value)
-            if not refresh:
+                if not getattr(self, "_swr_running", False):
+                    self._swr_running = True
+                    gen = self.status_gen
+                    self.status_gen += 1
+                    threading.Thread(target=self._swr_refresh, args=(gen,), daemon=True).start()
+                return self._patch_live_status(value)
+            if not refresh and value is None and self._can_use_disk_status_cache():
+                need_disk_check = True
+            elif not refresh:
                 existing = getattr(self, "_cold_event", None)
                 if existing is not None:
                     wait_ev = existing
@@ -2207,6 +2304,26 @@ class App:
             else:
                 gen = self.status_gen
                 self.status_gen += 1
+        if need_disk_check:
+            disk_val = self._read_disk_status_cache(cur_fp)
+            if disk_val is not None:
+                with lock:
+                    if self.status_cache[1] is None:
+                        self.status_cache = (time.time(), disk_val)
+                        self.status_cache_fp = cur_fp
+                return self._patch_live_status(disk_val)
+            with lock:
+                _at, value = self.status_cache
+                if value is not None:
+                    return self._patch_live_status(value)
+                existing = getattr(self, "_cold_event", None)
+                if existing is not None:
+                    wait_ev = existing
+                else:
+                    cold_ev = threading.Event()
+                    self._cold_event = cold_ev
+                    gen = self.status_gen
+                    self.status_gen += 1
         if wait_ev is not None:
             wait_ev.wait(timeout=30.0)
             with lock:
@@ -2219,10 +2336,16 @@ class App:
         try:
             # _load_status 必须在锁外跑：一次刷新不该把别的状态请求一起堵住。
             # gen 保证先发起的慢刷新不能盖掉后发起的新结果。
+            fp_before = self._status_fingerprint()
             value = self._load_status(deep=deep)
+            stored = False
             with lock:
                 if gen + 1 == self.status_gen:
                     self.status_cache = (time.time(), value)
+                    self.status_cache_fp = fp_before
+                    stored = True
+            if stored:
+                self._write_disk_status_cache(fp_before, value)
             return value
         finally:
             if cold_ev is not None:
@@ -3547,8 +3670,34 @@ class App:
         return mgr
 
     def _mobile_library(self):
-        Library = self._mobile_gateway_mods()[4]
-        return Library(self.env.root, overlay_root="")
+        lib = getattr(self, "_mobile_lib", None)
+        if lib is None:
+            Library = self._mobile_gateway_mods()[4]
+            lib = Library(self.env.root, overlay_root="")
+            self._mobile_lib = lib
+        return lib
+
+    @staticmethod
+    def _companion_dir_stat(work_reading_dir):
+        try:
+            st = os.stat(work_reading_dir)
+        except OSError:
+            return (0, 0, ())
+        entries = []
+        try:
+            with os.scandir(work_reading_dir) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        ch_dir = os.path.join(entry.path, "ch")
+                        try:
+                            cst = os.stat(ch_dir)
+                            entries.append((entry.name, int(cst.st_mtime_ns)))
+                        except OSError:
+                            continue
+        except OSError:
+            return (int(st.st_mtime_ns), int(st.st_size), ())
+        entries.sort()
+        return (int(st.st_mtime_ns), int(st.st_size), tuple(entries))
 
     def _mobile_outbox(self):
         mg_server = self._mobile_gateway_mods()[1]
@@ -3617,40 +3766,85 @@ class App:
         return res
 
     def mobile_catalog(self, query="", has_cache=None):
-        _m, _s, mg_bundler, _p, Library, CLOTHES, _nkey, resolve_read_profile = self._mobile_gateway_mods()
+        _m, _s, mg_bundler, _p, _Library, CLOTHES, _nkey, resolve_read_profile = self._mobile_gateway_mods()
+        from bookcorpus.md.roles import load_manifest_chapter_roles, resolve_chapter_role
+        from bookcorpus.reading.chapters import merge_title_pages
+
         try:
-            lib = Library(self.env.root, overlay_root="")
-            books = list(lib.books())
+            lib = self._mobile_library()
+            books_sig = lib._books_signature()
+            comp_stat = self._companion_dir_stat(lib.layout.work_reading)
         except Exception:
             return {"ok": True, "books": [], "total": 0}
+
+        cache_lock = getattr(self, "_mobile_catalog_lock", None)
+        if cache_lock is None:
+            cache_lock = threading.Lock()
+            self._mobile_catalog_lock = cache_lock
+
+        now = time.time()
+        all_items = None
+        cache_key = (books_sig, comp_stat)
+        with cache_lock:
+            cached_entry = getattr(self, "_mobile_catalog_cache", None)
+            if cached_entry is not None:
+                c_at, c_key, c_items = cached_entry
+                if c_key == cache_key and (now - c_at) < 30.0:
+                    all_items = c_items
+
+        if all_items is None:
+            try:
+                books = list(lib.books())
+                raw_by_uid = lib._shelf_index().all_chapters_by_uid()
+            except Exception:
+                return {"ok": True, "books": [], "total": 0}
+            built = []
+            for book in books:
+                uid = str(book["uid"])
+                title = str(book.get("title") or uid)
+                author = str(book.get("author") or "")
+                subjects = list(book.get("subjects") or [])
+                raw_rows = [dict(r) for r in raw_by_uid.get(uid, ())]
+                manifest_roles = load_manifest_chapter_roles(lib.layout.md(uid))
+                for row in raw_rows:
+                    fm_role = row.pop("fm_role", "")
+                    row["chapter_role"] = resolve_chapter_role(
+                        meta={"chapter_role": fm_role} if fm_role else None,
+                        manifest_roles=manifest_roles,
+                        file_name=row["file"],
+                    )
+                logical_count = len(merge_title_pages(raw_rows))
+                cached = mg_bundler.has_non_stale_companion_cache(lib, uid)
+                profile = resolve_read_profile(subjects, title=title)
+                blob = _nkey(" ".join([uid, title, author, " ".join(subjects)]))
+                built.append(
+                    (
+                        blob,
+                        {
+                            "uid": uid,
+                            "title": title,
+                            "author": author,
+                            "subjects": subjects,
+                            "read_type": str(profile.get("read_type") or "social"),
+                            "sub_kind": str(profile.get("sub_kind") or ""),
+                            "cloth_color": str(book.get("cloth") or CLOTHES[sum(ord(c) for c in uid) % len(CLOTHES)]),
+                            "logical_chapter_count": logical_count,
+                            "has_companion_cache": cached,
+                        },
+                    )
+                )
+            with cache_lock:
+                self._mobile_catalog_cache = (time.time(), cache_key, built)
+            all_items = built
+
         q_norm = _nkey(query) if query else ""
         items = []
-        for book in books:
-            uid = str(book["uid"])
-            title = str(book.get("title") or uid)
-            author = str(book.get("author") or "")
-            subjects = list(book.get("subjects") or [])
-            if q_norm:
-                blob = _nkey(" ".join([uid, title, author, " ".join(subjects)]))
-                if q_norm not in blob:
-                    continue
-            cached = mg_bundler.has_non_stale_companion_cache(lib, uid)
-            if has_cache is not None and cached != has_cache:
+        for blob, row in all_items:
+            if q_norm and q_norm not in blob:
                 continue
-            profile = resolve_read_profile(subjects, title=title)
-            items.append(
-                {
-                    "uid": uid,
-                    "title": title,
-                    "author": author,
-                    "subjects": subjects,
-                    "read_type": str(profile.get("read_type") or "social"),
-                    "sub_kind": str(profile.get("sub_kind") or ""),
-                    "cloth_color": str(book.get("cloth") or CLOTHES[sum(ord(c) for c in uid) % len(CLOTHES)]),
-                    "logical_chapter_count": len(lib.chapters(uid)),
-                    "has_companion_cache": cached,
-                }
-            )
+            if has_cache is not None and row["has_companion_cache"] != has_cache:
+                continue
+            items.append(row)
         return {"ok": True, "books": items, "total": len(items)}
 
     def mobile_outbox(self):
@@ -5752,7 +5946,9 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\n停止", flush=True)
     finally:
-        app.runner.stopping = True
+        with app.runner.cv:
+            app.runner.stopping = True
+            app.runner.cv.notify_all()
         httpd.server_close()
 
 

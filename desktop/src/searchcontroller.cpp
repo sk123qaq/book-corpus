@@ -22,27 +22,81 @@ int parseChapterNumber(const QString &path) {
     return m.hasMatch() ? m.captured(1).toInt() : 0;
 }
 
+static QString markdownFromSections(const QVariantList &sections, const QString &headingPrefix) {
+    QStringList buf;
+    for (const QVariant &sv : sections) {
+        const QVariantMap sec = sv.toMap();
+        const QString heading = sec.value(QStringLiteral("heading")).toString().trimmed();
+        const QString body = sec.value(QStringLiteral("body")).toString().trimmed();
+        if (!heading.isEmpty() && !body.isEmpty())
+            buf << (headingPrefix + heading + QStringLiteral("\n\n") + body);
+        else if (!heading.isEmpty())
+            buf << (headingPrefix + heading);
+        else if (!body.isEmpty())
+            buf << body;
+    }
+    return buf.join(QStringLiteral("\n\n"));
+}
+
 QString extractAnswerTextFromTurn(const QVariantMap &turn) {
     const QVariant ansVar = turn.value(QStringLiteral("answer"));
     if (ansVar.typeId() == QMetaType::QVariantMap) {
         const QVariantMap ans = ansVar.toMap();
+        const QVariantList parts = ans.value(QStringLiteral("parts")).toList();
+        if (!parts.isEmpty()) {
+            QStringList buf;
+            for (const QVariant &pv : parts) {
+                const QVariantMap p = pv.toMap();
+                if (const QString t = p.value(QStringLiteral("title")).toString().trimmed(); !t.isEmpty())
+                    buf << QStringLiteral("## ") + t;
+                if (const QString lead = p.value(QStringLiteral("lead")).toString().trimmed(); !lead.isEmpty())
+                    buf << lead;
+                const QVariantList pSecs = p.value(QStringLiteral("sections")).toList();
+                if (!pSecs.isEmpty()) {
+                    const QString secMd = markdownFromSections(pSecs, QStringLiteral("### "));
+                    if (!secMd.isEmpty())
+                        buf << secMd;
+                } else {
+                    if (const QString body = p.value(QStringLiteral("text")).toString().trimmed(); !body.isEmpty())
+                        buf << body;
+                    if (const QString body2 = p.value(QStringLiteral("answer")).toString().trimmed(); !body2.isEmpty())
+                        buf << body2;
+                }
+            }
+            if (!buf.isEmpty())
+                return buf.join(QStringLiteral("\n\n"));
+        }
+
+        const QVariantList sections = ans.value(QStringLiteral("sections")).toList();
+        const QVariantList dissent = ans.value(QStringLiteral("dissent")).toList();
+        const QVariantList gap = ans.value(QStringLiteral("gap")).toList();
+        if (!sections.isEmpty() || !dissent.isEmpty() || !gap.isEmpty()) {
+            QStringList buf;
+            if (const QString lead = ans.value(QStringLiteral("lead")).toString().trimmed(); !lead.isEmpty())
+                buf << lead;
+            if (!sections.isEmpty()) {
+                const QString md = markdownFromSections(sections, QStringLiteral("### "));
+                if (!md.isEmpty())
+                    buf << md;
+            }
+            if (!dissent.isEmpty()) {
+                const QString md = markdownFromSections(dissent, QStringLiteral("### "));
+                if (!md.isEmpty())
+                    buf << md;
+            }
+            if (!gap.isEmpty()) {
+                const QString md = markdownFromSections(gap, QStringLiteral("### "));
+                if (!md.isEmpty())
+                    buf << md;
+            }
+            if (!buf.isEmpty())
+                return buf.join(QStringLiteral("\n\n"));
+        }
+
         if (const QString direct = ans.value(QStringLiteral("answer")).toString(); !direct.isEmpty())
             return direct;
         if (const QString summary = ans.value(QStringLiteral("summary")).toString(); !summary.isEmpty())
             return summary;
-        const QVariantList parts = ans.value(QStringLiteral("parts")).toList();
-        QStringList buf;
-        for (const QVariant &pv : parts) {
-            const QVariantMap p = pv.toMap();
-            if (const QString t = p.value(QStringLiteral("title")).toString(); !t.isEmpty())
-                buf << QStringLiteral("## ") + t;
-            if (const QString body = p.value(QStringLiteral("text")).toString(); !body.isEmpty())
-                buf << body;
-            if (const QString body2 = p.value(QStringLiteral("answer")).toString(); !body2.isEmpty())
-                buf << body2;
-        }
-        if (!buf.isEmpty())
-            return buf.join(QStringLiteral("\n\n"));
     }
     return turn.value(QStringLiteral("answer_partial")).toString();
 }
@@ -85,17 +139,27 @@ void SearchController::abortActiveStream() {
     m_sseBuffer.clear();
 }
 
-void SearchController::setWebFallback(bool fallback) {
-    if (m_webFallback == fallback)
-        return;
-    m_webFallback = fallback;
-    emit stateChanged();
+QString SearchController::normalizeThinkingLevel(const QString &level) {
+    const QString cleaned = level.trimmed().toLower();
+    if (cleaned == QLatin1String("off") || cleaned == QLatin1String("none"))
+        return QStringLiteral("none");
+    if (cleaned == QLatin1String("low") || cleaned == QLatin1String("medium")
+        || cleaned == QLatin1String("high") || cleaned == QLatin1String("xhigh")
+        || cleaned == QLatin1String("max"))
+        return cleaned;
+    return QStringLiteral("low");
+}
+
+QString SearchController::backendThinkingLevel(const QString &level) {
+    const QString normalized = normalizeThinkingLevel(level);
+    return normalized == QLatin1String("none") ? QStringLiteral("off") : normalized;
 }
 
 void SearchController::setThinkingLevel(const QString &level) {
-    if (m_thinkingLevel == level)
+    const QString normalized = normalizeThinkingLevel(level);
+    if (m_thinkingLevel == normalized)
         return;
-    m_thinkingLevel = level;
+    m_thinkingLevel = normalized;
     emit stateChanged();
 }
 
@@ -953,7 +1017,7 @@ void SearchController::runQuery(const QString &question, const QVariantMap &extr
     withBase([this, q, extraBody, related](const QString &base) {
         QVariantMap body{
             {QStringLiteral("question"), q},
-            {QStringLiteral("thinking"), m_thinkingLevel},
+            {QStringLiteral("thinking"), backendThinkingLevel(m_thinkingLevel)},
         };
         if (!m_currentSessionId.isEmpty())
             body.insert(QStringLiteral("session_id"), m_currentSessionId);
@@ -1180,7 +1244,7 @@ void SearchController::startAnswerStream(const QVariantMap &turn, bool fresh, bo
             {QStringLiteral("groups"), trace.value(QStringLiteral("plan")).toMap().value(QStringLiteral("groups")).toList()},
             {QStringLiteral("sources"), sources},
             {QStringLiteral("focus"), focus},
-            {QStringLiteral("thinking"), m_thinkingLevel},
+            {QStringLiteral("thinking"), backendThinkingLevel(m_thinkingLevel)},
             {QStringLiteral("stream"), true},
             {QStringLiteral("stream_id"), m_streamId},
             {QStringLiteral("fresh"), fresh},

@@ -1,24 +1,15 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-Dialog {
+GlassDialog {
     id: dlg
     objectName: "settingsDialog"
-    anchors.centerIn: Overlay.overlay
     width: 680
-    height: 540
-    padding: 20
-    modal: true
-    title: "设置与系统体检"
-    background: Rectangle {
-        color: theme.surface
-        border.color: theme.border
-        border.width: 1
-        radius: Math.min(12, Math.max(theme.radius, 6))
-    }
+    height: 560
+    dialogTitle: "设置与系统体检"
 
+    property string currentTab: "workspace"
     property string probeStatus: ""
     property bool probeOk: false
 
@@ -52,65 +43,60 @@ Dialog {
         }
     }
 
-    ColumnLayout {
+    bodyContent: ColumnLayout {
         anchors.fill: parent
-        spacing: 12
+        anchors.leftMargin: 22
+        anchors.rightMargin: 22
+        anchors.bottomMargin: 12
+        spacing: 14
 
-        TabBar {
-            id: tabBar
+        RowLayout {
             Layout.fillWidth: true
-            TabButton { text: "工作区" }
-            TabButton { text: "AI 模型" }
-            TabButton { text: "系统体检" }
+            SegmentedBar {
+                currentKey: dlg.currentTab
+                itemHeight: 30
+                items: [
+                    { key: "workspace", label: "工作区" },
+                    { key: "ai", label: "AI 端点" },
+                    { key: "doctor", label: "系统体检" }
+                ]
+                onSelected: function(key) { dlg.currentTab = key }
+            }
+            Item { Layout.fillWidth: true }
         }
 
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: tabBar.currentIndex
+            currentIndex: dlg.currentTab === "workspace" ? 0 : (dlg.currentTab === "ai" ? 1 : 2)
 
             // Tab 0: Workspace
             Item {
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 12
                     spacing: 12
 
-                    Label {
-                        text: "当前工作区目录"
-                        font.weight: Font.DemiBold
-                        color: theme.foreground
-                    }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
-                        TextField {
+                        GlassInput {
                             id: wsField
                             Layout.fillWidth: true
-                            placeholderText: "包含 books.toml 的书库根目录"
+                            label: "当前工作区目录"
+                            placeholderText: "选择书库文件夹"
                         }
-                        Button {
+                        PillButton {
+                            Layout.alignment: Qt.AlignBottom
+                            Layout.bottomMargin: 2
                             text: "浏览…"
-                            Material.roundedScale: theme.radius
+                            variant: "soft"
                             onClicked: backend.pickWorkspaceDirectory("settings-ws")
                         }
-                        Button {
-                            id: switchWsBtn
+                        PillButton {
+                            Layout.alignment: Qt.AlignBottom
+                            Layout.bottomMargin: 2
                             text: "切换"
-                            implicitHeight: 36
-                            leftPadding: 16
-                            rightPadding: 16
-                            background: Rectangle {
-                                radius: Math.min(8, Math.max(theme.radius, 4))
-                                color: switchWsBtn.pressed ? Qt.darker(theme.accent, 1.15) : theme.accent
-                            }
-                            contentItem: Label {
-                                text: switchWsBtn.text
-                                color: theme.accentForeground
-                                font.weight: Font.DemiBold
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
+                            variant: "primary"
                             onClicked: {
                                 backend.activateWorkspace(wsField.text.trim())
                                 dlg.close()
@@ -121,29 +107,37 @@ Dialog {
                     Label {
                         text: "最近打开"
                         color: theme.muted
-                        font.pixelSize: Math.max(11, theme.fontSize - 2)
+                        font.pixelSize: Math.max(10, theme.fontSize - 2)
+                        font.weight: Font.Medium
                         visible: backend.recentWorkspaces.length > 0
+                        Layout.topMargin: 4
                     }
 
                     ListView {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        spacing: 4
                         model: backend.recentWorkspaces
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         delegate: Rectangle {
                             required property string modelData
                             width: ListView.view.width
-                            height: 36
-                            radius: Math.min(6, Math.max(theme.radius, 3))
-                            color: rMa.containsMouse ? theme.surfaceAlt : "transparent"
+                            height: 38
+                            radius: 10
+                            color: rMa.containsMouse
+                                   ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.11 : 0.20)
+                                   : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.035 : 0.07)
                             Label {
                                 anchors.fill: parent
-                                anchors.leftMargin: 10
-                                anchors.rightMargin: 10
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
                                 verticalAlignment: Text.AlignVCenter
                                 text: modelData
                                 elide: Text.ElideMiddle
-                                color: modelData === backend.currentWorkspace ? theme.accent : theme.foreground
+                                color: modelData === backend.currentWorkspace
+                                       ? (theme.light ? Qt.darker(theme.accent, 1.3) : theme.accent)
+                                       : theme.foreground
                             }
                             MouseArea {
                                 id: rMa
@@ -156,91 +150,98 @@ Dialog {
                     }
 
                     Label {
-                        text: "主题来源：" + theme.source + (theme.light ? " · 浅色" : " · 深色") + " · 圆角 " + theme.radius + "px · 字号 " + theme.fontSize + "px"
+                        text: "主题：" + theme.source + (theme.light ? " · 浅色" : " · 深色") + " · 字号 " + theme.fontSize + "px"
                         color: theme.muted
-                        font.pixelSize: Math.max(10, theme.fontSize - 2)
+                        font.pixelSize: Math.max(10, theme.fontSize - 3)
                     }
                 }
             }
 
-            // Tab 1: AI Model
+            // Tab 1: AI Model (keep API Key, AI 端点, OpenAI / Anthropic as requested)
             Item {
                 Flickable {
                     anchors.fill: parent
-                    anchors.margins: 12
                     contentWidth: width
-                    contentHeight: aiCol.implicitHeight + 16
+                    contentHeight: aiCol.implicitHeight + 12
                     clip: true
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                     ColumnLayout {
                         id: aiCol
                         width: parent.width
-                        spacing: 10
+                        spacing: 12
 
                         Label {
                             text: backend.secretStoreAvailable
-                                  ? "API Key 保存在系统密钥环（libsecret / Secret Service），绝不写入 books.toml。"
-                                  : "当前构建未链接 libsecret，请通过环境变量传入 API Key。"
+                                  ? "API Key 保存在系统钥匙串中，不写入书库文件。"
+                                  : "当前环境请通过环境变量传入 API Key。"
                             wrapMode: Text.Wrap
                             color: theme.muted
-                            font.pixelSize: Math.max(11, theme.fontSize - 2)
+                            font.pixelSize: Math.max(10, theme.fontSize - 2)
                             Layout.fillWidth: true
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 10
-                            Label { text: "协议"; Layout.preferredWidth: 80; color: theme.foreground }
-                            ComboBox {
-                                id: apiCombo
+                            spacing: 12
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                model: ["OpenAI 兼容 (openai-completions)", "Anthropic 原生 (anthropic-messages)"]
+                                spacing: 5
+                                Label { text: "协议"; font.pixelSize: Math.max(10, theme.fontSize - 2); font.weight: Font.Medium; color: theme.muted; Layout.leftMargin: 2 }
+                                GlassComboBox {
+                                    id: apiCombo
+                                    Layout.fillWidth: true
+                                    pill: false
+                                    model: ["OpenAI 兼容", "Anthropic 原生"]
+                                }
+                            }
+                            GlassInput {
+                                id: providerField
+                                Layout.fillWidth: true
+                                label: "Provider"
+                                placeholderText: "例如 opencode-go / anthropic / custom"
                             }
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
-                            spacing: 10
-                            Label { text: "Provider"; Layout.preferredWidth: 80; color: theme.foreground }
-                            TextField { id: providerField; Layout.fillWidth: true; placeholderText: "例如 opencode-go / anthropic / custom" }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-                            Label { text: "模型 ID"; Layout.preferredWidth: 80; color: theme.foreground }
-                            TextField { id: modelField; Layout.fillWidth: true; placeholderText: "例如 deepseek-v4.1-flash / claude-sonnet-4" }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-                            Label { text: "Base URL"; Layout.preferredWidth: 80; color: theme.foreground }
-                            TextField { id: baseUrlField; Layout.fillWidth: true; placeholderText: "https://.../v1" }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-                            Label { text: "思考等级"; Layout.preferredWidth: 80; color: theme.foreground }
-                            TextField { id: thinkingField; Layout.fillWidth: true; placeholderText: "off / low / medium / high" }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 10
-                            Label { text: "API Key"; Layout.preferredWidth: 80; color: theme.foreground }
-                            TextField {
-                                id: apiKeyField
+                            spacing: 12
+                            GlassInput {
+                                id: modelField
                                 Layout.fillWidth: true
-                                echoMode: TextInput.Password
-                                placeholderText: backend.hasApiKey ? "已存入密钥环（留空保持不变）" : "sk-..."
+                                label: "模型 ID"
+                                placeholderText: "例如 deepseek-v4.1-flash / claude-sonnet-4"
                             }
+                            GlassInput {
+                                id: thinkingField
+                                Layout.preferredWidth: 168
+                                label: "默认思考等级"
+                                mono: true
+                                placeholderText: "none / low / high"
+                            }
+                        }
+
+                        GlassInput {
+                            id: baseUrlField
+                            Layout.fillWidth: true
+                            label: "Base URL"
+                            mono: true
+                            placeholderText: "https://.../v1"
+                        }
+
+                        GlassInput {
+                            id: apiKeyField
+                            Layout.fillWidth: true
+                            label: "API Key"
+                            mono: true
+                            echoMode: TextInput.Password
+                            placeholderText: backend.hasApiKey ? "已保存（留空保持不变）" : "sk-..."
                         }
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
+                            Layout.topMargin: 4
                             Label {
                                 Layout.fillWidth: true
                                 text: dlg.probeStatus
@@ -248,9 +249,9 @@ Dialog {
                                 wrapMode: Text.Wrap
                                 font.pixelSize: Math.max(11, theme.fontSize - 2)
                             }
-                            Button {
+                            PillButton {
                                 text: "测试连通"
-                                Material.roundedScale: theme.radius
+                                variant: "soft"
                                 onClicked: {
                                     dlg.probeStatus = "正在测试…"
                                     backend.probeModel({
@@ -262,23 +263,9 @@ Dialog {
                                     }, apiKeyField.text)
                                 }
                             }
-                            Button {
-                                id: saveModelBtn
+                            PillButton {
                                 text: "保存"
-                                implicitHeight: 36
-                                leftPadding: 16
-                                rightPadding: 16
-                                background: Rectangle {
-                                    radius: Math.min(8, Math.max(theme.radius, 4))
-                                    color: saveModelBtn.pressed ? Qt.darker(theme.accent, 1.15) : theme.accent
-                                }
-                                contentItem: Label {
-                                    text: saveModelBtn.text
-                                    color: theme.accentForeground
-                                    font.weight: Font.DemiBold
-                                    horizontalAlignment: Text.AlignHCenter
-                                    verticalAlignment: Text.AlignVCenter
-                                }
+                                variant: "primary"
                                 onClicked: {
                                     backend.saveModelSettings({
                                         api: apiCombo.currentIndex === 1 ? "anthropic-messages" : "openai-completions",
@@ -298,20 +285,19 @@ Dialog {
             Item {
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 12
                     spacing: 10
 
                     RowLayout {
                         Layout.fillWidth: true
                         Label {
-                            text: "版本 " + backend.appVersion + " · Python 后端与外部工具状态"
+                            text: "版本 " + backend.appVersion
                             color: theme.muted
                             Layout.fillWidth: true
                         }
-                        Button {
+                        PillButton {
                             text: "重新体检"
-                            flat: true
-                            Material.roundedScale: theme.radius
+                            variant: "soft"
+                            compact: true
                             onClicked: backend.refreshDoctor()
                         }
                     }
@@ -323,31 +309,34 @@ Dialog {
                         spacing: 6
                         model: (backend.doctor && backend.doctor.workspace ? backend.doctor.workspace : [])
                                .concat(backend.doctor && backend.doctor.preflight ? backend.doctor.preflight : [])
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
                         delegate: Rectangle {
                             required property var modelData
                             width: ListView.view.width
-                            height: docRow.implicitHeight + 16
-                            radius: Math.min(6, Math.max(theme.radius, 3))
-                            color: theme.surfaceAlt
+                            implicitHeight: docRow.implicitHeight + 16
+                            radius: 12
+                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.04 : 0.08)
 
                             RowLayout {
                                 id: docRow
-                                anchors.fill: parent
-                                anchors.margins: 10
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                anchors.margins: 11
                                 spacing: 10
                                 Rectangle {
                                     Layout.preferredWidth: 8
                                     Layout.preferredHeight: 8
                                     radius: 4
                                     color: (modelData.level === "ok" || modelData.status === "ok")
-                                           ? theme.success
+                                           ? (theme.light ? "#2f7d6b" : theme.success)
                                            : ((modelData.level === "fail" || modelData.status === "fail") ? theme.danger : theme.warning)
                                 }
                                 Label {
                                     text: modelData.label || modelData.key || ""
                                     font.weight: Font.DemiBold
                                     color: theme.foreground
-                                    Layout.preferredWidth: 130
+                                    Layout.preferredWidth: 132
                                     elide: Text.ElideRight
                                 }
                                 Label {
@@ -362,15 +351,10 @@ Dialog {
                 }
             }
         }
-
-        RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
-            Button {
-                text: "关闭"
-                Material.roundedScale: theme.radius
-                onClicked: dlg.close()
-            }
-        }
     }
+
+    footerContent: [
+        Item { Layout.fillWidth: true },
+        PillButton { text: "关闭"; variant: "soft"; onClicked: dlg.close() }
+    ]
 }

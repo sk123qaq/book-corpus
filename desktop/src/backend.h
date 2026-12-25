@@ -1,8 +1,10 @@
 #pragma once
 
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QProcess>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -37,7 +39,14 @@ class Backend : public QObject {
     Q_PROPERTY(QString defaultNewWorkspace READ defaultNewWorkspace CONSTANT)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(bool needsWizard READ needsWizard NOTIFY stateChanged)
+    Q_PROPERTY(bool hasValidWorkspace READ hasValidWorkspace NOTIFY stateChanged)
     Q_PROPERTY(QString lastToast READ lastToast NOTIFY toastRaised)
+    Q_PROPERTY(bool webEngineAvailable READ webEngineAvailable CONSTANT)
+    Q_PROPERTY(QString readerFontFamily READ readerFontFamily WRITE setReaderFontFamily NOTIFY readerPrefsChanged)
+    Q_PROPERTY(int readerFontSize READ readerFontSize WRITE setReaderFontSize NOTIFY readerPrefsChanged)
+    Q_PROPERTY(QString readerLineHeightMode READ readerLineHeightMode WRITE setReaderLineHeightMode NOTIFY readerPrefsChanged)
+    Q_PROPERTY(double readerLineHeight READ readerLineHeight NOTIFY readerPrefsChanged)
+    Q_PROPERTY(QVariantList readerFontOptions READ readerFontOptions CONSTANT)
 
 public:
     explicit Backend(const QString &configPath = {}, FilePicker *picker = nullptr, QObject *parent = nullptr);
@@ -67,10 +76,23 @@ public:
     QString appVersion() const;
     bool needsWizard() const;
     QString lastToast() const { return m_lastToast; }
+    static void setWebEngineAvailable(bool available);
+    bool webEngineAvailable() const;
+    QString readerFontFamily() const { return m_readerFontFamily; }
+    int readerFontSize() const { return m_readerFontSize; }
+    QString readerLineHeightMode() const { return m_readerLineHeightMode; }
+    double readerLineHeight() const;
+    QVariantList readerFontOptions() const { return m_readerFontOptions; }
 
     void setActiveTab(const QString &tab);
     void setSidebarCollapsed(bool collapsed);
     void setSelectedIssueIndex(int index);
+    void setReaderFontFamily(const QString &family);
+    void setReaderFontSize(int size);
+    void setReaderLineHeightMode(const QString &mode);
+
+    Q_INVOKABLE void stepReaderFontSize(int delta);
+    Q_INVOKABLE void resetReaderPrefs();
 
     Q_INVOKABLE void switchTab(const QString &tab, const QString &relPath = QStringLiteral("/"));
     Q_INVOKABLE void openBookInReader(const QString &uid, int chapterNum = 0);
@@ -89,6 +111,7 @@ public:
     Q_INVOKABLE void probeModel(const QVariantMap &fields, const QString &apiKey);
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void openExternal(const QString &rawUrl);
+    Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void showToast(const QString &message, bool isError = false);
     Q_INVOKABLE void shutdown();
 
@@ -107,6 +130,8 @@ public:
     bool saveConfig() const;
     static QString resolvePythonExecutable();
 
+    friend class DesktopTests;
+
 signals:
     void stateChanged();
     void overviewChanged();
@@ -119,6 +144,7 @@ signals:
     void directoryPicked(const QString &purpose, const QString &path);
     void modelProbeFinished(bool ok, const QString &summary);
     void toastRaised(const QString &message, bool isError);
+    void readerPrefsChanged();
 
 private slots:
     void onGatewayStdout();
@@ -160,6 +186,8 @@ private:
     QString m_pendingWebTab;
     QString m_pendingWebPath;
     QVariantMap m_appUrls;
+    QSet<QString> m_startedApps;
+    QHash<QString, QList<std::function<void(bool, const QString &, const QString &)>>> m_ensuringApps;
     QVariantMap m_overview;
     QVariantList m_dailyIssues;
     int m_selectedIssueIndex = 0;
@@ -167,4 +195,8 @@ private:
     QVariantMap m_modelSettings;
     bool m_hasApiKey = false;
     QString m_lastToast;
+    QVariantList m_readerFontOptions;
+    QString m_readerFontFamily;
+    int m_readerFontSize = 16;
+    QString m_readerLineHeightMode = QStringLiteral("normal");
 };
