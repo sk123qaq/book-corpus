@@ -7,7 +7,7 @@
 ## 启动
 
 ```bash
-uv run --frozen python apps/daily/server.py --port 8772 --root /home/colaqaq/书库
+uv run --frozen python apps/daily/server.py --port 8772 --root <工作区目录>
 # 或在仓库根 .env 设置 BOOKS_ROOT 后直接启动
 uv run --frozen python apps/daily/server.py
 ```
@@ -46,9 +46,9 @@ uv run --frozen python apps/daily/server.py
 ## 生成
 
 ```bash
-book-corpus daily --root /home/colaqaq/书库 --dry-run   # 只看选书与提示词
-book-corpus daily --root /home/colaqaq/书库             # 写当天一期
-book-corpus daily install-timer --root /home/colaqaq/书库 --at 07:00
+book-corpus daily --root <工作区目录> --dry-run   # 只看选书与提示词
+book-corpus daily --root <工作区目录>             # 写当天一期
+book-corpus daily install-timer --root <工作区目录> --at 07:00
 ```
 
 生成器按日期做随机种子，同一天重跑会选同一章；已有当天文件时默认跳过，`--force` 才重写。`--book B0003 --chapter 2` 可以指定书与章。写盘前会校验字数、引文是否逐字出现在本章、行号是否对得上；两次不过就报错，不留半成品。

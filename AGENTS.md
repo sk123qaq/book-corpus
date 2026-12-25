@@ -51,7 +51,7 @@
 ## 现状
 
 <!-- numbers:start -->
-As of 2026-12-23：1,905 本书，1,810 本有 md，95 本待拆章（95 pdf；存档 125：图册 83、非中英文 42，政策不转不删）；1,006 条奖项记录，视图 1,006 条奖项软链；坑账 7 类。
+As of 2026-12-25：1,903 本书，1,808 本有 md，95 本待拆章（95 pdf；存档 125：图册 83、非中英文 42，政策不转不删）；1,006 条奖项记录，视图 1,006 条奖项软链；坑账 7 类。
 <!-- numbers:end -->
 
 **存档政策（2026-11-03 定）**：非中英文书不处理、不分章、不 OCR，只存不删；图册/艺术设定集只存不删不处理。判定来源：非中英文 = `工作区/批次/pdf-ocr-2026-10-19/defer/lang.tsv`（lang=ja），图册 = 普查与 ops 批次的 `skip_list.tsv`（verdict 不转-记图册）。操作台显示为「存档·非中英文」「存档·图册」（接口值仍是 `ja`、`gallery`），顶栏「待转」已扣除存档（随上方生成块实时变动；2026-11-03 定案时为 8：5 txt + 2 djvu + 1 csv）。存量已全部归入存档：10-19 普查的 73 本图册、10-26 新入账的 10 本图册与艺术设定集、42 本日文原版。5 txt 与 2 djvu 是中文书，仍属可转，只是不在当前批次范围。数字随转换变化，跑 `book-corpus numbers --write` 重写上面的块；`book-corpus catalog` 末行打印「未匹配 N 条」。
@@ -77,7 +77,7 @@ As of 2026-12-23：1,905 本书，1,810 本有 md，95 本待拆章（95 pdf；�
 | `build/阅读版索引.html` | 有阅读版 html 的书的总索引 |
 | `src/bookcorpus/` | 包与脚本。入口 `book-corpus`，`book-corpus list` 列全部 |
 | `docs/检索/` | 检索层方案、口径与踩坑账。工具仓文档，不在工作区 |
-| `.agents/skills/` | 随仓库提交的 pi 技能：`book-corpus-qa`、`ebook-to-md`、`chapter-html-versions`、`mineru`、`sync-docs`、`typesafe-ai`、`verify-book-corpus`、`verify-ops-write-lock`、`worker-execution` |
+| `.agents/skills/` | 随仓库提交的 pi 技能：`book-corpus-qa`、`ebook-to-md`、`chapter-html-versions`、`mineru`、`release-app`、`sync-docs`、`typesafe-ai`、`verify-book-corpus`、`verify-ops-write-lock`、`worker-execution` |
 | `apps/ops/` | 统一操作台服务、web 与运维文档，按需启动，127.0.0.1:8770；验收在 `tests/acceptance/ops/` 与 `tests/manual/ops/` |
 | `apps/demo/` | 检索流程演示页、回答与会话实现，按需启动，127.0.0.1:8765；验收在 `tests/acceptance/demo/` 与 `tests/manual/demo/` |
 | `apps/reading/` | 正文伴读工作台的书架、书目、正文与操作日志，按需启动，127.0.0.1:8771；验收在 `tests/test_reading_*.py` |
@@ -110,6 +110,7 @@ As of 2026-12-23：1,905 本书，1,810 本有 md，95 本待拆章（95 pdf；�
 - 开工第一天就 `git init`，先提交账本、脚本与方案，不跟正文。
 - 每个验证单元结束时在回复里给一行状态：完成了什么、下一个是什么、卡在哪。
 - 界面或交互改动先有能点、能截图、能断言的验收，再交付。判据是操作人不能在一分钟内点出问题。
+- **桌面应用发版纪律**：每次更新桌面应用版本（`pyproject.toml`、`desktop/CMakeLists.txt`、`packaging/arch/PKGBUILD`、`packaging/fedora/book-corpus.spec`）并编译新版安装包后，按 `.agents/skills/release-app/SKILL.md`（运行 `.agents/skills/release-app/scripts/release.sh`）将 Arch `.pkg.tar.zst`、Fedora `.rpm` 与 `SHA256SUMS.txt` 上传到 GitHub Releases（排除 debug / src 包）。
 - **文档同步纪律**：
   1. 改代码前先跑 `book-corpus docs check --since HEAD`，看这次改动会命中哪些文档的 `失效源：`。
   2. 文档与代码在同一个提交里改；`pre-commit` 的 `docs-coupling` 钩子会在漏改对应文档时给出提醒。
