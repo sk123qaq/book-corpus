@@ -36,7 +36,10 @@ def python(root):
 
 def builtin_available() -> bool:
     """检查当前解释器是否已内置 PDF 依赖（桌面打包态无需再建 .venv-pdf）。"""
-    return importlib.util.find_spec("pymupdf") is not None and importlib.util.find_spec("pypdf") is not None
+    try:
+        return importlib.util.find_spec("pymupdf") is not None and importlib.util.find_spec("pypdf") is not None
+    except ValueError:
+        return False
 
 
 def resolved_python(root) -> str:

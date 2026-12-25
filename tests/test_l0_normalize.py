@@ -338,7 +338,7 @@ def test_reading_frontend_contains_front_back_fold_logic():
     assert "c.chapter_role === 'front_back'" in chapter_js
 
 
-def test_pdf_text_to_md_removes_headers_pages_and_emits_headings(tmp_path: Path):
+def test_pdf_text_to_md_removes_headers_pages_and_emits_headings(tmp_path: Path, monkeypatch):
     import sys as _sys
     import types
 
@@ -414,7 +414,8 @@ def test_pdf_text_to_md_removes_headers_pages_and_emits_headings(tmp_path: Path)
             return self._pages[idx]
 
     fake_fitz = types.ModuleType("pymupdf")
-    _sys.modules.setdefault("pymupdf", fake_fitz)
+    if "pymupdf" not in _sys.modules:
+        monkeypatch.setitem(_sys.modules, "pymupdf", fake_fitz)
     from bookcorpus.scripts import pdf_text_to_md as PT
 
     pages, _dropped, _used = PT.extract(_FakeDoc(), str(tmp_path / "out"))
