@@ -2,6 +2,22 @@
 
 `book-corpus-desktop` 是基于 **Qt 6 / QML** 的原生桌面应用（不再依赖 Electron 或 257 MB AppImage），运行时通过单一 `book-corpus serve` Python 进程驱动后端，按需懒加载 `QtWebEngineQuick`。
 
+## 零、直接下载安装包（GitHub Releases）
+
+普通用户无需自行构建，直接前往 [GitHub Releases](https://github.com/sk123qaq/book-corpus/releases/latest) 下载对应发行版的安装包与 `SHA256SUMS.txt`：
+
+- **Arch / Omarchy Linux**：
+
+  ```bash
+  sudo pacman -U book-corpus-desktop-*-x86_64.pkg.tar.zst
+  ```
+
+- **Fedora**：
+
+  ```bash
+  sudo dnf install ./book-corpus-desktop-*.x86_64.rpm
+  ```
+
 ## 一、本机开发构建与安装（Omarchy / Arch / Fedora 通用）
 
 ```bash

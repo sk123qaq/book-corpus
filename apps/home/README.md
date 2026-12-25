@@ -9,7 +9,7 @@
 ## 起
 
 ```bash
-uv run --frozen python apps/home/server.py --root /home/colaqaq/书库
+uv run --frozen python apps/home/server.py --root <实例根>
 ```
 
 打开 `http://127.0.0.1:8773`。
