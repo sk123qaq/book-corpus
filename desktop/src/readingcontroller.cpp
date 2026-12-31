@@ -500,9 +500,12 @@ void ReadingController::resetState() {
     m_subjects.clear();
     m_selectedUid.clear();
     m_currentBook.clear();
+    m_currentBookProgress.clear();
     m_chapters.clear();
     m_selectedChapterNum = 0;
     m_selectedChapterUrl.clear();
+    m_pendingResumeBlockId.clear();
+    m_keepPendingResumeOnce = false;
     m_readingProfile.clear();
     rebuildEffectiveProfile();
     m_companionDoc.clear();
@@ -535,6 +538,10 @@ void ReadingController::resetState() {
     m_toolError.clear();
     m_recordsLogs.clear();
     m_recordsSummary.clear();
+    m_readingHistory.clear();
+    m_readingHistorySummary.clear();
+    if (m_shelfModel)
+        m_shelfModel->setStatusFilter(QStringLiteral("all"));
 
     m_zhHansBookTimer.stop();
     m_zhHansBookRunning = false;
@@ -563,6 +570,7 @@ void ReadingController::resetState() {
     emit selectionChanged();
     emit toolResultChanged();
     emit recordsChanged();
+    emit readingHistoryChanged();
     emit zhHansChanged();
     emit zhHansBookChanged();
     emit zhHansEstimateChanged();
@@ -580,8 +588,10 @@ void ReadingController::setViewMode(const QString &mode) {
         refreshShelf();
     else if (mode == QLatin1String("catalog") && (m_catalogBooks.isEmpty() || m_catalogDirty))
         refreshCatalog();
-    else if (mode == QLatin1String("records"))
+    else if (mode == QLatin1String("records")) {
+        refreshReadingHistory();
         refreshRecords();
+    }
 }
 
 void ReadingController::setChapterPanelOpen(bool open) {
@@ -636,6 +646,33 @@ void ReadingController::setShelfQuery(const QString &query) {
         return;
     m_shelfQuery = query;
     rebuildFilteredShelf();
+}
+
+QString ReadingController::shelfStatusFilter() const {
+    return m_shelfModel ? m_shelfModel->statusFilter() : QStringLiteral("all");
+}
+
+void ReadingController::setShelfStatusFilter(const QString &filter) {
+    if (!m_shelfModel)
+        return;
+    const QString prev = m_shelfModel->statusFilter();
+    m_shelfModel->setStatusFilter(filter);
+    if (m_shelfModel->statusFilter() != prev)
+        emit shelfChanged();
+}
+
+QString ReadingController::currentBookStatus() const {
+    const QString st = m_currentBookProgress.value(QStringLiteral("status")).toString().trimmed().toLower();
+    if (st == QLatin1String("reading") || st == QLatin1String("finished"))
+        return st;
+    return QStringLiteral("unread");
+}
+
+void ReadingController::clearPendingResumeBlock() {
+    if (m_pendingResumeBlockId.isEmpty())
+        return;
+    m_pendingResumeBlockId.clear();
+    emit chapterChanged();
 }
 
 void ReadingController::setCatalogQuery(const QString &query) {
@@ -776,8 +813,10 @@ void ReadingController::activate() {
             refreshShelf();
         if (m_viewMode == QLatin1String("catalog") && (m_catalogBooks.isEmpty() || m_catalogDirty))
             refreshCatalog();
-        if (m_viewMode == QLatin1String("records"))
+        if (m_viewMode == QLatin1String("records")) {
+            refreshReadingHistory();
             refreshRecords();
+        }
     });
 }
 
@@ -884,6 +923,179 @@ void ReadingController::refreshRecords() {
     });
 }
 
+void ReadingController::refreshReadingHistory() {
+    withBase([this](const QString &base) {
+        m_backend->httpJson(QStringLiteral("GET"), base + QStringLiteral("/api/reading-history"), {}, 15000,
+                            [this](bool ok, int, const QVariantMap &data) {
+                                if (!ok)
+                                    return;
+                                m_readingHistory = data.value(QStringLiteral("items")).toList();
+                                m_readingHistorySummary = data.value(QStringLiteral("summary")).toMap();
+                                emit readingHistoryChanged();
+                            });
+    });
+}
+
+void ReadingController::applyProgressUpdate(const QString &uid, const QVariantMap &progress, int optimisticChapter) {
+    const QString cleanUid = uid.trimmed();
+    if (cleanUid.isEmpty())
+        return;
+
+    const QString status = progress.value(QStringLiteral("status")).toString().trimmed().toLower();
+    QSet<int> readSet;
+    for (const QVariant &v : progress.value(QStringLiteral("read_chapters")).toList()) {
+        const int n = v.toInt();
+        if (n > 0)
+            readSet.insert(n);
+    }
+    if (optimisticChapter > 0)
+        readSet.insert(optimisticChapter);
+
+    bool bookDirty = false;
+    if (cleanUid == m_selectedUid) {
+        if (!progress.isEmpty()) {
+            m_currentBookProgress = progress;
+            m_currentBook.insert(QStringLiteral("reading_progress"), progress);
+            bookDirty = true;
+        }
+        if (status == QLatin1String("unread")) {
+            for (int i = 0; i < m_chapters.size(); ++i) {
+                QVariantMap ch = m_chapters.at(i).toMap();
+                if (ch.value(QStringLiteral("is_read")).toBool()) {
+                    ch.insert(QStringLiteral("is_read"), false);
+                    m_chapters[i] = ch;
+                    bookDirty = true;
+                }
+            }
+        } else if (!readSet.isEmpty()) {
+            for (int i = 0; i < m_chapters.size(); ++i) {
+                QVariantMap ch = m_chapters.at(i).toMap();
+                const int n = ch.value(QStringLiteral("n")).toInt();
+                if (readSet.contains(n) && !ch.value(QStringLiteral("is_read")).toBool()) {
+                    ch.insert(QStringLiteral("is_read"), true);
+                    m_chapters[i] = ch;
+                    bookDirty = true;
+                }
+            }
+        }
+    }
+
+    if (!progress.isEmpty()) {
+        for (int i = 0; i < m_shelfBooks.size(); ++i) {
+            QVariantMap b = m_shelfBooks.at(i).toMap();
+            if (b.value(QStringLiteral("uid")).toString() != cleanUid)
+                continue;
+            if (progress.contains(QStringLiteral("status")))
+                b.insert(QStringLiteral("reading_status"), progress.value(QStringLiteral("status")));
+            if (progress.contains(QStringLiteral("last_chapter")))
+                b.insert(QStringLiteral("last_chapter"), progress.value(QStringLiteral("last_chapter")));
+            if (progress.contains(QStringLiteral("last_block_id")))
+                b.insert(QStringLiteral("last_block_id"), progress.value(QStringLiteral("last_block_id")));
+            if (progress.contains(QStringLiteral("read_chapters")))
+                b.insert(QStringLiteral("read_chapters_count"), progress.value(QStringLiteral("read_chapters")).toList().size());
+            if (progress.contains(QStringLiteral("last_read_at")))
+                b.insert(QStringLiteral("last_read_at"), progress.value(QStringLiteral("last_read_at")));
+            if (progress.contains(QStringLiteral("finished_at")))
+                b.insert(QStringLiteral("finished_at"), progress.value(QStringLiteral("finished_at")));
+            else if (status != QLatin1String("finished"))
+                b.insert(QStringLiteral("finished_at"), QString());
+            m_shelfBooks[i] = b;
+            if (m_heroBook.value(QStringLiteral("uid")).toString() == cleanUid)
+                m_heroBook = b;
+            break;
+        }
+        if (m_shelfModel)
+            m_shelfModel->updateBookProgress(cleanUid, progress);
+        m_shelfDirty = true;
+    }
+
+    if (bookDirty)
+        emit bookChanged();
+}
+
+void ReadingController::recordChapterProgress(const QString &uid, int chapterNum, const QString &blockId) {
+    const QString cleanUid = uid.trimmed();
+    if (cleanUid.isEmpty() || chapterNum <= 0)
+        return;
+
+    // Optimistically mark the chapter as read in the spine TOC.
+    if (cleanUid == m_selectedUid) {
+        bool tocChanged = false;
+        for (int i = 0; i < m_chapters.size(); ++i) {
+            QVariantMap ch = m_chapters.at(i).toMap();
+            if (ch.value(QStringLiteral("n")).toInt() == chapterNum && !ch.value(QStringLiteral("is_read")).toBool()) {
+                ch.insert(QStringLiteral("is_read"), true);
+                m_chapters[i] = ch;
+                tocChanged = true;
+                break;
+            }
+        }
+        if (tocChanged)
+            emit bookChanged();
+    }
+
+    const QVariantMap body{
+        {QStringLiteral("action"), QStringLiteral("touch")},
+        {QStringLiteral("chapter"), chapterNum},
+        {QStringLiteral("block_id"), blockId.trimmed()},
+    };
+
+    withBase([this, cleanUid, chapterNum, body](const QString &base) {
+        const QString url = base + QStringLiteral("/api/reading-progress/")
+                            + QString::fromUtf8(QUrl::toPercentEncoding(cleanUid));
+        m_backend->httpJson(QStringLiteral("POST"), url, body, 15000,
+                            [this, cleanUid, chapterNum](bool ok, int, const QVariantMap &data) {
+                                if (!ok)
+                                    return;
+                                const QVariantMap progress = data.value(QStringLiteral("progress")).toMap();
+                                applyProgressUpdate(cleanUid, progress, chapterNum);
+                            });
+    });
+}
+
+void ReadingController::setBookReadingStatus(const QString &uid, const QString &status, int chapterNum) {
+    const QString cleanUid = uid.trimmed();
+    if (cleanUid.isEmpty())
+        return;
+    const QString norm = status.trimmed().toLower();
+    if (norm != QLatin1String("reading") && norm != QLatin1String("finished") && norm != QLatin1String("unread"))
+        return;
+
+    QVariantMap body{
+        {QStringLiteral("action"), QStringLiteral("status")},
+        {QStringLiteral("status"), norm},
+    };
+    if (chapterNum > 0)
+        body.insert(QStringLiteral("chapter"), chapterNum);
+
+    withBase([this, cleanUid, norm, body](const QString &base) {
+        const QString url = base + QStringLiteral("/api/reading-progress/")
+                            + QString::fromUtf8(QUrl::toPercentEncoding(cleanUid));
+        m_backend->httpJson(QStringLiteral("POST"), url, body, 15000,
+                            [this, cleanUid, norm](bool ok, int, const QVariantMap &data) {
+                                if (!ok) {
+                                    const QString err = data.value(QStringLiteral("error")).toString().trimmed();
+                                    m_backend->showToast(err.isEmpty() ? QStringLiteral("更新阅读状态失败") : err, true);
+                                    return;
+                                }
+                                const QVariantMap progress = data.value(QStringLiteral("progress")).toMap();
+                                applyProgressUpdate(cleanUid, progress);
+                                if (m_viewMode == QLatin1String("shelf"))
+                                    refreshShelf();
+                                else
+                                    m_shelfDirty = true;
+                                if (m_viewMode == QLatin1String("records"))
+                                    refreshReadingHistory();
+                                if (norm == QLatin1String("finished"))
+                                    m_backend->showToast(QStringLiteral("已标为已读完"));
+                                else if (norm == QLatin1String("reading"))
+                                    m_backend->showToast(QStringLiteral("已改回在读"));
+                                else
+                                    m_backend->showToast(QStringLiteral("已移出阅读记录"));
+                            });
+    });
+}
+
 void ReadingController::openBook(const QString &uid, int chapterNum, const QVariantMap &arrival) {
     const QString cleanUid = uid.trimmed();
     if (cleanUid.isEmpty())
@@ -897,6 +1109,9 @@ void ReadingController::openBook(const QString &uid, int chapterNum, const QVari
     emit zhHansEstimateChanged();
 
     m_selectedUid = cleanUid;
+    m_currentBookProgress.clear();
+    m_pendingResumeBlockId.clear();
+    m_keepPendingResumeOnce = false;
     m_viewMode = QStringLiteral("reader");
     setArrival(arrival);
     emit stateChanged();
@@ -916,13 +1131,29 @@ void ReadingController::openBook(const QString &uid, int chapterNum, const QVari
                                     return;
                                 }
                                 m_currentBook = data.value(QStringLiteral("book")).toMap();
+                                m_currentBookProgress = m_currentBook.value(QStringLiteral("reading_progress")).toMap();
                                 m_chapters = data.value(QStringLiteral("chapters")).toList();
                                 emit bookChanged();
+                                const QString progStatus =
+                                    m_currentBookProgress.value(QStringLiteral("status")).toString().trimmed().toLower();
+                                const int lastCh = m_currentBookProgress.value(QStringLiteral("last_chapter")).toInt();
                                 int target = chapterNum > 0 ? chapterNum : 1;
-                                if (chapterNum <= 0 && !m_chapters.isEmpty())
-                                    target = m_chapters.first().toMap().value(QStringLiteral("n")).toInt();
+                                if (chapterNum <= 0) {
+                                    if (progStatus == QLatin1String("reading") && lastCh > 0)
+                                        target = lastCh;
+                                    else if (!m_chapters.isEmpty())
+                                        target = m_chapters.first().toMap().value(QStringLiteral("n")).toInt();
+                                }
                                 if (target <= 0)
                                     target = 1;
+                                if (arrival.isEmpty() && lastCh > 0 && target == lastCh) {
+                                    const QString resumeBid =
+                                        m_currentBookProgress.value(QStringLiteral("last_block_id")).toString().trimmed();
+                                    if (!resumeBid.isEmpty()) {
+                                        m_pendingResumeBlockId = resumeBid;
+                                        m_keepPendingResumeOnce = true;
+                                    }
+                                }
                                 setArrival(arrival);
                                 selectChapter(target);
                                 pollBookZhHansStatus();
@@ -1024,6 +1255,11 @@ void ReadingController::selectChapter(int chapterNum) {
         m_multiSelector->clearSelection();
 
     m_selectedChapterNum = chapterNum;
+    if (m_keepPendingResumeOnce) {
+        m_keepPendingResumeOnce = false;
+    } else {
+        m_pendingResumeBlockId.clear();
+    }
     m_chapterMap.clear();
     m_chapterPreflight.clear();
     m_chapterFootnotes.clear();
@@ -1171,6 +1407,14 @@ void ReadingController::fetchChapterMeta(const QString &uid, int chapterNum) {
                                 m_chapterFootnotes = data.value(QStringLiteral("footnotes")).toMap();
                                 m_chapterMapTerms = m_chapterMap.value(QStringLiteral("terms")).toList();
                                 m_readingProfile = data.value(QStringLiteral("reading_profile")).toMap();
+                                if (data.contains(QStringLiteral("reading_progress"))) {
+                                    const QVariantMap prog = data.value(QStringLiteral("reading_progress")).toMap();
+                                    if (!prog.isEmpty()) {
+                                        m_currentBookProgress = prog;
+                                        m_currentBook.insert(QStringLiteral("reading_progress"), prog);
+                                        emit bookChanged();
+                                    }
+                                }
 
                                 const QString lang = data.value(QStringLiteral("language")).toString().trimmed();
                                 m_chapterLanguage = lang.isEmpty() ? QStringLiteral("zh-Hans") : lang;
@@ -1201,6 +1445,9 @@ void ReadingController::fetchChapterMeta(const QString &uid, int chapterNum) {
                                 emit zhHansChanged();
                                 emit zhViewModeChanged();
                                 emit chapterChanged();
+
+                                if (!m_chapterBlocks.isEmpty())
+                                    recordChapterProgress(uid, chapterNum, m_pendingResumeBlockId);
                             });
 
         const QString cpUrl = chUrl + QStringLiteral("/companion");

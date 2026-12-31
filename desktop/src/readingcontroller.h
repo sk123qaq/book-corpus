@@ -35,6 +35,7 @@ class ReadingController : public QObject {
     Q_PROPERTY(QObject *multiSelector READ multiSelector CONSTANT)
 
     Q_PROPERTY(QString shelfQuery READ shelfQuery WRITE setShelfQuery NOTIFY shelfChanged)
+    Q_PROPERTY(QString shelfStatusFilter READ shelfStatusFilter WRITE setShelfStatusFilter NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList shelfBooks READ shelfBooks NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList shelfRecent READ shelfRecent NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList filteredShelfBooks READ filteredShelfBooks NOTIFY shelfChanged)
@@ -49,9 +50,12 @@ class ReadingController : public QObject {
 
     Q_PROPERTY(QString selectedUid READ selectedUid NOTIFY bookChanged)
     Q_PROPERTY(QVariantMap currentBook READ currentBook NOTIFY bookChanged)
+    Q_PROPERTY(QVariantMap currentBookProgress READ currentBookProgress NOTIFY bookChanged)
+    Q_PROPERTY(QString currentBookStatus READ currentBookStatus NOTIFY bookChanged)
     Q_PROPERTY(QVariantList chapters READ chapters NOTIFY bookChanged)
 
     Q_PROPERTY(int selectedChapterNum READ selectedChapterNum NOTIFY chapterChanged)
+    Q_PROPERTY(QString pendingResumeBlockId READ pendingResumeBlockId NOTIFY chapterChanged)
     Q_PROPERTY(QString selectedChapterUrl READ selectedChapterUrl NOTIFY chapterChanged)
     Q_PROPERTY(QVariantMap readingProfile READ readingProfile NOTIFY chapterChanged)
     Q_PROPERTY(QVariantMap effectiveProfile READ effectiveProfile NOTIFY chapterChanged)
@@ -109,6 +113,8 @@ class ReadingController : public QObject {
 
     Q_PROPERTY(QVariantList recordsLogs READ recordsLogs NOTIFY recordsChanged)
     Q_PROPERTY(QVariantMap recordsSummary READ recordsSummary NOTIFY recordsChanged)
+    Q_PROPERTY(QVariantList readingHistory READ readingHistory NOTIFY readingHistoryChanged)
+    Q_PROPERTY(QVariantMap readingHistorySummary READ readingHistorySummary NOTIFY readingHistoryChanged)
 
     Q_PROPERTY(QString chapterLanguage READ chapterLanguage NOTIFY zhHansChanged)
     Q_PROPERTY(QVariantMap zhHans READ zhHans NOTIFY zhHansChanged)
@@ -142,6 +148,7 @@ public:
     QObject *multiSelector() const;
 
     QString shelfQuery() const { return m_shelfQuery; }
+    QString shelfStatusFilter() const;
     QVariantList shelfBooks() const { return m_shelfBooks; }
     QVariantList shelfRecent() const { return m_shelfRecent; }
     QVariantList filteredShelfBooks() const { return m_filteredShelf; }
@@ -156,9 +163,12 @@ public:
 
     QString selectedUid() const { return m_selectedUid; }
     QVariantMap currentBook() const { return m_currentBook; }
+    QVariantMap currentBookProgress() const { return m_currentBookProgress; }
+    QString currentBookStatus() const;
     QVariantList chapters() const { return m_chapters; }
 
     int selectedChapterNum() const { return m_selectedChapterNum; }
+    QString pendingResumeBlockId() const { return m_pendingResumeBlockId; }
     QString selectedChapterUrl() const { return m_selectedChapterUrl; }
     QVariantMap readingProfile() const { return m_effectiveProfile; }
     QVariantMap effectiveProfile() const { return m_effectiveProfile; }
@@ -216,6 +226,8 @@ public:
 
     QVariantList recordsLogs() const { return m_recordsLogs; }
     QVariantMap recordsSummary() const { return m_recordsSummary; }
+    QVariantList readingHistory() const { return m_readingHistory; }
+    QVariantMap readingHistorySummary() const { return m_readingHistorySummary; }
 
     QString chapterLanguage() const { return m_chapterLanguage; }
     QVariantMap zhHans() const { return m_zhHans; }
@@ -241,6 +253,7 @@ public:
     void setSpineTab(const QString &tab);
     void setFocusMode(bool enabled);
     void setShelfQuery(const QString &query);
+    void setShelfStatusFilter(const QString &filter);
     void setCatalogQuery(const QString &query);
     void setCatalogSubject(const QString &subject);
     void setShowPins(bool show);
@@ -249,6 +262,10 @@ public:
     Q_INVOKABLE void refreshShelf();
     Q_INVOKABLE void refreshCatalog();
     Q_INVOKABLE void refreshRecords();
+    Q_INVOKABLE void refreshReadingHistory();
+    Q_INVOKABLE void recordChapterProgress(const QString &uid, int chapterNum, const QString &blockId = {});
+    Q_INVOKABLE void setBookReadingStatus(const QString &uid, const QString &status, int chapterNum = 0);
+    Q_INVOKABLE void clearPendingResumeBlock();
     Q_INVOKABLE void openBook(const QString &uid, int chapterNum = 0, const QVariantMap &arrival = {});
     Q_INVOKABLE void openChapterLink(const QString &uid, int chapterNum, const QVariantMap &arrival = {});
     Q_INVOKABLE bool openHref(const QString &href);
@@ -307,6 +324,7 @@ signals:
     void switchesChanged();
     void toolResultChanged();
     void recordsChanged();
+    void readingHistoryChanged();
     void zhHansChanged();
     void zhHansBookChanged();
     void zhHansEstimateChanged();
@@ -365,6 +383,7 @@ private:
     void refreshBookMetaOnly(const QString &uid);
     void syncChapterZhHansSummaryToToc(int ch);
     void maybeConvertArrivalHl();
+    void applyProgressUpdate(const QString &uid, const QVariantMap &progress, int optimisticChapter = 0);
     bool hasUsableZhContent() const;
 
     Backend *m_backend = nullptr;
@@ -397,8 +416,11 @@ private:
 
     QString m_selectedUid;
     QVariantMap m_currentBook;
+    QVariantMap m_currentBookProgress;
     QVariantList m_chapters;
     int m_selectedChapterNum = 0;
+    QString m_pendingResumeBlockId;
+    bool m_keepPendingResumeOnce = false;
     QString m_selectedChapterUrl;
 
     QVariantMap m_readingProfile;
@@ -460,6 +482,8 @@ private:
 
     QVariantList m_recordsLogs;
     QVariantMap m_recordsSummary;
+    QVariantList m_readingHistory;
+    QVariantMap m_readingHistorySummary;
 
     QString m_chapterLanguage = QStringLiteral("zh-Hans");
     QVariantMap m_zhHans;

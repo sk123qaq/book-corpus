@@ -257,6 +257,7 @@ GlassCard {
         readonly property int chNum: Number((chData && (chData.n || chData.ordinal)) || 0)
         readonly property bool sel: chNum === readingModel.selectedChapterNum
         readonly property bool done: Number((chData && chData.ops_count) || 0) > 0
+        readonly property bool isRead: Boolean(chData && chData.is_read)
 
         Layout.fillWidth: true
         height: chCol.implicitHeight + 14
@@ -289,8 +290,8 @@ GlassCard {
                 Layout.preferredWidth: 8
                 Layout.preferredHeight: 8
                 radius: 4
-                color: chRow.sel ? theme.accent : (chRow.done ? (theme.light ? "#6ab5a2" : theme.success) : "transparent")
-                border.color: chRow.sel ? theme.accent : (chRow.done ? (theme.light ? "#6ab5a2" : theme.success) : theme.muted)
+                color: chRow.sel ? theme.accent : ((chRow.isRead || chRow.done) ? (theme.light ? "#6ab5a2" : theme.success) : "transparent")
+                border.color: chRow.sel ? theme.accent : ((chRow.isRead || chRow.done) ? (theme.light ? "#6ab5a2" : theme.success) : theme.muted)
                 border.width: 1.6
             }
 
@@ -304,7 +305,7 @@ GlassCard {
                     font.pixelSize: Math.max(11, theme.fontSize - 1)
                     font.weight: chRow.sel ? Font.DemiBold : Font.Normal
                     color: chRow.sel ? (theme.light ? Qt.darker(theme.accent, 1.45) : theme.foreground)
-                                     : (chRow.done ? theme.foreground : theme.muted)
+                                     : ((chRow.isRead || chRow.done) ? theme.foreground : theme.muted)
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
@@ -420,13 +421,34 @@ GlassCard {
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
-                Label {
-                    readonly property int curIdx: root.chapterIndex()
-                    visible: readingModel.chapters.length > 0
-                    text: "第 " + (curIdx >= 0 ? curIdx + 1 : 0) + " / " + readingModel.chapters.length + " 章"
-                    font.pixelSize: Math.max(9, theme.fontSize - 3)
-                    font.weight: Font.DemiBold
-                    color: root.kickerColor
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label {
+                        readonly property int curIdx: root.chapterIndex()
+                        visible: readingModel.chapters.length > 0
+                        text: "第 " + (curIdx >= 0 ? curIdx + 1 : 0) + " / " + readingModel.chapters.length + " 章"
+                        font.pixelSize: Math.max(9, theme.fontSize - 3)
+                        font.weight: Font.DemiBold
+                        color: root.kickerColor
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                    }
+                    PillButton {
+                        visible: readingModel.selectedUid.length > 0
+                        readonly property bool isFin: readingModel.currentBookStatus === "finished"
+                        text: isFin ? "已读 ✓" : "标为已读"
+                        variant: isFin ? "teal" : "ghost"
+                        compact: true
+                        implicitHeight: 22
+                        horizontalPadding: 8
+                        fontSize: 10
+                        toolTipText: isFin ? "点击改回在读" : "标记全书已读完"
+                        onClicked: readingModel.setBookReadingStatus(
+                            readingModel.selectedUid,
+                            isFin ? "reading" : "finished",
+                            readingModel.selectedChapterNum)
+                    }
                 }
             }
         }

@@ -1,8 +1,9 @@
 """阅读工作台持久化：唯一写区 ``工作区/阅读``。
 
-只存三类可随时删除再生的轻量产物：
+只存轻量产物与阅读进度：
 - ``<uid>/ch/<nn>/assist_notes.json``：读者手动钉住的局部旁批
 - ``<uid>/ch/<nn>/chapter_map.json``：按需生成的全章知识地图与术语表
+- ``reading_progress.json``：每本书的阅读状态、最近章节与已读章列表
 - ``ops_log.jsonl``：各章各功能的 append-only 操作日志
 """
 
@@ -39,6 +40,52 @@ def _payload_stale(doc, source_sha):
     if doc_sha != source_sha:
         return True
     return doc.get("block_version") != BLOCK_VERSION
+
+
+def _normalize_progress_entry(uid, raw):
+    """规范化单本书的阅读进度记录，返回可安全修改的副本。"""
+    data = raw if isinstance(raw, dict) else {}
+    status = "finished" if data.get("status") == "finished" else "reading"
+    raw_last = data.get("last_chapter")
+    try:
+        last_chapter = 0 if isinstance(raw_last, bool) or raw_last in (None, "") else max(0, int(raw_last))
+    except (TypeError, ValueError):
+        last_chapter = 0
+    read_set: set[int] = set()
+    raw_chapters = data.get("read_chapters")
+    if isinstance(raw_chapters, list):
+        for item in raw_chapters:
+            if isinstance(item, bool):
+                continue
+            try:
+                ch_n = int(item)
+            except (TypeError, ValueError):
+                continue
+            if ch_n > 0:
+                read_set.add(ch_n)
+    return {
+        "uid": uid,
+        "status": status,
+        "last_chapter": last_chapter,
+        "last_block_id": str(data.get("last_block_id") or "").strip(),
+        "read_chapters": sorted(read_set),
+        "started_at": str(data.get("started_at") or "").strip(),
+        "last_read_at": str(data.get("last_read_at") or "").strip(),
+        "finished_at": str(data.get("finished_at") or "").strip(),
+    }
+
+
+def _unread_progress(uid):
+    return {
+        "uid": uid,
+        "status": "unread",
+        "last_chapter": 0,
+        "last_block_id": "",
+        "read_chapters": [],
+        "started_at": "",
+        "last_read_at": "",
+        "finished_at": "",
+    }
 
 
 class Store:
@@ -419,6 +466,200 @@ class Store:
             "maps": total_maps,
             "notes": total_notes,
         }
+
+    # ---- 阅读进度与历史（reading_progress.json） -----------------------
+    def reading_progress_path(self):
+        return os.path.join(self.base, "reading_progress.json")
+
+    def _seed_progress_from_ops(self):
+        """从 ops_log.jsonl 按时间正序冷启动推演阅读进度（只读，不落盘）。"""
+        path = self.ops_log_path()
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.readlines()
+        except OSError:
+            return {}
+        seeded: dict[str, dict] = {}
+        chapters_by_uid: dict[str, set[int]] = {}
+        for raw in lines:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                item = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(item, dict):
+                continue
+            uid = str(item.get("uid") or "").strip()
+            if not UID_RE.match(uid):
+                continue
+            n_raw = item.get("n")
+            if isinstance(n_raw, bool) or n_raw in (None, ""):
+                continue
+            try:
+                n_int = int(n_raw)
+            except (TypeError, ValueError):
+                continue
+            if n_int <= 0:
+                continue
+            ts = str(item.get("ts") or "").strip()
+            if uid not in seeded:
+                seeded[uid] = {
+                    "uid": uid,
+                    "status": "reading",
+                    "last_chapter": n_int,
+                    "last_block_id": "",
+                    "read_chapters": [],
+                    "started_at": ts,
+                    "last_read_at": ts,
+                    "finished_at": "",
+                }
+                chapters_by_uid[uid] = {n_int}
+            else:
+                entry = seeded[uid]
+                chapters_by_uid[uid].add(n_int)
+                entry["last_chapter"] = n_int
+                if not entry["started_at"] and ts:
+                    entry["started_at"] = ts
+                if ts:
+                    entry["last_read_at"] = ts
+        out = {}
+        for uid, entry in seeded.items():
+            entry["read_chapters"] = sorted(chapters_by_uid[uid])
+            out[uid] = _normalize_progress_entry(uid, entry)
+        return out
+
+    def _read_progress_map_from_disk(self):
+        doc = self._read_json(self.reading_progress_path())
+        if not isinstance(doc, dict):
+            return {}
+        books = doc.get("books")
+        if not isinstance(books, dict):
+            return {}
+        out = {}
+        for uid, raw in books.items():
+            uid_s = str(uid or "").strip()
+            if not UID_RE.match(uid_s) or not isinstance(raw, dict):
+                continue
+            out[uid_s] = _normalize_progress_entry(uid_s, raw)
+        return out
+
+    def _load_progress_for_write(self):
+        if not os.path.exists(self.reading_progress_path()):
+            return self._seed_progress_from_ops()
+        return self._read_progress_map_from_disk()
+
+    def _save_progress_map(self, books_map):
+        payload = {
+            "schema": 1,
+            "bootstrapped": True,
+            "updated_at": _now_iso(),
+            "books": books_map,
+        }
+        self._write(self.reading_progress_path(), json.dumps(payload, ensure_ascii=False, indent=1))
+        return payload
+
+    def reading_progress(self):
+        if not os.path.exists(self.reading_progress_path()):
+            return self._seed_progress_from_ops()
+        return self._read_progress_map_from_disk()
+
+    def book_reading_progress(self, uid):
+        uid = self._check_uid(uid)
+        entry = self.reading_progress().get(uid)
+        return _normalize_progress_entry(uid, entry) if entry is not None else None
+
+    def touch_reading_progress(self, uid, chapter_n, *, block_id=""):
+        uid, n = self._check(uid, chapter_n)
+        clean_block = str(block_id or "").strip()
+        path = self.reading_progress_path()
+        with self._file_lock(path):
+            books = self._load_progress_for_write()
+            now = _now_iso()
+            existing = books.get(uid)
+            if existing is not None:
+                prev_chapter = int(existing.get("last_chapter") or 0)
+                status = "finished" if existing.get("status") == "finished" else "reading"
+                read_set = {int(x) for x in (existing.get("read_chapters") or []) if int(x) > 0}
+                read_set.add(n)
+                if clean_block:
+                    new_block_id = clean_block
+                elif prev_chapter != n:
+                    new_block_id = ""
+                else:
+                    new_block_id = str(existing.get("last_block_id") or "")
+                entry = {
+                    "uid": uid,
+                    "status": status,
+                    "last_chapter": n,
+                    "last_block_id": new_block_id,
+                    "read_chapters": sorted(read_set),
+                    "started_at": str(existing.get("started_at") or "") or now,
+                    "last_read_at": now,
+                    "finished_at": str(existing.get("finished_at") or ""),
+                }
+            else:
+                entry = {
+                    "uid": uid,
+                    "status": "reading",
+                    "last_chapter": n,
+                    "last_block_id": clean_block,
+                    "read_chapters": [n],
+                    "started_at": now,
+                    "last_read_at": now,
+                    "finished_at": "",
+                }
+            books[uid] = entry
+            self._save_progress_map(books)
+        return _normalize_progress_entry(uid, entry)
+
+    def set_reading_status(self, uid, status, *, chapter_n=None, total_chapters=0):
+        uid = self._check_uid(uid)
+        clean_status = str(status or "").strip().lower()
+        if clean_status not in ("reading", "finished", "unread"):
+            raise ValueError("status 必须是 reading、finished 或 unread")
+        n_val = 0
+        if chapter_n is not None and str(chapter_n).strip() != "":
+            if isinstance(chapter_n, bool):
+                raise ValueError("非法章号")
+            n_val = int(chapter_n)
+            if n_val < 0:
+                raise ValueError("非法章号")
+        path = self.reading_progress_path()
+        with self._file_lock(path):
+            books = self._load_progress_for_write()
+            if clean_status == "unread":
+                books.pop(uid, None)
+                self._save_progress_map(books)
+                return _unread_progress(uid)
+            now = _now_iso()
+            existing = books.get(uid) or {}
+            read_set = {int(x) for x in (existing.get("read_chapters") or []) if int(x) > 0}
+            last_chapter = int(existing.get("last_chapter") or 0)
+            last_block_id = str(existing.get("last_block_id") or "")
+            started_at = str(existing.get("started_at") or "") or now
+            if n_val > 0:
+                if last_chapter != n_val:
+                    last_block_id = ""
+                last_chapter = n_val
+                read_set.add(n_val)
+            elif clean_status == "finished" and last_chapter == 0 and int(total_chapters or 0) > 0:
+                last_chapter = int(total_chapters)
+                read_set.add(last_chapter)
+            entry = {
+                "uid": uid,
+                "status": clean_status,
+                "last_chapter": last_chapter,
+                "last_block_id": last_block_id,
+                "read_chapters": sorted(read_set),
+                "started_at": started_at,
+                "last_read_at": now,
+                "finished_at": now if clean_status == "finished" else "",
+            }
+            books[uid] = entry
+            self._save_progress_map(books)
+        return _normalize_progress_entry(uid, entry)
 
     # ---- 操作日志（ops_log.jsonl） ------------------------------------
     def ops_log_path(self):

@@ -4,13 +4,21 @@ import QtQuick.Layouts
 
 Item {
     id: root
+    objectName: "readingRecordsView"
 
+    property string subTab: "history" // "history" | "ops"
+    property string historyFilter: "all" // "all" | "finished" | "reading"
     property bool filterCurrentBook: false
 
     readonly property var summary: (readingModel.recordsSummary && typeof readingModel.recordsSummary === "object")
                                    ? readingModel.recordsSummary : ({})
     readonly property var allLogs: listOf(readingModel.recordsLogs)
     readonly property var displayedLogs: filterLogs()
+
+    readonly property var histSummary: (readingModel.readingHistorySummary && typeof readingModel.readingHistorySummary === "object")
+                                       ? readingModel.readingHistorySummary : ({})
+    readonly property var allHistory: listOf(readingModel.readingHistory)
+    readonly property var displayedHistory: filterHistory()
 
     function listOf(v) {
         return (v && v.length !== undefined && typeof v !== "string") ? v : []
@@ -28,9 +36,33 @@ Item {
         return out
     }
 
+    function filterHistory() {
+        if (historyFilter === "all")
+            return allHistory
+        const out = []
+        for (let i = 0; i < allHistory.length; i++) {
+            const it = allHistory[i]
+            if (it && String(it.status || "") === historyFilter)
+                out.push(it)
+        }
+        return out
+    }
+
+    function formatDate(ts) {
+        if (!ts) return "—"
+        return String(ts).slice(0, 10)
+    }
+
     function formatTs(ts) {
         if (!ts) return "—"
         return String(ts).replace("T", " ").replace(/[+-]\d{2}:\d{2}$/, "")
+    }
+
+    function historyTitle(item) {
+        if (!item) return ""
+        if (readingModel.zhViewMode !== "orig" && item.zh_title)
+            return String(item.zh_title)
+        return String(item.title || item.uid || "未知书籍")
     }
 
     function actionLabel(action) {
@@ -93,7 +125,7 @@ Item {
         anchors.fill: parent
         spacing: 12
 
-        // Summary header bar
+        // Header bar with sub-view switcher + contextual summary chips
         GlassCard {
             Layout.fillWidth: true
             implicitHeight: hdrRow.implicitHeight + 20
@@ -102,26 +134,57 @@ Item {
             RowLayout {
                 id: hdrRow
                 anchors.fill: parent
-                anchors.leftMargin: 16
+                anchors.leftMargin: 14
                 anchors.rightMargin: 14
                 anchors.topMargin: 10
                 anchors.bottomMargin: 10
                 spacing: 10
 
-                AppIcon {
-                    name: "clock"
-                    iconSize: 16
-                    iconColor: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                SegmentedBar {
+                    itemHeight: 28
+                    currentKey: root.subTab
+                    items: [
+                        { key: "history", label: "阅读历程" },
+                        { key: "ops", label: "AI 操作日志" }
+                    ]
+                    onSelected: function(key) {
+                        root.subTab = key
+                        if (key === "history") readingModel.refreshReadingHistory()
+                        else readingModel.refreshRecords()
+                    }
                 }
 
-                Label {
-                    text: "伴读操作日志"
-                    font.pixelSize: theme.fontSize + 1
-                    font.weight: Font.Bold
-                    color: theme.foreground
-                }
-
+                // History summary chips
                 Flow {
+                    visible: root.subTab === "history"
+                    Layout.fillWidth: true
+                    spacing: 7
+                    GlassChip {
+                        text: "已读完 " + Number(root.histSummary.finished_books || 0) + " 本"
+                        variant: "ok"
+                        chipHeight: 22
+                    }
+                    GlassChip {
+                        text: "在读 " + Number(root.histSummary.reading_books || 0) + " 本"
+                        variant: "accent"
+                        chipHeight: 22
+                    }
+                    GlassChip {
+                        text: "累计读过 " + Number(root.histSummary.total_read_chapters || 0) + " 章"
+                        variant: "neutral"
+                        chipHeight: 22
+                    }
+                    GlassChip {
+                        visible: Number(root.histSummary.finished_this_month || 0) > 0
+                        text: "本月已读 " + Number(root.histSummary.finished_this_month || 0) + " 本"
+                        variant: "ok"
+                        chipHeight: 22
+                    }
+                }
+
+                // AI ops log summary chips
+                Flow {
+                    visible: root.subTab === "ops"
                     Layout.fillWidth: true
                     spacing: 7
                     GlassChip {
@@ -167,8 +230,21 @@ Item {
                     }
                 }
 
+                // History status filter pills
+                SegmentedBar {
+                    visible: root.subTab === "history"
+                    itemHeight: 26
+                    currentKey: root.historyFilter
+                    items: [
+                        { key: "all", label: "全部" },
+                        { key: "finished", label: "已读完" },
+                        { key: "reading", label: "在读" }
+                    ]
+                    onSelected: function(key) { root.historyFilter = key }
+                }
+
                 PillButton {
-                    visible: readingModel.selectedUid.length > 0
+                    visible: root.subTab === "ops" && readingModel.selectedUid.length > 0
                     text: root.filterCurrentBook ? "仅看当前书" : "全部书籍"
                     compact: true
                     variant: root.filterCurrentBook ? "teal" : "soft"
@@ -180,13 +256,197 @@ Item {
                     iconName: "refresh"
                     compact: true
                     variant: "soft"
-                    onClicked: readingModel.refreshRecords()
+                    onClicked: {
+                        readingModel.refreshReadingHistory()
+                        readingModel.refreshRecords()
+                    }
                 }
             }
         }
 
-        // Scrollable logs list
+        // Sub-view 0: 阅读历程
         GlassCard {
+            visible: root.subTab === "history"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            cardRadius: 18
+
+            ListView {
+                id: historyList
+                anchors.fill: parent
+                anchors.margins: 10
+                clip: true
+                reuseItems: true
+                spacing: 6
+                model: root.displayedHistory
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                delegate: Rectangle {
+                    id: hRow
+                    required property var modelData
+                    readonly property string rowUid: String((modelData && modelData.uid) || "")
+                    readonly property string rowStatus: String((modelData && modelData.status) || "reading")
+                    readonly property bool isFin: rowStatus === "finished"
+                    readonly property int lastCh: Number((modelData && modelData.last_chapter) || 0)
+                    readonly property int totalCh: Math.max(0, Number((modelData && modelData.chapters) || 0))
+                    readonly property int readCh: Number((modelData && modelData.read_chapters_count) || 0)
+                    readonly property real ratio: isFin ? 1.0 : (totalCh > 0 ? Math.min(1, Math.max(0, readCh / totalCh)) : 0)
+                    readonly property string dateStr: root.formatDate(isFin ? (modelData && modelData.finished_at) : (modelData && modelData.last_read_at))
+                    readonly property string lastChTitle: String((modelData && modelData.last_chapter_title) || "")
+
+                    width: ListView.view.width
+                    height: 68
+                    radius: 13
+                    color: hMa.containsMouse
+                           ? (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.88) : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.10))
+                           : (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.56) : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.44))
+                    border.width: 1
+                    border.color: hMa.containsMouse
+                                  ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.30)
+                                  : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.07 : 0.11)
+
+                    MouseArea {
+                        id: hMa
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: hRow.rowUid.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            if (hRow.rowUid.length > 0)
+                                readingModel.openBook(hRow.rowUid, hRow.lastCh > 0 ? hRow.lastCh : 1)
+                        }
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 12
+                        spacing: 12
+
+                        Label {
+                            Layout.preferredWidth: 78
+                            text: hRow.dateStr
+                            font.family: "monospace"
+                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                            color: theme.muted
+                        }
+
+                        GlassChip {
+                            text: hRow.isFin ? "已读完" : "在读"
+                            variant: hRow.isFin ? "ok" : "accent"
+                            chipHeight: 20
+                            fontSize: 9
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 3
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    text: root.historyTitle(hRow.modelData)
+                                    font.pixelSize: Math.max(12, theme.fontSize)
+                                    font.weight: Font.Bold
+                                    color: theme.foreground
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 320
+                                }
+                                Label {
+                                    visible: Boolean(hRow.modelData && hRow.modelData.author)
+                                    text: String((hRow.modelData && hRow.modelData.author) || "")
+                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                    color: theme.muted
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Label {
+                                    text: hRow.totalCh > 0
+                                          ? ("已读 " + hRow.readCh + " / " + hRow.totalCh + " 章")
+                                          : ("已读 " + hRow.readCh + " 章")
+                                    font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                    color: theme.muted
+                                }
+                                Rectangle {
+                                    visible: hRow.totalCh > 0 || hRow.isFin
+                                    Layout.preferredWidth: 88
+                                    Layout.preferredHeight: 4
+                                    radius: 2
+                                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                                    Rectangle {
+                                        anchors.left: parent.left
+                                        anchors.top: parent.top
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width * hRow.ratio
+                                        radius: 2
+                                        color: hRow.isFin ? (theme.light ? "#2f7d6b" : theme.success) : theme.accent
+                                    }
+                                }
+                                Label {
+                                    visible: hRow.lastChTitle.length > 0
+                                    text: hRow.lastChTitle
+                                    font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                    color: theme.muted
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+
+                        PillButton {
+                            text: hRow.isFin ? "改回在读" : "标为已读"
+                            variant: "ghost"
+                            compact: true
+                            implicitHeight: 26
+                            horizontalPadding: 10
+                            onClicked: readingModel.setBookReadingStatus(
+                                hRow.rowUid,
+                                hRow.isFin ? "reading" : "finished",
+                                hRow.lastCh)
+                        }
+
+                        PillButton {
+                            text: hRow.isFin ? "重读" : "继续读"
+                            variant: hRow.isFin ? "soft" : "teal"
+                            compact: true
+                            implicitHeight: 26
+                            horizontalPadding: 12
+                            onClicked: readingModel.openBook(hRow.rowUid, hRow.lastCh > 0 ? hRow.lastCh : 1)
+                        }
+                    }
+                }
+            }
+
+            ColumnLayout {
+                anchors.centerIn: parent
+                visible: root.displayedHistory.length === 0
+                spacing: 6
+                Label {
+                    text: root.historyFilter === "finished"
+                          ? "还没有标为已读完的书"
+                          : (root.historyFilter === "reading" ? "当前没有在读的书" : "还没有阅读历程记录")
+                    font.pixelSize: theme.fontSize + 2
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                    Layout.alignment: Qt.AlignHCenter
+                }
+                Label {
+                    text: "在书架翻开一本书或标为已读完后，进度和读完记录会自动出现在这里。"
+                    font.pixelSize: Math.max(10, theme.fontSize - 2)
+                    color: theme.muted
+                    Layout.alignment: Qt.AlignHCenter
+                }
+            }
+        }
+
+        // Sub-view 1: AI 操作日志
+        GlassCard {
+            visible: root.subTab === "ops"
             Layout.fillWidth: true
             Layout.fillHeight: true
             cardRadius: 18

@@ -143,6 +143,8 @@ Item {
                 root.maybeAutoExpandArrivalOrig()
                 if (readingModel.arrivalActive && root.arrBlockIds.length > 0)
                     arrivalFocusTimer.restart()
+                else if (readingModel.pendingResumeBlockId.length > 0 && readingModel.chapterBlocks.length > 0)
+                    resumeBlockTimer.restart()
             } else if (readingModel.arrivalActive && root.arrBlockIds.length > 0
                        && readingModel.chapterBlocks.length > 0
                        && (root._lastArrivalUidKey !== readingModel.selectedUid || root._lastArrivalChKey !== readingModel.selectedChapterNum)) {
@@ -150,6 +152,9 @@ Item {
                 root._lastArrivalChKey = readingModel.selectedChapterNum
                 root.maybeAutoExpandArrivalOrig()
                 arrivalFocusTimer.restart()
+            } else if (!readingModel.arrivalActive && readingModel.pendingResumeBlockId.length > 0
+                       && readingModel.chapterBlocks.length > 0) {
+                resumeBlockTimer.restart()
             }
         }
         function onArrivalChanged() {
@@ -210,6 +215,36 @@ Item {
                 root._lastArrivalUidKey = readingModel.selectedUid
                 root._lastArrivalChKey = readingModel.selectedChapterNum
                 root.focusBlock(String(root.arrBlockIds[0]), root.arrHl)
+            }
+        }
+    }
+
+    Timer {
+        id: resumeBlockTimer
+        interval: 90
+        repeat: false
+        onTriggered: {
+            const bid = String(readingModel.pendingResumeBlockId || "").trim()
+            if (bid.length > 0 && !readingModel.arrivalActive) {
+                root.scrollToBlockQuietly(bid)
+                readingModel.clearPendingResumeBlock()
+            }
+        }
+    }
+
+    Timer {
+        id: progressSyncTimer
+        interval: 1800
+        repeat: false
+        onTriggered: {
+            if (readingModel.viewMode === "reader"
+                    && readingModel.selectedUid.length > 0
+                    && readingModel.selectedChapterNum > 0
+                    && root.activeBlockId.length > 0) {
+                readingModel.recordChapterProgress(
+                    readingModel.selectedUid,
+                    readingModel.selectedChapterNum,
+                    root.activeBlockId)
             }
         }
     }
@@ -921,7 +956,7 @@ Item {
         selBarVisible = true
     }
 
-    function focusBlock(bid, quoteText) {
+    function scrollToBlockQuietly(bid) {
         const target = String(bid || "").trim()
         if (!target) return
         const blocks = listOf(readingModel.chapterBlocks)
@@ -937,9 +972,14 @@ Item {
         if (item) {
             const pt = item.mapToItem(blocksCol, 0, 0)
             const maxY = Math.max(0, readerFlickable.contentHeight - readerFlickable.height)
-            const nextY = Math.max(0, Math.min(maxY, pt.y - Math.max(40, readerFlickable.height * 0.28)))
-            readerFlickable.contentY = nextY
+            readerFlickable.contentY = Math.max(0, Math.min(maxY, pt.y - Math.max(40, readerFlickable.height * 0.28)))
         }
+    }
+
+    function focusBlock(bid, quoteText) {
+        const target = String(bid || "").trim()
+        if (!target) return
+        scrollToBlockQuietly(target)
         root.flashedBlockId = target
         flashTimer.restart()
         const qt = String(quoteText || "").trim()
@@ -964,7 +1004,11 @@ Item {
             }
         }
         if (!curBid) return
-        root.activeBlockId = curBid
+        if (curBid !== root.activeBlockId) {
+            root.activeBlockId = curBid
+            if (readingModel.selectedUid.length > 0 && readingModel.selectedChapterNum > 0)
+                progressSyncTimer.restart()
+        }
         const cmap = (readingModel.chapterMap && typeof readingModel.chapterMap === "object")
                      ? readingModel.chapterMap : ({})
         const sections = listOf(cmap.sections)
@@ -1269,142 +1313,274 @@ Item {
                     anchors.fill: parent
                     spacing: 14
 
-                    GlassCard {
-                        visible: readingModel.shelfRecent.length > 0
+                    ColumnLayout {
+                        visible: readingModel.shelfStatusFilter === "all"
+                                 && readingModel.shelfRecent.length > 0
                                  && readingModel.shelfQuery.trim().length === 0
                                  && Object.keys(root.heroBook).length > 0
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 140
-                        cardRadius: 20
+                        spacing: 10
 
-                        SoftGlow {
-                            anchors.fill: parent
-                            glowColor: theme.accent
-                            glowAlpha: theme.light ? 0.16 : 0.18
-                            centerX: 0.90
-                            centerY: -0.10
-                            radiusPx: 260
-                        }
+                        GlassCard {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 140
+                            cardRadius: 20
 
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 22
-                            anchors.rightMargin: 22
-                            anchors.topMargin: 16
-                            anchors.bottomMargin: 16
-                            spacing: 20
-
-                            Rectangle {
-                                Layout.preferredWidth: 76
-                                Layout.preferredHeight: 104
-                                radius: 9
-                                clip: true
-                                gradient: Gradient {
-                                    orientation: Gradient.Vertical
-                                    GradientStop { position: 0.0; color: root.coverPair(root.heroBook.uid || root.heroRecent.uid || "")[0] }
-                                    GradientStop { position: 1.0; color: root.coverPair(root.heroBook.uid || root.heroRecent.uid || "")[1] }
-                                }
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.top: parent.top
-                                    anchors.bottom: parent.bottom
-                                    width: 4
-                                    color: Qt.rgba(1, 1, 1, 0.22)
-                                }
-                                ColumnLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 9
-                                    spacing: 4
-                                    Label {
-                                        text: root.heroBook.author || ""
-                                        font.pixelSize: 8
-                                        color: Qt.rgba(1, 1, 1, 0.85)
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-                                    Label {
-                                        text: root.heroBook.title || ""
-                                        font.family: root.serif
-                                        font.pixelSize: 13
-                                        font.weight: Font.Bold
-                                        color: "white"
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 3
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-                                }
+                            SoftGlow {
+                                anchors.fill: parent
+                                glowColor: theme.accent
+                                glowAlpha: theme.light ? 0.16 : 0.18
+                                centerX: 0.90
+                                centerY: -0.10
+                                radiusPx: 260
                             }
 
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Label {
-                                    text: "继续读"
-                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                    font.weight: Font.DemiBold
-                                    color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
-                                }
-                                Label {
-                                    text: "《" + (root.heroBook.title || "") + "》"
-                                    font.family: root.serif
-                                    font.pixelSize: theme.fontSize + 10
-                                    font.weight: Font.Bold
-                                    color: theme.foreground
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                                Label {
-                                    text: "第 " + (root.heroRecent.n || "") + " 章「" + (root.heroRecent.title || "") + "」"
-                                          + (root.heroBook.author ? (" · " + root.heroBook.author) : "")
-                                          + (root.heroBook.chapters || root.heroBook.chapter_count ? (" · " + root.shelfMeta(root.heroBook)) : "")
-                                    font.pixelSize: Math.max(11, theme.fontSize - 1)
-                                    color: theme.muted
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: 22
+                                anchors.rightMargin: 22
+                                anchors.topMargin: 16
+                                anchors.bottomMargin: 16
+                                spacing: 20
+
                                 Rectangle {
-                                    Layout.preferredWidth: 240
-                                    Layout.preferredHeight: 6
-                                    Layout.topMargin: 4
-                                    radius: 3
-                                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                                    Layout.preferredWidth: 76
+                                    Layout.preferredHeight: 104
+                                    radius: 9
+                                    clip: true
+                                    gradient: Gradient {
+                                        orientation: Gradient.Vertical
+                                        GradientStop { position: 0.0; color: root.coverPair(root.heroBook.uid || root.heroRecent.uid || "")[0] }
+                                        GradientStop { position: 1.0; color: root.coverPair(root.heroBook.uid || root.heroRecent.uid || "")[1] }
+                                    }
                                     Rectangle {
                                         anchors.left: parent.left
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
-                                        width: parent.width * Math.min(1, Math.max(0.04,
-                                            Number(root.heroRecent.n || 0)
-                                            / Math.max(1, Number(root.heroBook.chapters || root.heroBook.chapter_count || 1))))
-                                        radius: 3
-                                        color: theme.accent
+                                        width: 4
+                                        color: Qt.rgba(1, 1, 1, 0.22)
+                                    }
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 9
+                                        spacing: 4
+                                        Label {
+                                            text: root.heroBook.author || ""
+                                            font.pixelSize: 8
+                                            color: Qt.rgba(1, 1, 1, 0.85)
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        Label {
+                                            text: root.displayBookTitle(root.heroBook)
+                                            font.family: root.serif
+                                            font.pixelSize: 13
+                                            font.weight: Font.Bold
+                                            color: "white"
+                                            wrapMode: Text.Wrap
+                                            maximumLineCount: 3
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
                                     }
                                 }
-                                Label {
-                                    readonly property int curN: Number(root.heroRecent.n || 0)
-                                    readonly property int totN: Math.max(1, Number(root.heroBook.chapters || root.heroBook.chapter_count || 1))
-                                    text: "全书第 " + curN + " 章 / 共 " + totN + " 章 · 已读 " + ((curN / totN) * 100).toFixed(1) + "%"
-                                    font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                    color: theme.muted
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    Label {
+                                        text: "继续读"
+                                        font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                        font.weight: Font.DemiBold
+                                        color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                                    }
+                                    Label {
+                                        text: "《" + root.displayBookTitle(root.heroBook) + "》"
+                                        font.family: root.serif
+                                        font.pixelSize: theme.fontSize + 10
+                                        font.weight: Font.Bold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Label {
+                                        text: "第 " + (root.heroRecent.n || "") + " 章「" + (root.heroRecent.title || "") + "」"
+                                              + (root.heroBook.author ? (" · " + root.heroBook.author) : "")
+                                              + (root.heroBook.chapters || root.heroBook.chapter_count ? (" · " + root.shelfMeta(root.heroBook)) : "")
+                                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                        color: theme.muted
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                    Rectangle {
+                                        Layout.preferredWidth: 240
+                                        Layout.preferredHeight: 6
+                                        Layout.topMargin: 4
+                                        radius: 3
+                                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            width: parent.width * Math.min(1, Math.max(0.04,
+                                                Number(root.heroRecent.n || 0)
+                                                / Math.max(1, Number(root.heroBook.chapters || root.heroBook.chapter_count || 1))))
+                                            radius: 3
+                                            color: theme.accent
+                                        }
+                                    }
+                                    Label {
+                                        readonly property int curN: Number(root.heroRecent.n || 0)
+                                        readonly property int totN: Math.max(1, Number(root.heroBook.chapters || root.heroBook.chapter_count || 1))
+                                        text: "全书第 " + curN + " 章 / 共 " + totN + " 章 · 已读 " + ((curN / totN) * 100).toFixed(1) + "%"
+                                        font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                        color: theme.muted
+                                    }
+                                }
+
+                                PillButton {
+                                    text: "翻开续读"
+                                    variant: "primary"
+                                    horizontalPadding: 22
+                                    onClicked: readingModel.openBook(root.heroRecent.uid || "",
+                                                                       Number(root.heroRecent.n || 0))
                                 }
                             }
+                        }
 
-                            PillButton {
-                                text: "翻开续读"
-                                variant: "primary"
-                                horizontalPadding: 22
-                                onClicked: readingModel.openBook(root.heroRecent.uid || "",
-                                                                   Number(root.heroRecent.n || 0))
+                        // Compact horizontal strip for additional recently read books (up to 4)
+                        RowLayout {
+                            visible: readingModel.shelfRecent.length > 1
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            Label {
+                                text: "最近在读"
+                                font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                font.weight: Font.DemiBold
+                                color: theme.muted
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Flickable {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 64
+                                contentWidth: recentStripRow.implicitWidth
+                                contentHeight: 64
+                                clip: true
+                                boundsBehavior: Flickable.StopAtBounds
+
+                                Row {
+                                    id: recentStripRow
+                                    spacing: 10
+
+                                    Repeater {
+                                        model: readingModel.shelfRecent.slice(1, 5)
+                                        delegate: Rectangle {
+                                            id: miniRecentCard
+                                            required property var modelData
+                                            readonly property string mUid: String((modelData && modelData.uid) || "")
+                                            readonly property int mCh: Number((modelData && modelData.n) || 0)
+                                            readonly property int mTotal: Math.max(0, Number((modelData && modelData.chapters) || 0))
+                                            readonly property string mTitle: (readingModel.zhViewMode !== "orig" && modelData && modelData.zh_title)
+                                                                           ? String(modelData.zh_title)
+                                                                           : String((modelData && (modelData.book_title || modelData.uid)) || "")
+                                            readonly property string mSub: (mTotal > 0 ? ("第 " + mCh + "/" + mTotal + " 章") : ("第 " + mCh + " 章"))
+                                                                         + ((modelData && modelData.title) ? (" · " + String(modelData.title)) : "")
+                                            readonly property real mRatio: mTotal > 0 ? Math.min(1, Math.max(0.05, mCh / mTotal)) : 0
+
+                                            width: 224
+                                            height: 64
+                                            radius: 12
+                                            color: miniMa.containsMouse
+                                                   ? (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.94) : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.92))
+                                                   : (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.78) : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.70))
+                                            border.width: 1
+                                            border.color: miniMa.containsMouse
+                                                          ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.36)
+                                                          : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+
+                                            Rectangle {
+                                                anchors.left: parent.left
+                                                anchors.top: parent.top
+                                                anchors.bottom: parent.bottom
+                                                anchors.topMargin: 8
+                                                anchors.bottomMargin: 8
+                                                width: 4
+                                                radius: 2
+                                                color: root.coverPair(miniRecentCard.mUid)[0]
+                                            }
+
+                                            Text {
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.top: parent.top
+                                                anchors.leftMargin: 13
+                                                anchors.rightMargin: 10
+                                                anchors.topMargin: 11
+                                                text: miniRecentCard.mTitle
+                                                font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                                font.weight: Font.DemiBold
+                                                color: theme.foreground
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.top: parent.top
+                                                anchors.leftMargin: 13
+                                                anchors.rightMargin: 10
+                                                anchors.topMargin: 32
+                                                text: miniRecentCard.mSub
+                                                font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                                color: theme.muted
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Rectangle {
+                                                visible: miniRecentCard.mRatio > 0
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.bottom: parent.bottom
+                                                anchors.leftMargin: 12
+                                                anchors.rightMargin: 10
+                                                anchors.bottomMargin: 6
+                                                height: 3
+                                                radius: 1.5
+                                                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.08)
+                                                Rectangle {
+                                                    anchors.left: parent.left
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    width: parent.width * miniRecentCard.mRatio
+                                                    radius: 1.5
+                                                    color: theme.accent
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: miniMa
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: readingModel.openBook(miniRecentCard.mUid, miniRecentCard.mCh)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 12
+                        spacing: 10
 
                         Rectangle {
-                            Layout.preferredWidth: 340
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 180
+                            Layout.maximumWidth: 340
                             Layout.preferredHeight: 36
                             radius: 18
                             color: theme.light ? Qt.rgba(1, 0.992, 0.980, 0.78) : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.72)
@@ -1439,10 +1615,22 @@ Item {
                             }
                         }
 
+                        SegmentedBar {
+                            itemHeight: 28
+                            currentKey: readingModel.shelfStatusFilter
+                            items: [
+                                { key: "all", label: "全部" },
+                                { key: "reading", label: readingModel.shelfModel.readingCount > 0 ? ("在读 " + readingModel.shelfModel.readingCount) : "在读" },
+                                { key: "finished", label: readingModel.shelfModel.finishedCount > 0 ? ("已读 " + readingModel.shelfModel.finishedCount) : "已读" },
+                                { key: "notes", label: readingModel.shelfModel.notesCount > 0 ? ("有伴读 " + readingModel.shelfModel.notesCount) : "有伴读" }
+                            ]
+                            onSelected: function(key) { readingModel.shelfStatusFilter = key }
+                        }
+
                         Label {
                             text: (readingModel.busy && readingModel.shelfBooks.length === 0)
                                   ? "正在读取书架…"
-                                  : (readingModel.shelfModel.count + " 本可读")
+                                  : (readingModel.shelfModel.count + " 本")
                             font.pixelSize: Math.max(10, theme.fontSize - 2)
                             color: theme.muted
                         }
@@ -1481,8 +1669,13 @@ Item {
                             required property color coverBottom
                             required property string zhBadge
                             required property string recentLabel
+                            required property string readingStatus
+                            required property double progressRatio
+                            required property string statusBadge
 
                             readonly property bool cardHovered: cardMa.containsMouse && !shelfGrid.moving
+                            readonly property string badgeText: statusBadge.length > 0 ? statusBadge : recentLabel
+                            readonly property bool isFinished: readingStatus === "finished"
 
                             width: shelfGrid.cellWidth
                             height: shelfGrid.cellHeight
@@ -1602,6 +1795,26 @@ Item {
                                         color: Qt.rgba(1, 1, 1, 0.78)
                                         elide: Text.ElideRight
                                     }
+                                    Rectangle {
+                                        visible: shelfCard.readingStatus === "reading" && shelfCard.progressRatio > 0
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.leftMargin: 8
+                                        anchors.rightMargin: 8
+                                        anchors.bottomMargin: 4
+                                        height: 3
+                                        radius: 1.5
+                                        color: Qt.rgba(1, 1, 1, 0.22)
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.top: parent.top
+                                            anchors.bottom: parent.bottom
+                                            width: parent.width * shelfCard.progressRatio
+                                            radius: 1.5
+                                            color: Qt.rgba(1, 1, 1, 0.88)
+                                        }
+                                    }
                                 }
 
                                 Text {
@@ -1621,7 +1834,7 @@ Item {
 
                                 Rectangle {
                                     id: recentPill
-                                    visible: shelfCard.recentLabel.length > 0
+                                    visible: shelfCard.badgeText.length > 0
                                     anchors.right: parent.right
                                     anchors.bottom: parent.bottom
                                     anchors.rightMargin: 12
@@ -1629,14 +1842,18 @@ Item {
                                     width: rtBadgeLbl.implicitWidth + 12
                                     height: 16
                                     radius: 8
-                                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
+                                    color: shelfCard.isFinished
+                                           ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, theme.light ? 0.16 : 0.24)
+                                           : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
                                     Text {
                                         id: rtBadgeLbl
                                         anchors.centerIn: parent
-                                        text: shelfCard.recentLabel
+                                        text: shelfCard.badgeText
                                         font.pixelSize: Math.max(9, theme.fontSize - 4)
                                         font.weight: Font.DemiBold
-                                        color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                                        color: shelfCard.isFinished
+                                               ? (theme.light ? "#2f7d6b" : theme.success)
+                                               : (theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent)
                                     }
                                 }
 
@@ -1657,9 +1874,51 @@ Item {
                                     id: cardMa
                                     anchors.fill: parent
                                     hoverEnabled: true
+                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: readingModel.openBook(shelfCard.uid, 0)
+                                    onClicked: function(mouse) {
+                                        if (mouse.button === Qt.RightButton) {
+                                            shelfCardMenu.targetUid = shelfCard.uid
+                                            shelfCardMenu.targetStatus = shelfCard.readingStatus
+                                            shelfCardMenu.popup()
+                                        } else {
+                                            readingModel.openBook(shelfCard.uid, 0)
+                                        }
+                                    }
                                 }
+                            }
+                        }
+                    }
+
+                    Menu {
+                        id: shelfCardMenu
+                        property string targetUid: ""
+                        property string targetStatus: "unread"
+
+                        MenuItem {
+                            text: shelfCardMenu.targetStatus === "reading" ? "继续阅读" : "翻开阅读"
+                            onTriggered: {
+                                if (shelfCardMenu.targetUid.length > 0)
+                                    readingModel.openBook(shelfCardMenu.targetUid, 0)
+                            }
+                        }
+                        MenuItem {
+                            text: shelfCardMenu.targetStatus === "finished" ? "改回在读" : "标为已读完"
+                            onTriggered: {
+                                if (shelfCardMenu.targetUid.length > 0)
+                                    readingModel.setBookReadingStatus(
+                                        shelfCardMenu.targetUid,
+                                        shelfCardMenu.targetStatus === "finished" ? "reading" : "finished",
+                                        0)
+                            }
+                        }
+                        MenuItem {
+                            visible: shelfCardMenu.targetStatus !== "unread"
+                            height: visible ? implicitHeight : 0
+                            text: "移出阅读记录"
+                            onTriggered: {
+                                if (shelfCardMenu.targetUid.length > 0)
+                                    readingModel.setBookReadingStatus(shelfCardMenu.targetUid, "unread", 0)
                             }
                         }
                     }
@@ -1668,7 +1927,14 @@ Item {
                         visible: !readingModel.busy && readingModel.shelfModel.count === 0
                         Layout.alignment: Qt.AlignHCenter
                         Layout.bottomMargin: 40
-                        text: readingModel.shelfBooks.length === 0 ? "书架还是空的" : "没有匹配的书，换个关键词试试"
+                        text: {
+                            if (readingModel.shelfBooks.length === 0) return "书架还是空的"
+                            if (readingModel.shelfQuery.trim().length > 0) return "没有匹配的书，换个关键词试试"
+                            if (readingModel.shelfStatusFilter === "reading") return "还没有在读的书"
+                            if (readingModel.shelfStatusFilter === "finished") return "还没有标为已读的书"
+                            if (readingModel.shelfStatusFilter === "notes") return "还没有带伴读记录的书"
+                            return "没有匹配的书，换个关键词试试"
+                        }
                         color: theme.muted
                     }
                 }
@@ -3177,6 +3443,69 @@ Item {
                                             Layout.fillWidth: true
                                             Layout.topMargin: 12
                                             spacing: 12
+
+                                            // Last-chapter completion prompt
+                                            Rectangle {
+                                                id: lastChapterCard
+                                                visible: readingModel.chapters.length > 0
+                                                         && root.chapterIndex() === readingModel.chapters.length - 1
+                                                readonly property bool isFin: readingModel.currentBookStatus === "finished"
+                                                readonly property string finDate: String((readingModel.currentBookProgress && readingModel.currentBookProgress.finished_at) || "").slice(0, 10)
+                                                Layout.fillWidth: true
+                                                implicitHeight: finCardRow.implicitHeight + 28
+                                                radius: 14
+                                                color: isFin
+                                                       ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, root.paperDark ? 0.14 : 0.08)
+                                                       : root.paperQuoteBg
+                                                border.width: 1
+                                                border.color: isFin
+                                                              ? Qt.rgba(theme.success.r, theme.success.g, theme.success.b, 0.34)
+                                                              : root.paperLineCol
+
+                                                RowLayout {
+                                                    id: finCardRow
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.verticalCenter: parent.verticalCenter
+                                                    anchors.leftMargin: 18
+                                                    anchors.rightMargin: 16
+                                                    spacing: 12
+
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 3
+                                                        Label {
+                                                            text: lastChapterCard.isFin
+                                                                  ? ("✓ 本书已读完" + (lastChapterCard.finDate.length > 0 ? (" · " + lastChapterCard.finDate) : ""))
+                                                                  : "已读到全书最后一章"
+                                                            font.pixelSize: Math.max(12, theme.fontSize)
+                                                            font.weight: Font.Bold
+                                                            color: lastChapterCard.isFin
+                                                                   ? (root.paperDark ? theme.success : "#2f7d6b")
+                                                                   : root.paperFg
+                                                        }
+                                                        Label {
+                                                            visible: !lastChapterCard.isFin
+                                                            Layout.fillWidth: true
+                                                            text: "可以手动标记本书已读完，方便在书架和阅读历程里回顾。"
+                                                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                                            color: root.paperMuted
+                                                            wrapMode: Text.Wrap
+                                                        }
+                                                    }
+
+                                                    PillButton {
+                                                        text: lastChapterCard.isFin ? "改回在读" : "标为已读完"
+                                                        variant: lastChapterCard.isFin ? "ghost" : "primary"
+                                                        compact: true
+                                                        horizontalPadding: 14
+                                                        onClicked: readingModel.setBookReadingStatus(
+                                                            readingModel.selectedUid,
+                                                            lastChapterCard.isFin ? "reading" : "finished",
+                                                            readingModel.selectedChapterNum)
+                                                    }
+                                                }
+                                            }
 
                                             Rectangle {
                                                 Layout.fillWidth: true

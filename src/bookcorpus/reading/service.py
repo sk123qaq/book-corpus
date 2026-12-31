@@ -51,6 +51,19 @@ def _now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
 
 
+def _empty_progress(uid):
+    return {
+        "uid": uid,
+        "status": "unread",
+        "last_chapter": 0,
+        "last_block_id": "",
+        "read_chapters": [],
+        "started_at": "",
+        "last_read_at": "",
+        "finished_at": "",
+    }
+
+
 def _elapsed_ms(started):
     return max(0, int((time.perf_counter() - started) * 1000))
 
@@ -438,7 +451,7 @@ class ReadingService:
             out.append(copy)
         return out, "zh_hans"
 
-    def _book_view(self, book, counts=None, zh_all=None):
+    def _book_view(self, book, counts=None, zh_all=None, progress_map=None):
         data = dict(book)
         by_book = (counts or self.store.activity_counts()).get("by_book") or {}
         total_ch = int(book.get("chapters") or book.get("chapter_count") or 0)
@@ -454,13 +467,22 @@ class ReadingService:
             meta = self.store.zh_hans_meta(uid) or {}
             data["zh_title"] = str(meta.get("zh_title") or "")
             data["zh_hans_summary"] = self._zh_hans_summary(uid, total_ch)
+        prog = (progress_map.get(uid) if progress_map is not None else self.store.book_reading_progress(uid)) or None
+        data["reading_status"] = str(prog["status"]) if prog else "unread"
+        data["last_chapter"] = int(prog.get("last_chapter") or 0) if prog else 0
+        data["last_block_id"] = str(prog.get("last_block_id") or "") if prog else ""
+        data["read_chapters_count"] = len(prog.get("read_chapters") or []) if prog else 0
+        data["last_read_at"] = str(prog.get("last_read_at") or "") if prog else ""
+        data["finished_at"] = str(prog.get("finished_at") or "") if prog else ""
         return data
 
     # ---- 只读书架 / 书目 / 书页 / 章节 --------------------------------
     def shelf(self):
         counts = self.store.activity_counts()
         zh_all = self.store.zh_hans_all_summaries()
-        books = [self._book_view(book, counts, zh_all) for book in self.library.books()]
+        progress_map = self.store.reading_progress()
+        books = [self._book_view(book, counts, zh_all, progress_map) for book in self.library.books()]
+        books_by_uid = {book["uid"]: book for book in books}
         # 页头四个数从统一快照来：与 8765 / 8770 同一时刻同一组数。
         # 快照缺源（如盘上还没建 library.db）才退回逐本求和——那只能数到
         # 能解析的书，缺库时页头先给「—」比给小一号的数诚实。
@@ -476,41 +498,69 @@ class ReadingService:
             chars = sum(book["chars"] for book in books)
         built_at = snap["built_at"]
         recent = []
-        seen_chapters = set()
-        for op in self.store.ops_logs(limit=40):
-            key = (op.get("uid"), op.get("n"))
-            if not op.get("uid") or not op.get("n") or key in seen_chapters:
+        reading_items = [prog for prog in progress_map.values() if prog.get("status") == "reading"]
+        reading_items.sort(key=lambda p: p.get("uid") or "")
+        reading_items.sort(key=lambda p: str(p.get("last_read_at") or ""), reverse=True)
+        for prog in reading_items:
+            uid = prog["uid"]
+            book = books_by_uid.get(uid)
+            if not book:
                 continue
-            try:
-                ch = self.library.chapter(op["uid"], int(op["n"]))
-            except (TypeError, ValueError):
-                ch = None
+            last_n = int(prog.get("last_chapter") or 0)
+            ch = self.library.chapter(uid, last_n) if last_n > 0 else None
+            if not ch:
+                chs = self.library.chapters(uid)
+                ch = chs[0] if chs else None
             if not ch:
                 continue
-            seen_chapters.add(key)
             recent.append(
                 {
-                    "uid": op["uid"],
-                    "n": "%02d" % int(op["n"]),
+                    "uid": uid,
+                    "n": "%02d" % int(ch["n"]),
                     "title": ch["title"],
-                    "action": ACTION_LABELS.get(op.get("action"), op.get("action") or ""),
-                    "updated_at": op.get("ts"),
+                    "book_title": book.get("title") or "",
+                    "zh_title": book.get("zh_title") or "",
+                    "author": book.get("author") or "",
+                    "chapters": int(book.get("chapters") or 0),
+                    "read_chapters_count": len(prog.get("read_chapters") or []),
+                    "last_block_id": str(prog.get("last_block_id") or ""),
+                    "action": "继续阅读",
+                    "updated_at": str(prog.get("last_read_at") or ""),
                 }
             )
-            if len(recent) >= 4:
+            if len(recent) >= 6:
                 break
         if not recent and books:
-            first_ch = self.library.chapters(books[0]["uid"])
+            first_book = books[0]
+            first_ch = self.library.chapters(first_book["uid"])
             if first_ch:
                 recent.append(
                     {
-                        "uid": books[0]["uid"],
+                        "uid": first_book["uid"],
                         "n": "%02d" % int(first_ch[0]["n"]),
                         "title": first_ch[0]["title"],
+                        "book_title": first_book.get("title") or "",
+                        "zh_title": first_book.get("zh_title") or "",
+                        "author": first_book.get("author") or "",
+                        "chapters": int(first_book.get("chapters") or 0),
+                        "read_chapters_count": 0,
+                        "last_block_id": "",
                         "action": "开始阅读",
                         "updated_at": None,
                     }
                 )
+        reading_books = 0
+        finished_books = 0
+        read_chapters_total = 0
+        for uid, prog in progress_map.items():
+            if uid not in books_by_uid:
+                continue
+            st = prog.get("status")
+            if st == "reading":
+                reading_books += 1
+            elif st == "finished":
+                finished_books += 1
+            read_chapters_total += len(prog.get("read_chapters") or [])
         return {
             "stats": {
                 "readable": readable,
@@ -520,6 +570,9 @@ class ReadingService:
                 "packs": counts["chapters"],
                 "notes": counts["notes"],
                 "maps": counts["maps"],
+                "reading_books": reading_books,
+                "finished_books": finished_books,
+                "read_chapters_total": read_chapters_total,
                 "built_at": built_at,
             },
             # 「全部书目」= 藏书（library.db 全库），不是伴读能解析的书数。
@@ -532,9 +585,10 @@ class ReadingService:
     def catalog(self, q="", subject=""):
         counts = self.store.activity_counts()
         zh_all = self.store.zh_hans_all_summaries()
+        progress_map = self.store.reading_progress()
         data = self.library.catalog(q, subject)
         snap = corpus_snapshot.snapshot(self.root)
-        data["readable"] = [self._book_view(book, counts, zh_all) for book in data.get("readable", [])]
+        data["readable"] = [self._book_view(book, counts, zh_all, progress_map) for book in data.get("readable", [])]
         data["books"] = data["readable"]
         # 数从快照来（与书架 / 8765 / 8770 同源）；缺 library.db 时保留逐本口径。
         if snap["books_total"] is not None:
@@ -549,7 +603,11 @@ class ReadingService:
         if not book:
             return None
         counts = self.store.activity_counts()
-        view = self._book_view(book, counts)
+        prog = self.store.book_reading_progress(uid) or _empty_progress(uid)
+        prog_map = {uid: prog} if prog["status"] != "unread" else {}
+        view = self._book_view(book, counts, progress_map=prog_map)
+        view["reading_progress"] = prog
+        read_set = {int(x) for x in (prog.get("read_chapters") or [])}
         ops_by_ch = {}
         for op in self.store.ops_logs(limit=1000, uid=uid):
             ch_n = op.get("n") or ""
@@ -571,6 +629,7 @@ class ReadingService:
             item["has_zh_hans"] = ch_zh.get("status") == "ready"
             item["zh_hans_status"] = ch_zh.get("status") or "none"
             item["zh_title"] = ch_zh.get("title") or ""
+            item["is_read"] = n_int in read_set
             chapters.append(item)
         meta = self.store.zh_hans_meta(uid) or {}
         view["language"] = str(meta.get("language") or "") or zh_hans.detect_book_language(self.library, uid)
@@ -660,8 +719,10 @@ class ReadingService:
                 "companion_needs_refresh": False,
                 "updated_at": "",
             }
+        prog = self.store.book_reading_progress(uid) or _empty_progress(uid)
+        prog_map = {uid: prog} if prog["status"] != "unread" else {}
         return {
-            "book": self._book_view(book),
+            "book": self._book_view(book, progress_map=prog_map),
             "chapter": ch_view,
             "blocks": blocks,
             "toolbar": _default_toolbar(),
@@ -673,6 +734,7 @@ class ReadingService:
             "footnotes": fn_meta,
             "language": language,
             "zh_hans": zh_info,
+            "reading_progress": prog,
         }
 
     # ---- 划词局部伴读（POST /api/assist） ------------------------------
@@ -1629,6 +1691,97 @@ class ReadingService:
             }
         )
         return payload
+
+    # ---- 阅读进度与历史（/api/reading-progress, /api/reading-history） -
+    def update_reading_progress(self, uid, *, action="touch", chapter_n=None, block_id="", status=""):
+        book = self.library.book(uid)
+        if not book:
+            raise FileNotFoundError("没有这本书")
+        act = str(action or "touch").strip().lower()
+        if act == "status":
+            st = str(status or "").strip().lower()
+            if st not in ("reading", "finished", "unread"):
+                raise ValueError("status 必须是 reading、finished 或 unread")
+            n_val = None
+            if chapter_n is not None and str(chapter_n).strip() != "":
+                if isinstance(chapter_n, bool):
+                    raise ValueError("章号必须是整数")
+                n_val = int(chapter_n)
+            entry = self.store.set_reading_status(
+                uid, st, chapter_n=n_val, total_chapters=int(book.get("chapters") or 0)
+            )
+        elif act == "touch":
+            if chapter_n is None or isinstance(chapter_n, bool) or str(chapter_n).strip() == "":
+                raise ValueError("请提供正整数章号")
+            n_int = int(chapter_n)
+            if n_int <= 0:
+                raise ValueError("章号必须是正整数")
+            if not self.library.chapter(uid, n_int):
+                raise FileNotFoundError("没有这一章")
+            entry = self.store.touch_reading_progress(uid, n_int, block_id=block_id)
+        else:
+            raise ValueError("action 必须是 touch 或 status")
+        return {"ok": True, "uid": uid, "progress": entry}
+
+    def reading_history(self):
+        progress_map = self.store.reading_progress()
+        zh_all = self.store.zh_hans_all_summaries()
+        zh_titles = zh_all.get("titles") or {}
+        books_by_uid = {b["uid"]: b for b in self.library.books()}
+        current_ym = _now_iso()[:7]
+        items = []
+        for uid, prog in progress_map.items():
+            book = books_by_uid.get(uid)
+            if not book:
+                continue
+            status = str(prog.get("status") or "")
+            if status not in ("reading", "finished"):
+                continue
+            last_ch = int(prog.get("last_chapter") or 0)
+            ch_meta = self.library.chapter(uid, last_ch) if last_ch > 0 else None
+            last_chapter_title = str(ch_meta.get("title") or "") if ch_meta else ""
+            read_chapters = list(prog.get("read_chapters") or [])
+            last_read_at = str(prog.get("last_read_at") or "")
+            finished_at = str(prog.get("finished_at") or "")
+            sort_ts = finished_at if (status == "finished" and finished_at) else last_read_at
+            items.append(
+                {
+                    "uid": uid,
+                    "title": book.get("title") or "",
+                    "zh_title": str(zh_titles.get(uid) or ""),
+                    "author": book.get("author") or "",
+                    "subject": book.get("subject") or "未分类",
+                    "chapters": int(book.get("chapters") or 0),
+                    "chars": int(book.get("chars") or 0),
+                    "status": status,
+                    "last_chapter": last_ch,
+                    "last_chapter_title": last_chapter_title,
+                    "last_block_id": str(prog.get("last_block_id") or ""),
+                    "read_chapters": read_chapters,
+                    "read_chapters_count": len(read_chapters),
+                    "started_at": str(prog.get("started_at") or ""),
+                    "last_read_at": last_read_at,
+                    "finished_at": finished_at,
+                    "sort_ts": sort_ts,
+                }
+            )
+        items.sort(key=lambda item: item["uid"])
+        items.sort(key=lambda item: (item["sort_ts"], item["last_read_at"]), reverse=True)
+        finished_books = sum(1 for item in items if item["status"] == "finished")
+        reading_books = sum(1 for item in items if item["status"] == "reading")
+        finished_this_month = sum(
+            1 for item in items if item["status"] == "finished" and item["finished_at"][:7] == current_ym
+        )
+        return {
+            "summary": {
+                "finished_books": finished_books,
+                "reading_books": reading_books,
+                "total_books": len(items),
+                "total_read_chapters": sum(item["read_chapters_count"] for item in items),
+                "finished_this_month": finished_this_month,
+            },
+            "items": items,
+        }
 
     # ---- 操作日志查询（GET /api/records） ----------------------------
     def records(self, *, uid=None, action=None, status=None, limit=300):

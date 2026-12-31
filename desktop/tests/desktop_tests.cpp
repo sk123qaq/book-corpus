@@ -2548,6 +2548,12 @@ private slots:
                         respJson = R"({"cached_tools":[]})";
                     } else if (path == "/api/records") {
                         respJson = R"({"logs":[],"summary":{}})";
+                    } else if (path == "/api/shelf") {
+                        respJson = R"({"books":[{"uid":"B0001","title":"全块类型测试书","author":"作者","chapters":2,"chars":10000,"reading_status":"reading","last_chapter":1,"last_read_at":"2026-12-30T10:00:00Z","packs":1},{"uid":"B0002","title":"已读书籍","author":"乙","chapters":5,"chars":20000,"reading_status":"finished","last_chapter":5,"finished_at":"2026-12-28T09:00:00Z","packs":0}],"recent":[{"uid":"B0001","n":"1","title":"第一章","book_title":"全块类型测试书","chapters":2},{"uid":"B0002","n":"5","title":"终章","book_title":"已读书籍","chapters":5}],"stats":{}})";
+                    } else if (path == "/api/reading-history") {
+                        respJson = R"({"summary":{"finished_books":1,"reading_books":1,"total_books":2,"total_read_chapters":6,"finished_this_month":1},"items":[{"uid":"B0002","title":"已读书籍","author":"乙","chapters":5,"status":"finished","last_chapter":5,"last_chapter_title":"终章","read_chapters_count":5,"finished_at":"2026-12-28T09:00:00Z"},{"uid":"B0001","title":"全块类型测试书","author":"作者","chapters":2,"status":"reading","last_chapter":1,"last_chapter_title":"第一章","read_chapters_count":1,"last_read_at":"2026-12-30T10:00:00Z"}]})";
+                    } else if (path.startsWith("/api/reading-progress/")) {
+                        respJson = R"({"ok":true,"uid":"B0001","progress":{"uid":"B0001","status":"reading","last_chapter":1,"last_block_id":"","read_chapters":[1],"started_at":"2026-12-30T10:00:00Z","last_read_at":"2026-12-30T10:00:00Z","finished_at":""}})";
                     }
                     const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                                             + QByteArray::number(respJson.size())
@@ -2644,6 +2650,21 @@ private slots:
         readingModel.setViewMode(QStringLiteral("catalog"));
         readingModel.setViewMode(QStringLiteral("records"));
         QCoreApplication::processEvents();
+        if (QObject *rv = win->findChild<QObject *>(QStringLiteral("readingRecordsView"))) {
+            rv->setProperty("subTab", QStringLiteral("history"));
+            QCoreApplication::processEvents();
+            rv->setProperty("historyFilter", QStringLiteral("finished"));
+            QCoreApplication::processEvents();
+            rv->setProperty("historyFilter", QStringLiteral("reading"));
+            QCoreApplication::processEvents();
+            rv->setProperty("historyFilter", QStringLiteral("all"));
+            rv->setProperty("subTab", QStringLiteral("ops"));
+            QCoreApplication::processEvents();
+            rv->setProperty("subTab", QStringLiteral("history"));
+            QCoreApplication::processEvents();
+        } else {
+            QFAIL("readingRecordsView not found");
+        }
         readingModel.setViewMode(QStringLiteral("reader"));
         // Exercise zh / bilingual / orig switching and single-paragraph peek
         for (const QString &zm : {QStringLiteral("zh"), QStringLiteral("bilingual"),
@@ -2664,6 +2685,13 @@ private slots:
             QCoreApplication::processEvents();
         }
         readingModel.setViewMode(QStringLiteral("shelf"));
+        readingModel.refreshShelf();
+        QTRY_VERIFY_WITH_TIMEOUT(readingModel.shelfBooks().size() == 2, 2000);
+        for (const QString &sf : {QStringLiteral("reading"), QStringLiteral("finished"),
+                                  QStringLiteral("notes"), QStringLiteral("all")}) {
+            readingModel.setShelfStatusFilter(sf);
+            QCoreApplication::processEvents();
+        }
 
         if (QObject *palette = win->findChild<QObject *>(QStringLiteral("commandPalette"))) {
             QMetaObject::invokeMethod(palette, "open");
@@ -2744,6 +2772,216 @@ private slots:
 
         model.setQuery(QString());
         QCOMPARE(model.count(), 2);
+
+        // Status filtering, counts, descending time sort, progressRatio, statusBadge, updateBookProgress
+        const QVariantList progressBooks = {
+            QVariantMap{
+                {QStringLiteral("uid"), QStringLiteral("B0001")},
+                {QStringLiteral("title"), QStringLiteral("在读旧书")},
+                {QStringLiteral("chapters"), 10},
+                {QStringLiteral("chars"), 50000},
+                {QStringLiteral("reading_status"), QStringLiteral("reading")},
+                {QStringLiteral("last_chapter"), 3},
+                {QStringLiteral("last_read_at"), QStringLiteral("2026-12-20T08:00:00Z")},
+                {QStringLiteral("packs"), 2},
+            },
+            QVariantMap{
+                {QStringLiteral("uid"), QStringLiteral("B0002")},
+                {QStringLiteral("title"), QStringLiteral("在读新书")},
+                {QStringLiteral("chapters"), 20},
+                {QStringLiteral("chars"), 80000},
+                {QStringLiteral("reading_status"), QStringLiteral("reading")},
+                {QStringLiteral("last_chapter"), 5},
+                {QStringLiteral("last_read_at"), QStringLiteral("2026-12-29T12:00:00Z")},
+                {QStringLiteral("packs"), 0},
+            },
+            QVariantMap{
+                {QStringLiteral("uid"), QStringLiteral("B0003")},
+                {QStringLiteral("title"), QStringLiteral("早读完")},
+                {QStringLiteral("chapters"), 8},
+                {QStringLiteral("chars"), 30000},
+                {QStringLiteral("reading_status"), QStringLiteral("finished")},
+                {QStringLiteral("last_chapter"), 8},
+                {QStringLiteral("finished_at"), QStringLiteral("2026-11-15T10:00:00Z")},
+                {QStringLiteral("packs"), 1},
+            },
+            QVariantMap{
+                {QStringLiteral("uid"), QStringLiteral("B0004")},
+                {QStringLiteral("title"), QStringLiteral("刚读完")},
+                {QStringLiteral("chapters"), 12},
+                {QStringLiteral("chars"), 40000},
+                {QStringLiteral("reading_status"), QStringLiteral("finished")},
+                {QStringLiteral("last_chapter"), 12},
+                {QStringLiteral("finished_at"), QStringLiteral("2026-12-25T10:00:00Z")},
+                {QStringLiteral("packs"), 0},
+            },
+        };
+        model.setBooks(progressBooks, QString(), QString(), true);
+        QCOMPARE(model.totalCount(), 4);
+        QCOMPARE(model.readingCount(), 2);
+        QCOMPARE(model.finishedCount(), 2);
+        QCOMPARE(model.notesCount(), 2);
+
+        model.setStatusFilter(QStringLiteral("reading"));
+        QCOMPARE(model.count(), 2);
+        // Sorted by last_read_at desc -> B0002 before B0001
+        QCOMPARE(model.data(model.index(0), ShelfListModel::UidRole).toString(), QStringLiteral("B0002"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::StatusBadgeRole).toString(), QStringLiteral("读至 5/20 章"));
+        QVERIFY(qAbs(model.data(model.index(0), ShelfListModel::ProgressRatioRole).toDouble() - 0.25) < 1e-6);
+
+        model.setStatusFilter(QStringLiteral("finished"));
+        QCOMPARE(model.count(), 2);
+        // Sorted by finished_at desc -> B0004 before B0003
+        QCOMPARE(model.data(model.index(0), ShelfListModel::UidRole).toString(), QStringLiteral("B0004"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::StatusBadgeRole).toString(), QStringLiteral("已读完 · 12-25"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::ProgressRatioRole).toDouble(), 1.0);
+
+        model.setStatusFilter(QStringLiteral("notes"));
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.data(model.index(0), ShelfListModel::UidRole).toString(), QStringLiteral("B0001"));
+        QCOMPARE(model.data(model.index(1), ShelfListModel::UidRole).toString(), QStringLiteral("B0003"));
+
+        // updateBookProgress updates status, counts, and re-applies filter immediately
+        model.setStatusFilter(QStringLiteral("finished"));
+        model.updateBookProgress(QStringLiteral("B0002"), QVariantMap{
+            {QStringLiteral("status"), QStringLiteral("finished")},
+            {QStringLiteral("last_chapter"), 20},
+            {QStringLiteral("finished_at"), QStringLiteral("2026-12-31T04:00:00Z")},
+        });
+        QCOMPARE(model.readingCount(), 1);
+        QCOMPARE(model.finishedCount(), 3);
+        QCOMPARE(model.count(), 3);
+        QCOMPARE(model.data(model.index(0), ShelfListModel::UidRole).toString(), QStringLiteral("B0002"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::StatusBadgeRole).toString(), QStringLiteral("已读完 · 12-31"));
+    }
+
+    void readingControllerProgressHistoryAndStatusFlow() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+
+        QList<QJsonObject> progressPosts;
+        auto writeJson = [](QTcpSocket *sock, int code, const char *reason, const QByteArray &json) {
+            const QByteArray http = "HTTP/1.1 " + QByteArray::number(code) + " " + reason
+                                    + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + QByteArray::number(json.size())
+                                    + "\r\nConnection: close\r\n\r\n" + json;
+            sock->write(http);
+            sock->flush();
+            sock->disconnectFromHost();
+        };
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf]() {
+                    buf->append(sock->readAll());
+                    const int headerEnd = buf->indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray head = buf->left(headerEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : head.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            contentLen = line.mid(15).trimmed().toInt();
+                    }
+                    const QByteArray body = buf->mid(headerEnd + 4);
+                    if (body.size() < contentLen)
+                        return;
+                    const QList<QByteArray> reqLine = head.split('\n').first().trimmed().split(' ');
+                    const QByteArray method = reqLine.value(0);
+                    const QByteArray path = reqLine.value(1);
+
+                    if (path == "/_desktop/ensure/reading") {
+                        writeJson(sock, 200, "OK",
+                                  QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                            {QStringLiteral("url"), baseUrl}})
+                                      .toJson(QJsonDocument::Compact));
+                    } else if (path == "/api/shelf") {
+                        writeJson(sock, 200, "OK",
+                                  R"({"books":[{"uid":"B0099","title":"进度测试书","author":"作者","chapters":4,"chars":12000,"reading_status":"reading","last_chapter":3,"last_block_id":"P3_2","last_read_at":"2026-12-30T10:00:00Z","packs":0}],"recent":[{"uid":"B0099","n":"3","title":"第三章","book_title":"进度测试书","chapters":4}],"stats":{}})");
+                    } else if (path == "/api/book/B0099") {
+                        writeJson(sock, 200, "OK",
+                                  R"({"book":{"uid":"B0099","title":"进度测试书","reading_progress":{"uid":"B0099","status":"reading","last_chapter":3,"last_block_id":"P3_2","read_chapters":[1,3],"started_at":"2026-12-20T09:00:00Z","last_read_at":"2026-12-30T10:00:00Z","finished_at":""}},"chapters":[{"n":1,"title":"一","is_read":true},{"n":2,"title":"二","is_read":false},{"n":3,"title":"三","is_read":true},{"n":4,"title":"四","is_read":false}]})");
+                    } else if (path == "/api/chapter/B0099/3") {
+                        writeJson(sock, 200, "OK",
+                                  R"({"chapter":{"n":3,"title":"三"},"blocks":[{"id":"P3_1","kind":"paragraph","text":"段1"},{"id":"P3_2","kind":"paragraph","text":"段2"}],"reading_progress":{"uid":"B0099","status":"reading","last_chapter":3,"last_block_id":"P3_2","read_chapters":[1,3],"started_at":"2026-12-20T09:00:00Z","last_read_at":"2026-12-30T10:00:00Z","finished_at":""}})");
+                    } else if (path == "/api/reading-progress/B0099" && method == "POST") {
+                        const QJsonObject reqObj = QJsonDocument::fromJson(body).object();
+                        progressPosts.append(reqObj);
+                        const QString act = reqObj.value(QStringLiteral("action")).toString();
+                        if (act == QLatin1String("status")
+                            && reqObj.value(QStringLiteral("status")).toString() == QLatin1String("finished")) {
+                            writeJson(sock, 200, "OK",
+                                      R"({"ok":true,"uid":"B0099","progress":{"uid":"B0099","status":"finished","last_chapter":3,"last_block_id":"P3_2","read_chapters":[1,3],"started_at":"2026-12-20T09:00:00Z","last_read_at":"2026-12-31T04:00:00Z","finished_at":"2026-12-31T04:00:00Z"}})");
+                        } else {
+                            writeJson(sock, 200, "OK",
+                                      R"({"ok":true,"uid":"B0099","progress":{"uid":"B0099","status":"reading","last_chapter":3,"last_block_id":"P3_2","read_chapters":[1,3],"started_at":"2026-12-20T09:00:00Z","last_read_at":"2026-12-31T03:00:00Z","finished_at":""}})");
+                        }
+                    } else if (path == "/api/reading-history") {
+                        writeJson(sock, 200, "OK",
+                                  R"({"summary":{"finished_books":1,"reading_books":2,"total_books":3,"total_read_chapters":15,"finished_this_month":1},"items":[{"uid":"B0099","title":"进度测试书","status":"finished","last_chapter":3,"chapters":4,"read_chapters_count":2,"finished_at":"2026-12-31T04:00:00Z"}]})");
+                    } else if (path.endsWith("/companion")) {
+                        writeJson(sock, 200, "OK", R"({"companion":{}})");
+                    } else if (path.endsWith("/cached-tools")) {
+                        writeJson(sock, 200, "OK", R"({"cached_tools":[]})");
+                    } else {
+                        writeJson(sock, 200, "OK", R"({})");
+                    }
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController rc(&backend);
+        rc.refreshShelf();
+        QTRY_COMPARE_WITH_TIMEOUT(rc.shelfBooks().size(), 1, 2000);
+
+        // openBook(uid, 0) auto-resumes at last_chapter=3 and sets pendingResumeBlockId="P3_2"
+        rc.openBook(QStringLiteral("B0099"), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(rc.selectedChapterNum(), 3, 2000);
+        QCOMPARE(rc.pendingResumeBlockId(), QStringLiteral("P3_2"));
+        QCOMPARE(rc.currentBookStatus(), QStringLiteral("reading"));
+
+        // Opening chapter triggers POST /api/reading-progress/B0099 with action="touch"
+        QTRY_VERIFY_WITH_TIMEOUT(!progressPosts.isEmpty(), 2000);
+        QCOMPARE(progressPosts.first().value(QStringLiteral("action")).toString(), QStringLiteral("touch"));
+        QCOMPARE(progressPosts.first().value(QStringLiteral("chapter")).toInt(), 3);
+        QCOMPARE(progressPosts.first().value(QStringLiteral("block_id")).toString(), QStringLiteral("P3_2"));
+
+        rc.clearPendingResumeBlock();
+        QCOMPARE(rc.pendingResumeBlockId(), QString());
+
+        // setBookReadingStatus("finished") updates currentBookStatus and shelfModel
+        QSignalSpy toastSpy(&backend, &Backend::toastRaised);
+        rc.setBookReadingStatus(QStringLiteral("B0099"), QStringLiteral("finished"), 3);
+        QTRY_COMPARE_WITH_TIMEOUT(rc.currentBookStatus(), QStringLiteral("finished"), 2000);
+        QVERIFY(progressPosts.size() >= 2);
+        QCOMPARE(progressPosts.last().value(QStringLiteral("action")).toString(), QStringLiteral("status"));
+        QCOMPARE(progressPosts.last().value(QStringLiteral("status")).toString(), QStringLiteral("finished"));
+        auto *shelf = qobject_cast<ShelfListModel *>(rc.shelfModel());
+        QVERIFY(shelf != nullptr);
+        QCOMPARE(shelf->finishedCount(), 1);
+        QCOMPARE(shelf->readingCount(), 0);
+        QVERIFY(toastSpy.count() >= 1);
+
+        // refreshReadingHistory parses summary + items
+        rc.refreshReadingHistory();
+        QTRY_COMPARE_WITH_TIMEOUT(rc.readingHistory().size(), 1, 2000);
+        QCOMPARE(rc.readingHistorySummary().value(QStringLiteral("finished_books")).toInt(), 1);
+        QCOMPARE(rc.readingHistorySummary().value(QStringLiteral("total_read_chapters")).toInt(), 15);
+        QCOMPARE(rc.readingHistory().first().toMap().value(QStringLiteral("uid")).toString(), QStringLiteral("B0099"));
     }
 };
 

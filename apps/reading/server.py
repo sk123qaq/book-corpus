@@ -49,6 +49,8 @@ ROUTES = [
     (re.compile(r"^/api/assist/pin/([A-Za-z0-9_-]+)$"), "assist_unpin"),
     (re.compile(r"^/api/chapter-map/([A-Za-z0-9_-]+)/(\d+)$"), "chapter_map"),
     (re.compile(r"^/api/chapter-companion/([A-Za-z0-9_-]+)/(\d+)$"), "chapter_companion_gen"),
+    (re.compile(r"^/api/reading-history$"), "reading_history"),
+    (re.compile(r"^/api/reading-progress/([A-Za-z0-9_-]+)$"), "reading_progress"),
     (re.compile(r"^/api/records$"), "records"),
     (re.compile(r"^/api/asset$"), "asset"),
 ]
@@ -191,6 +193,9 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if name == "zh_hans_text":
                     self._post_zh_hans_text()
+                    return
+                if name == "reading_progress":
+                    self._post_reading_progress(match.group(1))
                     return
                 self._json(405, {"error": "该路由不支持 POST"})
                 return
@@ -345,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "没有这一章"}, head)
                 else:
                     self._json(200, data, head)
+            elif name == "reading_history":
+                self._json(200, self.service.reading_history(), head)
             elif name == "records":
                 uid = (query.get("uid") or [None])[0] or None
                 action = (query.get("action") or [None])[0] or None
@@ -703,6 +710,34 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         else:
             self._json(200, {"text": converted})
+
+    def _post_reading_progress(self, uid):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            data = self._body()
+            action = str(data.get("action") or "touch").strip().lower()
+            status = str(data.get("status") or "").strip().lower()
+            raw_ch = data.get("chapter") if data.get("chapter") is not None else data.get("n")
+            chapter_n = None
+            if raw_ch is not None and str(raw_ch).strip() != "":
+                if isinstance(raw_ch, bool):
+                    raise ValueError("章号必须是整数")
+                chapter_n = int(raw_ch)
+            block_id = str(data.get("block_id") or "")
+            result = self.service.update_reading_progress(
+                uid,
+                action=action,
+                chapter_n=chapter_n,
+                block_id=block_id,
+                status=status,
+            )
+        except FileNotFoundError as exc:
+            self._json(404, {"error": str(exc)})
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+        else:
+            self._json(200, result)
 
     # ---- 静态与原文附件 -----------------------------------------------
     def _serve_open(self, query, head=False):
