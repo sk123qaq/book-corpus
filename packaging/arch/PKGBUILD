@@ -25,6 +25,7 @@ depends=(
 optdepends=(
   'python-pymupdf: 内置 PDF 文本层抽取与渲染'
   'calibre: 复杂或加密 MOBI/AZW3 兜底转换'
+  'opencc: 繁体中文书籍本地秒转简体（tw2sp）'
 )
 makedepends=(
   'cmake'

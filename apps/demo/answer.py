@@ -69,6 +69,8 @@ import vec_search
 from thinking import DEFAULT as DEFAULT_THINKING
 from thinking import normalize as normalize_thinking
 
+from bookcorpus.llm.lang import ZH_HANS_JSON_RULE
+
 _PATHS = demo_context.build_paths()
 ROOT = str(_PATHS.root)
 
@@ -106,10 +108,10 @@ def configure(paths):
 
 
 PI_TIMEOUT = 240
-PROMPT_VERSION = "answer-v16"
+PROMPT_VERSION = "answer-v17"
 # 点名一本书时也走一次写手：点名书排在最前，其他书只补它没有的角度。
 # 不再分成「主答」「补充」两次调用，版本统一到多书写手。
-PROMPT_VERSION_MULTI = "answer-v22-multi"
+PROMPT_VERSION_MULTI = "answer-v23-multi"
 
 JSON_REMIND = (
     '\n\n上一次的输出不是合法 JSON。这次只输出一个 JSON 对象，不要代码块，不要解释，字符串里的双引号写成 \\"。'
@@ -188,7 +190,11 @@ def pi_json_cmd(thinking):
     return [*cmd[:at], "--mode", "json", *cmd[at:]]
 
 
-PROMPT = """你是书库问答的回答阶段。依据这一本书的原文回答，用自然、通顺的中文。
+PROMPT = (
+    """你是书库问答的回答阶段。依据这一本书的原文回答，用自然、通顺的中国大陆标准简体中文。
+"""
+    + ZH_HANS_JSON_RULE
+    + """
 
 问题：{question}
 书：{book}
@@ -225,8 +231,13 @@ PROMPT = """你是书库问答的回答阶段。依据这一本书的原文回�
 候选窗口：
 {evidence}
 """
+)
 
-MULTI_PROMPT = """你是书库问答的回答阶段。这次要同时用几本书的原文回答同一个问题，用自然、通顺的中文。
+MULTI_PROMPT = (
+    """你是书库问答的回答阶段。这次要同时用几本书的原文回答同一个问题，用自然、通顺的中国大陆标准简体中文。
+"""
+    + ZH_HANS_JSON_RULE
+    + """
 
 问题：{question}
 
@@ -265,6 +276,7 @@ MULTI_PROMPT = """你是书库问答的回答阶段。这次要同时用几本�
 
 {nowindow}
 """
+)
 
 
 # ---- 小工具 ---------------------------------------------------------

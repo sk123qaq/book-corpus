@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import pimodel
+from .llm.lang import ZH_HANS_JSON_RULE
 
 DAILY = "日课"
 LOGS = "日志"
@@ -296,6 +297,9 @@ def build_prompt(book: Book, chapter: Chapter, neighbors: list[Chapter], day: dt
         else "这次没有联网工具，只用书里的材料；research.web 写 0，queries 写 []。"
     )
     template = """你是「书库日课」的撰稿人。今天是 {day}。只写这一期，不要写系列计划。
+{lang_rule}
+（headline、subject、body、why 一律使用中国大陆标准简体中文，即使原书是繁体或外文；
+quote.text 必须保持与本章原文逐字一致。）
 
 书：《{title}》
 作者：{author}
@@ -329,6 +333,7 @@ def build_prompt(book: Book, chapter: Chapter, neighbors: list[Chapter], day: dt
 kind 的取值：论述、事实讲述写 expository；小说写 fiction。"""
     return template.format(
         day=day.isoformat(),
+        lang_rule=ZH_HANS_JSON_RULE,
         title=book.title,
         author=book.author,
         label=chapter.label,

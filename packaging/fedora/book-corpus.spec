@@ -32,6 +32,7 @@ Requires:       python3-pypdf
 Requires:       python3-requests
 Requires:       python3-pillow
 Recommends:     python3-pymupdf
+Recommends:     opencc
 
 %description
 Book Corpus is a native Qt 6 / QML Linux desktop workbench backed by a single

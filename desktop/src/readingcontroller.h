@@ -107,6 +107,24 @@ class ReadingController : public QObject {
     Q_PROPERTY(QVariantList recordsLogs READ recordsLogs NOTIFY recordsChanged)
     Q_PROPERTY(QVariantMap recordsSummary READ recordsSummary NOTIFY recordsChanged)
 
+    Q_PROPERTY(QString chapterLanguage READ chapterLanguage NOTIFY zhHansChanged)
+    Q_PROPERTY(QVariantMap zhHans READ zhHans NOTIFY zhHansChanged)
+    Q_PROPERTY(QString zhHansStatus READ zhHansStatus NOTIFY zhHansChanged)
+    Q_PROPERTY(QString zhHansMethod READ zhHansMethod NOTIFY zhHansChanged)
+    Q_PROPERTY(QString zhHansTitle READ zhHansTitle NOTIFY zhHansChanged)
+    Q_PROPERTY(bool zhHansRunning READ zhHansRunning NOTIFY zhHansChanged)
+    Q_PROPERTY(QString zhHansProgressText READ zhHansProgressText NOTIFY zhHansChanged)
+    Q_PROPERTY(int zhHansDoneBlocks READ zhHansDoneBlocks NOTIFY zhHansChanged)
+    Q_PROPERTY(int zhHansTotalBlocks READ zhHansTotalBlocks NOTIFY zhHansChanged)
+    Q_PROPERTY(QString zhHansError READ zhHansError NOTIFY zhHansChanged)
+    Q_PROPERTY(bool zhHansBookRunning READ zhHansBookRunning NOTIFY zhHansBookChanged)
+    Q_PROPERTY(QVariantMap zhHansBookStatus READ zhHansBookStatus NOTIFY zhHansBookChanged)
+    Q_PROPERTY(QVariantMap zhHansEstimate READ zhHansEstimate NOTIFY zhHansEstimateChanged)
+    Q_PROPERTY(bool zhHansEstimateLoading READ zhHansEstimateLoading NOTIFY zhHansEstimateChanged)
+    Q_PROPERTY(QString zhViewMode READ zhViewMode WRITE setZhViewMode NOTIFY zhViewModeChanged)
+    Q_PROPERTY(QString effectiveZhViewMode READ effectiveZhViewMode NOTIFY zhViewModeChanged)
+    Q_PROPERTY(QString arrivalHlZh READ arrivalHlZh NOTIFY arrivalHlZhChanged)
+
 public:
     explicit ReadingController(Backend *backend, QObject *parent = nullptr);
     ~ReadingController() override;
@@ -194,6 +212,24 @@ public:
     QVariantList recordsLogs() const { return m_recordsLogs; }
     QVariantMap recordsSummary() const { return m_recordsSummary; }
 
+    QString chapterLanguage() const { return m_chapterLanguage; }
+    QVariantMap zhHans() const { return m_zhHans; }
+    QString zhHansStatus() const;
+    QString zhHansMethod() const;
+    QString zhHansTitle() const;
+    bool zhHansRunning() const;
+    QString zhHansProgressText() const;
+    int zhHansDoneBlocks() const;
+    int zhHansTotalBlocks() const;
+    QString zhHansError() const { return m_zhHansError; }
+    bool zhHansBookRunning() const { return m_zhHansBookRunning; }
+    QVariantMap zhHansBookStatus() const { return m_zhHansBookStatus; }
+    QVariantMap zhHansEstimate() const { return m_zhHansEstimate; }
+    bool zhHansEstimateLoading() const { return m_zhHansEstimateLoading; }
+    QString zhViewMode() const;
+    QString effectiveZhViewMode() const;
+    QString arrivalHlZh() const { return m_arrivalHlZh; }
+
     void setViewMode(const QString &mode);
     void setChapterPanelOpen(bool open);
     void setCompanionPanelOpen(bool open);
@@ -237,6 +273,15 @@ public:
     Q_INVOKABLE void generateChapterMap(bool force = false);
     Q_INVOKABLE void cancelChapterMap();
 
+    Q_INVOKABLE void setZhViewMode(const QString &mode);
+    Q_INVOKABLE bool hasZhBlock(const QString &blockId) const;
+    Q_INVOKABLE QVariantMap zhBlockFor(const QString &blockId) const;
+    Q_INVOKABLE void convertChapterZhHans(const QString &mode = QStringLiteral("auto"), bool force = false);
+    Q_INVOKABLE void cancelChapterZhHans();
+    Q_INVOKABLE void fetchBookZhHansEstimate();
+    Q_INVOKABLE void startBookZhHans(const QString &mode = QStringLiteral("auto"), bool force = false);
+    Q_INVOKABLE void cancelBookZhHans();
+
     Q_INVOKABLE static bool isRedundantSummary(const QString &summary, const QString &readingNote);
     static QString chapterUrlFor(const QString &baseUrl, const QString &uid, int chapterNum);
     static QString postToolCacheKey(const QString &readType, const QString &kind, const QString &key);
@@ -257,6 +302,12 @@ signals:
     void switchesChanged();
     void toolResultChanged();
     void recordsChanged();
+    void zhHansChanged();
+    void zhHansBookChanged();
+    void zhHansEstimateChanged();
+    void zhHansEstimateReady(const QVariantMap &estimate);
+    void zhViewModeChanged();
+    void arrivalHlZhChanged();
 
 private:
     struct InFlightAssist {
@@ -303,6 +354,13 @@ private:
     void submitAssistRequest(const QString &uid, int ch, const QVariantMap &body, const QString &rt,
                              const QString &cleanKind, const QString &cleanKey, const QString &titleBase,
                              const QString &scope, const QString &question, bool force);
+    void handleZhHansSseEvent(const QString &uid, int ch, const QString &evName, const QVariantMap &payload);
+    void abortZhHansReply();
+    void pollBookZhHansStatus();
+    void refreshBookMetaOnly(const QString &uid);
+    void syncChapterZhHansSummaryToToc(int ch);
+    void maybeConvertArrivalHl();
+    bool hasUsableZhContent() const;
 
     Backend *m_backend = nullptr;
     MultiBlockSelector *m_multiSelector = nullptr;
@@ -395,4 +453,26 @@ private:
 
     QVariantList m_recordsLogs;
     QVariantMap m_recordsSummary;
+
+    QString m_chapterLanguage = QStringLiteral("zh-Hans");
+    QVariantMap m_zhHans;
+    bool m_zhHansRunning = false;
+    QString m_zhHansError;
+    int m_zhHansChunkDone = 0;
+    int m_zhHansChunkTotal = 0;
+    int m_zhHansChunkCount = 0;
+    bool m_zhHansSawZeroChunk = false;
+    bool m_zhHansDoneReceived = false;
+    QByteArray m_zhHansSseBuffer;
+    QPointer<QNetworkReply> m_zhHansReply;
+
+    bool m_zhHansBookRunning = false;
+    QVariantMap m_zhHansBookStatus;
+    QTimer m_zhHansBookTimer;
+    QVariantMap m_zhHansEstimate;
+    bool m_zhHansEstimateLoading = false;
+
+    QString m_arrivalHlZh;
+    QString m_arrivalHlZhSource;
+    QPointer<QNetworkReply> m_arrivalHlReply;
 };

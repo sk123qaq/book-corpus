@@ -203,12 +203,27 @@ function renderResults({ q, data, books, meta }) {
   bindRows();
 }
 
+function zhSummaryBadge(summary) {
+  if (!summary || !(Number(summary.done_chapters || 0) > 0)) return '';
+  const done = Number(summary.done_chapters || 0);
+  const total = Number(summary.total_chapters || 0);
+  if (total > 0 && done >= total) {
+    return '<span class="badge zh" title="全书已有简体版">简</span>';
+  }
+  return '<span class="badge zh is-partial" title="部分章节已有简体版">简 ' + RD.fmt(done) + '/' + RD.fmt(total) + '</span>';
+}
+
 function bookRow(book, q) {
   const charsLabel = book.chars >= 10000 ? RD.wan(book.chars) + ' 万字' : RD.fmt(book.chars) + ' 字';
-  const sub = [book.author_display, (book.subjects || []).join(' · '), RD.fmt(book.chapters) + ' 章', charsLabel].join(' · ');
+  const hasZhTitle = Boolean(book.zh_title && book.zh_title !== (book.title_short || book.title));
+  const displayTitle = hasZhTitle ? book.zh_title : (book.title_short || book.title);
+  const subParts = [];
+  if (hasZhTitle) subParts.push(book.title);
+  subParts.push(book.author_display, (book.subjects || []).join(' · '), RD.fmt(book.chapters) + ' 章', charsLabel);
+  const sub = subParts.filter(Boolean).join(' · ');
   const metaText = book.packs ? book.packs + ' 章有伴读' : '直读全章';
   return '<a class="res-row" href="' + RD.bookHref(book.uid) + '"><i class="res-dot" style="--cloth:' + RD.esc(book.color || '#1E3A36') + '"></i>' +
-    '<span class="res-t">' + RD.hl(book.title_short || book.title, q) + '<small>' + RD.esc(sub) + '</small></span>' +
+    '<span class="res-t">' + RD.hl(displayTitle, q) + zhSummaryBadge(book.zh_hans_summary) + '<small>' + RD.esc(sub) + '</small></span>' +
     '<span class="res-m">' + RD.esc(metaText) + '</span><span class="res-go">→</span></a>';
 }
 

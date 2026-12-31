@@ -298,7 +298,9 @@ GlassCard {
                 Layout.fillWidth: true
                 spacing: 1
                 Label {
-                    text: (chRow.chData && (chRow.chData.title || chRow.chData.stem)) || ("第 " + chRow.chNum + " 章")
+                    text: ((readingModel.zhViewMode !== "orig" && chRow.chData && chRow.chData.zh_title)
+                           ? String(chRow.chData.zh_title)
+                           : ((chRow.chData && (chRow.chData.title || chRow.chData.stem)) || ("第 " + chRow.chNum + " 章")))
                     font.pixelSize: Math.max(11, theme.fontSize - 1)
                     font.weight: chRow.sel ? Font.DemiBold : Font.Normal
                     color: chRow.sel ? (theme.light ? Qt.darker(theme.accent, 1.45) : theme.foreground)
@@ -311,6 +313,22 @@ GlassCard {
                           + ((chRow.chData && chRow.chData.has_map) ? " · 含导图" : "")
                     font.pixelSize: Math.max(9, theme.fontSize - 3)
                     color: theme.muted
+                }
+            }
+
+            Rectangle {
+                visible: Boolean(chRow.chData && chRow.chData.has_zh_hans)
+                implicitWidth: zhBadgeLbl.implicitWidth + 8
+                implicitHeight: 15
+                radius: 7
+                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.22)
+                Label {
+                    id: zhBadgeLbl
+                    anchors.centerIn: parent
+                    text: "简"
+                    font.pixelSize: 9
+                    font.weight: Font.DemiBold
+                    color: theme.light ? Qt.darker(theme.accent, 1.35) : theme.accent
                 }
             }
 

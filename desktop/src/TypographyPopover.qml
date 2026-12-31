@@ -253,6 +253,56 @@ Item {
                     pop.close()
                 }
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+            }
+
+            // Row 5: 简体转换（手动兜底）
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 7
+
+                Label {
+                    text: "简体转换"
+                    font.pixelSize: Math.max(11, theme.fontSize - 1)
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    PillButton {
+                        Layout.fillWidth: true
+                        compact: true
+                        implicitHeight: 30
+                        variant: "soft"
+                        text: "繁转简"
+                        enabled: readingModel.selectedUid.length > 0 && readingModel.selectedChapterNum > 0
+                        onClicked: {
+                            pop.close()
+                            readingModel.convertChapterZhHans("opencc", true)
+                        }
+                    }
+
+                    PillButton {
+                        Layout.fillWidth: true
+                        compact: true
+                        implicitHeight: 30
+                        variant: "soft"
+                        text: "AI 译本章"
+                        enabled: readingModel.selectedUid.length > 0 && readingModel.selectedChapterNum > 0
+                        onClicked: {
+                            pop.close()
+                            readingModel.convertChapterZhHans("llm", true)
+                        }
+                    }
+                }
+            }
         }
     }
 }

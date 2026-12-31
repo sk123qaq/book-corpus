@@ -226,6 +226,108 @@ class Store:
         self._write(self.companion_path(uid, n), json.dumps(payload, ensure_ascii=False, indent=2))
         return payload
 
+    # ---- 简体中文转换/翻译（zh_hans.json / meta / glossary） ----------
+    def _check_uid(self, uid):
+        if not UID_RE.match(uid or ""):
+            raise ValueError("非法 uid")
+        return uid
+
+    def zh_hans_path(self, uid, n):
+        return os.path.join(self.pack_dir(uid, n), "zh_hans.json")
+
+    def zh_hans(self, uid, n, source_sha=None):
+        doc = self._read_json(self.zh_hans_path(uid, n))
+        if not isinstance(doc, dict):
+            return None
+        if _payload_stale(doc, source_sha):
+            copy = dict(doc)
+            copy["stale"] = True
+            return copy
+        return doc
+
+    def save_zh_hans(self, uid, n, payload):
+        if isinstance(payload, dict):
+            payload = dict(payload)
+            payload["block_version"] = BLOCK_VERSION
+        self._write(self.zh_hans_path(uid, n), json.dumps(payload, ensure_ascii=False, indent=1))
+        return payload
+
+    def delete_zh_hans(self, uid, n):
+        path = self.zh_hans_path(uid, n)
+        try:
+            os.remove(path)
+            return True
+        except FileNotFoundError:
+            return False
+
+    def zh_hans_meta_path(self, uid):
+        uid = self._check_uid(uid)
+        return os.path.join(self.base, uid, "zh_hans_meta.json")
+
+    def zh_hans_meta(self, uid):
+        doc = self._read_json(self.zh_hans_meta_path(uid))
+        return doc if isinstance(doc, dict) else None
+
+    def save_zh_hans_meta(self, uid, payload):
+        uid = self._check_uid(uid)
+        data = dict(payload or {})
+        data.setdefault("schema", 1)
+        data.setdefault("uid", uid)
+        data["updated_at"] = _now_iso()
+        self._write(self.zh_hans_meta_path(uid), json.dumps(data, ensure_ascii=False, indent=1))
+        return data
+
+    def zh_hans_glossary_path(self, uid):
+        uid = self._check_uid(uid)
+        return os.path.join(self.base, uid, "zh_hans_glossary.json")
+
+    def zh_hans_glossary(self, uid):
+        doc = self._read_json(self.zh_hans_glossary_path(uid))
+        if not isinstance(doc, dict):
+            return []
+        terms = doc.get("terms")
+        if not isinstance(terms, list):
+            return []
+        return [dict(item) for item in terms if isinstance(item, dict) and item.get("src") and item.get("zh")]
+
+    def save_zh_hans_glossary(self, uid, terms):
+        uid = self._check_uid(uid)
+        path = self.zh_hans_glossary_path(uid)
+        payload = {
+            "schema": 1,
+            "uid": uid,
+            "updated_at": _now_iso(),
+            "terms": [
+                {"src": str(t["src"]).strip(), "zh": str(t["zh"]).strip()}
+                for t in (terms or [])
+                if isinstance(t, dict) and str(t.get("src") or "").strip() and str(t.get("zh") or "").strip()
+            ],
+        }
+        with self._file_lock(path):
+            self._write(path, json.dumps(payload, ensure_ascii=False, indent=1))
+        return payload
+
+    def zh_hans_book_chapters(self, uid):
+        uid = self._check_uid(uid)
+        out = {}
+        pattern = os.path.join(self.base, uid, "ch", "*", "zh_hans.json")
+        for path in sorted(glob.glob(pattern)):
+            parts = path.split(os.sep)
+            if len(parts) < 3:
+                continue
+            ch_str = parts[-2]
+            doc = self._read_json(path)
+            if not isinstance(doc, dict):
+                continue
+            out[ch_str] = {
+                "status": str(doc.get("status") or "idle"),
+                "method": str(doc.get("method") or ""),
+                "title": str(doc.get("title") or ""),
+                "done_blocks": int(doc.get("done_blocks") or 0),
+                "total_blocks": int(doc.get("total_blocks") or 0),
+            }
+        return out
+
     # ---- 全章书型工具缓存（chapter_tools/<key>.json） ------------------
     def chapter_tool_path(self, uid, n, key):
         safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(key or "tool")).strip("_") or "tool"

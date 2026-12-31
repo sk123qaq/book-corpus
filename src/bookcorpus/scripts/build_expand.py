@@ -31,6 +31,8 @@ from lib_common import PATHS, ROOT
 sys.path.insert(0, HERE)
 import lib_fts_cjk as cjk
 
+from bookcorpus.llm.lang import ZH_HANS_PLAIN_RULE
+
 DB = PATHS.index_db
 OUTDIR = os.path.join(PATHS.index_dir, "expand")
 LIBDB = PATHS.library_db
@@ -57,7 +59,7 @@ except Exception:
 PROVIDERS = {"commandcode": (API, MODEL), "mimo": (MIMO_URL, MIMO_MODEL), "opencode": (OPENCODE_URL, OPENCODE_MODEL)}
 MIMO_REJECT = "high risk"
 
-SYS = "你是图书索引员。只输出结果，不加解释。"
+SYS = f"你是图书索引员。只输出结果，不加解释。{ZH_HANS_PLAIN_RULE}"
 BATCH_PROMPT = """下面有 {n} 个章节。为每个章节输出一行，格式严格为：
 <编号>|摘要（不超过60字，点出本章真正讨论的抽象主题：如自由、权力、服从、孤独、正义、秩序；不要复述情节，不要以「本章」开头）
 

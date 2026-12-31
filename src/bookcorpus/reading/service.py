@@ -9,7 +9,8 @@ import uuid
 
 from .. import corpus_snapshot
 from .. import preflight as env_preflight
-from . import book_types, chapmap, companion_gen, corpus_recall, diagram_audit, diagrams, events, footnotes
+from ..llm.lang import ZH_HANS_OUTPUT_RULE
+from . import book_types, chapmap, companion_gen, corpus_recall, diagram_audit, diagrams, events, footnotes, zh_hans
 from .library import Library
 from .model import DEFAULT_EFFORT, DEFAULT_MODEL, ModelClient
 from .preflight import chapter_map_gate, evaluate
@@ -38,6 +39,7 @@ ACTION_LABELS = {
     "method_audit": "方法与样本局限",
     "actor_incentives": "行动者激励与博弈",
     "craft_notes": "工艺流派考据",
+    "zh_hans": "转简体",
     "pin": "钉住旁批",
     "unpin": "移除旁批",
 }
@@ -293,7 +295,8 @@ def _assist_prompts(
             "1. **一句话说透**（用最直白的话讲清核心意思）\n"
             "2. **放回这段上下文**（它在这里承接或推进了什么）\n"
             "3. **贴切示例（可选）**（仅当确实能帮读者更好理解时补一个贴合本书体裁的小例子，不必强凑）\n"
-            "遇到源于原文的判断标 `[原文]`，补充背景或类比标 `[补充]`，让读者一眼分清。"
+            "遇到源于原文的判断标 `[原文]`，补充背景或类比标 `[补充]`，让读者一眼分清。\n"
+            f"{ZH_HANS_OUTPUT_RULE}"
         )
     elif action == "translate":
         system = (
@@ -304,7 +307,8 @@ def _assist_prompts(
             "- 如果是中译本（翻译腔或术语）：给出更自然的重述，"
             "并尽可能还原对应的【英文原词/概念】，解释中文译名可能遮蔽的语境；\n"
             "- 如果是英文原文：给出信达雅的中文翻译，并标注关键学术/行业术语。\n"
-            "原文词义标 `[原文]`，语言或背景延展标 `[补充]`。"
+            "原文词义标 `[原文]`，语言或背景延展标 `[补充]`。\n"
+            f"{ZH_HANS_OUTPUT_RULE}"
         )
     elif action == "critique":
         system = (
@@ -312,12 +316,14 @@ def _assist_prompts(
             "请克制、具体、不空泛地列出：\n"
             "1. **明面表述** `[原文]`\n"
             "2. **未明说的隐含前提** `[补充]`（这段话成立或如此叙述时默认了什么条件、立场或背景？）\n"
-            "3. **适用边界 / 反例情景** `[补充]`（什么情况下这句话会失效、片面或需要限定？）"
+            "3. **适用边界 / 反例情景** `[补充]`（什么情况下这句话会失效、片面或需要限定？）\n"
+            f"{ZH_HANS_OUTPUT_RULE}"
         )
     else:  # ask
         system = (
             "你是随身伴读助手。紧扣读者选中的原文与前后上下文回答问题。"
-            "回答直接切中要点；引用书中已有事实请标 `[原文]`，涉及书外背景知识或推理补充请标 `[补充]`。"
+            "回答直接切中要点；引用书中已有事实请标 `[原文]`，涉及书外背景知识或推理补充请标 `[补充]`。\n"
+            f"{ZH_HANS_OUTPUT_RULE}"
         )
 
     user = f"{loc}\n\n{context_block}{focus_block}"
@@ -333,6 +339,7 @@ class ReadingService:
         self.library = Library(root)
         self.root = str(self.library.root)
         self.store = Store(self.library.layout)
+        self.zh_jobs = zh_hans.ZhHansJobManager()
         if annotate is None:
             annotate = os.environ.get("READING_ANNOTATE", "1") != "0"
         self.annotate = bool(annotate)
@@ -350,11 +357,92 @@ class ReadingService:
             return
         env_preflight.require(["reading.model"])
 
+    def _zh_hans_summary(self, uid, total_chapters):
+        zh_chapters = self.store.zh_hans_book_chapters(uid)
+        done = sum(1 for item in zh_chapters.values() if item.get("status") == "ready")
+        if total_chapters > 0 and done >= total_chapters:
+            status = "ready"
+        elif zh_chapters:
+            status = "partial"
+        else:
+            status = "none"
+        return {
+            "done_chapters": done,
+            "total_chapters": int(total_chapters or 0),
+            "status": status,
+        }
+
+    def _blocks_for_model(self, uid, n, raw_blocks, source_sha, *, prefer_zh=True):
+        """若启用优先简体且本章已有未过期的 ready 简体版本，返回替换文本后的块副本。"""
+        if not prefer_zh:
+            return raw_blocks, "original"
+        zh_doc = self.store.zh_hans(uid, n, source_sha=source_sha)
+        if not isinstance(zh_doc, dict) or zh_doc.get("stale") or zh_doc.get("status") != "ready":
+            return raw_blocks, "original"
+        zh_blocks = zh_doc.get("blocks")
+        if not isinstance(zh_blocks, dict) or not zh_blocks:
+            return raw_blocks, "original"
+        out = []
+        for blk in raw_blocks or ():
+            bid = blk.get("id")
+            entry = zh_blocks.get(bid) if bid else None
+            if not isinstance(entry, dict) or entry.get("status", "ok") != "ok":
+                out.append(blk)
+                continue
+            copy = dict(blk)
+            if "text" in entry:
+                copy["text"] = entry["text"]
+                if blk.get("fn_refs") and isinstance(entry.get("fn_offsets"), list):
+                    offs = entry["fn_offsets"]
+                    prevs = entry.get("fn_previews") if isinstance(entry.get("fn_previews"), list) else []
+                    new_refs = []
+                    for i, ref in enumerate(blk["fn_refs"]):
+                        rc = dict(ref)
+                        if i < len(offs):
+                            rc["pos"] = int(offs[i])
+                        if i < len(prevs) and prevs[i]:
+                            rc["preview"] = prevs[i]
+                        new_refs.append(rc)
+                    copy["fn_refs"] = new_refs
+            elif "items" in entry:
+                copy["items"] = list(entry["items"])
+                if blk.get("item_fn_refs") and isinstance(entry.get("item_fn_offsets"), list):
+                    i_offs = entry["item_fn_offsets"]
+                    i_prevs = entry.get("item_fn_previews") if isinstance(entry.get("item_fn_previews"), list) else []
+                    new_item_refs = []
+                    for j, refs in enumerate(blk["item_fn_refs"]):
+                        if not isinstance(refs, list):
+                            new_item_refs.append(refs)
+                            continue
+                        j_offs = i_offs[j] if j < len(i_offs) and isinstance(i_offs[j], list) else []
+                        j_prevs = i_prevs[j] if j < len(i_prevs) and isinstance(i_prevs[j], list) else []
+                        row_refs = []
+                        for i, ref in enumerate(refs):
+                            rc = dict(ref)
+                            if i < len(j_offs):
+                                rc["pos"] = int(j_offs[i])
+                            if i < len(j_prevs) and j_prevs[i]:
+                                rc["preview"] = j_prevs[i]
+                            row_refs.append(rc)
+                        new_item_refs.append(row_refs)
+                    copy["item_fn_refs"] = new_item_refs
+            elif "head" in entry or "rows" in entry:
+                if "head" in entry:
+                    copy["head"] = list(entry["head"])
+                if "rows" in entry:
+                    copy["rows"] = [list(r) for r in entry["rows"]]
+            out.append(copy)
+        return out, "zh_hans"
+
     def _book_view(self, book, counts=None):
         data = dict(book)
         by_book = (counts or self.store.activity_counts()).get("by_book") or {}
+        total_ch = int(book.get("chapters") or book.get("chapter_count") or 0)
         data["packs"] = by_book.get(book["uid"], 0)
-        data["chapters"] = book.get("chapters") or book.get("chapter_count") or 0
+        data["chapters"] = total_ch
+        meta = self.store.zh_hans_meta(book["uid"]) or {}
+        data["zh_title"] = str(meta.get("zh_title") or "")
+        data["zh_hans_summary"] = self._zh_hans_summary(book["uid"], total_ch)
         return data
 
     # ---- 只读书架 / 书目 / 书页 / 章节 --------------------------------
@@ -453,19 +541,28 @@ class ReadingService:
         for op in self.store.ops_logs(limit=1000, uid=uid):
             ch_n = op.get("n") or ""
             ops_by_ch[ch_n] = ops_by_ch.get(ch_n, 0) + 1
+        zh_chapters = self.store.zh_hans_book_chapters(uid)
         chapters = []
         for ch in self.library.chapters(uid):
             n_int = int(ch["n"])
             n_str = "%02d" % n_int
             notes = self.store.assist_notes(uid, n_int)
             cmap = self.store.chapter_map(uid, n_int)
+            ch_zh = zh_chapters.get(n_str) or {}
             item = dict(ch)
             item["n"] = n_str
             item["minutes"] = max(1, round(ch.get("chars", 0) / WORDS_PER_MINUTE))
             item["note_count"] = len(notes)
             item["has_map"] = bool(cmap and cmap.get("supported", True))
             item["ops_count"] = ops_by_ch.get(n_str, 0)
+            item["has_zh_hans"] = ch_zh.get("status") == "ready"
+            item["zh_hans_status"] = ch_zh.get("status") or "none"
+            item["zh_title"] = ch_zh.get("title") or ""
             chapters.append(item)
+        meta = self.store.zh_hans_meta(uid) or {}
+        view["language"] = str(meta.get("language") or "") or zh_hans.detect_book_language(self.library, uid)
+        view["zh_title"] = str(meta.get("zh_title") or "")
+        view["zh_hans_summary"] = self._zh_hans_summary(uid, len(chapters))
         return {"book": view, "chapters": chapters}
 
     def chapter(self, uid, n):
@@ -496,6 +593,60 @@ class ReadingService:
             chapter_reader=lambda target_n: self.library.read_chapter(uid, target_n),
             source_title=chapter.get("title") or "",
         )
+        meta = self.store.zh_hans_meta(uid) or {}
+        language = str(meta.get("language") or "") or zh_hans.detect_blocks_language(blocks)["language"]
+        zh_doc = self.store.zh_hans(uid, n, source_sha=source_sha)
+        running = self.zh_jobs.is_chapter_running(uid, n)
+        opencc_ok = zh_hans.opencc_available()
+        comp_doc = self.store.companion(uid, n, source_sha=source_sha)
+        zh_ready = bool(isinstance(zh_doc, dict) and zh_doc.get("status") == "ready" and not zh_doc.get("stale"))
+        companion_needs_refresh = bool(
+            zh_ready and isinstance(comp_doc, dict) and comp_doc.get("source_text_mode") != "zh_hans"
+        )
+        if (
+            zh_ready
+            and zh_doc.get("method") == "opencc"
+            and opencc_ok
+            and isinstance(cmap, dict)
+            and cmap.get("source_text_mode") != "zh_hans"
+        ):
+            cmap = zh_hans.map_doc_opencc(cmap)
+        if isinstance(zh_doc, dict):
+            zh_info = {
+                "status": str(zh_doc.get("status") or "idle"),
+                "method": str(zh_doc.get("method") or ""),
+                "profile": str(zh_doc.get("profile") or ""),
+                "model": str(zh_doc.get("model") or ""),
+                "title": str(zh_doc.get("title") or ""),
+                "done_blocks": int(zh_doc.get("done_blocks") or 0),
+                "total_blocks": int(zh_doc.get("total_blocks") or 0),
+                "running": running,
+                "stale": bool(zh_doc.get("stale")),
+                "refused_blocks": list(zh_doc.get("refused_blocks") or []),
+                "failed_blocks": list(zh_doc.get("failed_blocks") or []),
+                "blocks": zh_doc.get("blocks") or {},
+                "opencc_available": opencc_ok,
+                "companion_needs_refresh": companion_needs_refresh,
+                "updated_at": str(zh_doc.get("updated_at") or ""),
+            }
+        else:
+            zh_info = {
+                "status": "running" if running else "none",
+                "method": "",
+                "profile": "",
+                "model": "",
+                "title": "",
+                "done_blocks": 0,
+                "total_blocks": 0,
+                "running": running,
+                "stale": False,
+                "refused_blocks": [],
+                "failed_blocks": [],
+                "blocks": {},
+                "opencc_available": opencc_ok,
+                "companion_needs_refresh": False,
+                "updated_at": "",
+            }
         return {
             "book": self._book_view(book),
             "chapter": ch_view,
@@ -507,6 +658,8 @@ class ReadingService:
             "chapter_map": cmap,
             "cached_tools": cached_tools,
             "footnotes": fn_meta,
+            "language": language,
+            "zh_hans": zh_info,
         }
 
     # ---- 划词局部伴读（POST /api/assist） ------------------------------
@@ -871,10 +1024,22 @@ class ReadingService:
         if not book or not raw:
             return None
         source_sha = raw.get("source_sha256") or ""
+        comp_doc = self.store.companion(uid, n, source_sha=source_sha)
+        zh_doc = self.store.zh_hans(uid, n, source_sha=source_sha)
+        if (
+            isinstance(comp_doc, dict)
+            and comp_doc.get("source_text_mode") != "zh_hans"
+            and isinstance(zh_doc, dict)
+            and zh_doc.get("status") == "ready"
+            and not zh_doc.get("stale")
+            and zh_doc.get("method") == "opencc"
+            and zh_hans.opencc_available()
+        ):
+            comp_doc = zh_hans.map_doc_opencc(comp_doc)
         return {
             "uid": uid,
             "n": "%02d" % int(n),
-            "companion": self.store.companion(uid, n, source_sha=source_sha),
+            "companion": comp_doc,
         }
 
     def generate_companion(self, uid, n, *, force=False, model=None, effort="medium", read_type="", sub_kind=""):
@@ -886,6 +1051,7 @@ class ReadingService:
             raise FileNotFoundError("找不到章节")
         blocks = raw["blocks"]
         source_sha = raw.get("source_sha256") or ""
+        eff_blocks, text_mode = self._blocks_for_model(uid, n, blocks, source_sha, prefer_zh=True)
 
         if not force:
             cached = self.store.companion(uid, n, source_sha=source_sha)
@@ -908,7 +1074,7 @@ class ReadingService:
                         self.client,
                         book,
                         dict(chapter, source_sha256=source_sha),
-                        blocks,
+                        eff_blocks,
                         model=requested_model,
                         effort=requested_effort,
                         read_type=effective_rt,
@@ -937,6 +1103,7 @@ class ReadingService:
             )
             raise
 
+        payload["source_text_mode"] = text_mode
         self.store.save_companion(uid, n, payload)
         self.store.append_op(
             {
@@ -1039,23 +1206,31 @@ class ReadingService:
         self._require_model_client()
         requested_model = str(model or getattr(self.client, "model", None) or DEFAULT_MODEL).strip()
         requested_effort = str(effort or getattr(self.client, "effort", None) or DEFAULT_EFFORT).strip().lower()
+        eff_blocks, _text_mode = self._blocks_for_model(uid, n, blocks, source_sha, prefer_zh=(action != "translate"))
 
         sampled = False
         if effective_scope == "chapter":
-            context_text, covered_blocks, sampled = self._chapter_scope_context(uid, n, blocks, source_sha=source_sha)
+            context_text, covered_blocks, sampled = self._chapter_scope_context(
+                uid, n, eff_blocks, source_sha=source_sha
+            )
             ch_label = f"《{book.get('title') or ''}》「{chapter.get('title') or ''}」"
             prompt_text = clean_q or f"请围绕{ch_label}整章内容提取核心结构。"
         else:
-            context_text = self._context_for_blocks(blocks, clean_blocks)
+            context_text = self._context_for_blocks(eff_blocks, clean_blocks)
             covered_blocks = len(clean_blocks)
+            blk_map = {b.get("id"): b for b in eff_blocks if b.get("id")}
             if len(clean_blocks) > 1:
-                blk_map = {b.get("id"): b for b in blocks if b.get("id")}
                 labeled = [
                     f"[{bid}] {_block_preview_text(blk_map[bid])}"
                     for bid in clean_blocks
                     if bid in blk_map and _block_preview_text(blk_map[bid])
                 ]
                 prompt_text = "\n\n".join(labeled) if labeled else clean_text
+            elif action != "translate" and not str(selected_text or "").strip() and clean_blocks:
+                prompt_text = (
+                    "\n\n".join(_block_preview_text(blk_map[bid]) for bid in clean_blocks if bid in blk_map).strip()
+                    or clean_text
+                )
             else:
                 prompt_text = clean_text
 
@@ -1362,6 +1537,7 @@ class ReadingService:
                 }
 
         self._require_model_client()
+        eff_blocks, text_mode = self._blocks_for_model(uid, n, blocks, source_sha, prefer_zh=True)
         requested_model = str(model or getattr(self.client, "model", None) or DEFAULT_MODEL).strip()
         requested_effort = str(effort or getattr(self.client, "effort", None) or DEFAULT_EFFORT).strip().lower()
         op_id = f"op-{uuid.uuid4().hex[:10]}"
@@ -1375,7 +1551,7 @@ class ReadingService:
                         self.client,
                         book,
                         dict(chapter, source_sha256=source_sha),
-                        blocks,
+                        eff_blocks,
                         model=requested_model,
                         effort=requested_effort,
                         cache_dir=cache_dir,
@@ -1413,6 +1589,7 @@ class ReadingService:
             "uid": uid,
             "n": "%02d" % int(n),
             "source_sha256": source_sha,
+            "source_text_mode": text_mode,
             "supported": True,
             "forced": bool(force),
             "generated_at": _now_iso(),
@@ -1507,3 +1684,225 @@ class ReadingService:
                 "chapters": len(chapters),
             },
         }
+
+    # ---- 繁转简（OpenCC tw2sp）与外文 LLM 翻译 -----------------------
+    def convert_chapter_zh_hans(
+        self,
+        uid,
+        n,
+        *,
+        mode="auto",
+        force=False,
+        model=None,
+        effort=None,
+        on_event=None,
+        cancel_event=None,
+    ):
+        book = self.library.book(uid)
+        chapter = self.library.chapter(uid, n)
+        raw = self.library.read_chapter(uid, n)
+        if not book or not chapter or not raw:
+            raise FileNotFoundError("找不到章节")
+        n_int = int(n)
+        source_sha = raw.get("source_sha256") or ""
+        blocks = [dict(b) for b in (raw["blocks"] or [])]
+        footnotes.enrich_cross_file_footnotes(
+            blocks,
+            self.library.chapters(uid),
+            n_int,
+            raw.get("source_files") or (),
+            chapter_reader=lambda target_n: self.library.read_chapter(uid, target_n),
+            source_title=chapter.get("title") or "",
+        )
+
+        req_mode = str(mode or "auto").strip().lower()
+        if req_mode not in ("auto", "opencc", "llm"):
+            raise ValueError("mode 必须是 auto、opencc 或 llm")
+
+        lang = zh_hans.detect_blocks_language(blocks)["language"]
+        if req_mode == "auto":
+            if lang == "zh-Hant":
+                eff_mode = "opencc"
+            elif lang == "foreign":
+                eff_mode = "llm"
+            else:
+                meta = self.store.zh_hans_meta(uid) or {}
+                meta_lang = str(meta.get("language") or "")
+                eff_mode = "opencc" if meta_lang == "zh-Hant" else ("llm" if meta_lang == "foreign" else "none")
+        else:
+            eff_mode = req_mode
+
+        if eff_mode == "none":
+            return {
+                "uid": uid,
+                "n": "%02d" % n_int,
+                "language": lang,
+                "method": "none",
+                "status": "skipped",
+                "done_blocks": 0,
+                "total_blocks": 0,
+                "blocks": {},
+                "reason": "本章已是简体中文",
+            }
+
+        existing = self.store.zh_hans(uid, n_int, source_sha=source_sha)
+        if (
+            not force
+            and isinstance(existing, dict)
+            and not existing.get("stale")
+            and existing.get("status") == "ready"
+            and existing.get("method") == eff_mode
+        ):
+            return dict(existing, cached=True, running=False)
+
+        acquired_ev = self.zh_jobs.acquire_chapter(uid, n_int)
+        if acquired_ev is None:
+            return {
+                "uid": uid,
+                "n": "%02d" % n_int,
+                "status": "running",
+                "already_running": True,
+                "running": True,
+            }
+        eff_cancel = cancel_event or acquired_ev
+
+        op_id = f"op-{uuid.uuid4().hex[:10]}"
+        started = time.perf_counter()
+        try:
+            if eff_mode == "opencc":
+                if not zh_hans.opencc_available():
+                    raise RuntimeError("本机未安装 opencc 命令行工具")
+                if on_event is not None:
+                    on_event("start", {"uid": uid, "n": "%02d" % n_int, "method": "opencc", "language": lang})
+                doc = zh_hans.convert_chapter_opencc(book, chapter, blocks, source_sha=source_sha)
+                self.store.save_zh_hans(uid, n_int, doc)
+                self.store.append_op(
+                    {
+                        "id": op_id,
+                        "uid": uid,
+                        "n": n_int,
+                        "book_title": book.get("title") or "",
+                        "chapter_title": chapter.get("title") or "",
+                        "action": "zh_hans",
+                        "block_ids": [],
+                        "status": "ok",
+                        "model": "opencc:tw2sp",
+                        "tokens": 0,
+                        "elapsed_ms": _elapsed_ms(started),
+                        "summary": f"OpenCC tw2sp · {doc['done_blocks']} 块",
+                    }
+                )
+                return dict(doc, cached=False, running=False, language=lang)
+
+            # LLM 翻译模式
+            self._require_model_client()
+            requested_model = str(model or getattr(self.client, "model", None) or DEFAULT_MODEL).strip()
+            requested_effort = str(effort or zh_hans.LLM_DEFAULT_EFFORT).strip().lower()
+            resume_doc = (
+                existing
+                if (
+                    not force
+                    and isinstance(existing, dict)
+                    and not existing.get("stale")
+                    and existing.get("method") == "llm"
+                )
+                else None
+            )
+            profile = book_types.resolve_read_profile(book.get("subjects"), title=book.get("title") or "")
+            if on_event is not None:
+                on_event(
+                    "start",
+                    {
+                        "uid": uid,
+                        "n": "%02d" % n_int,
+                        "method": "llm",
+                        "model": requested_model,
+                        "language": lang,
+                    },
+                )
+            doc = zh_hans.translate_chapter_llm(
+                self.client,
+                book,
+                chapter,
+                blocks,
+                store=self.store,
+                uid=uid,
+                n=n_int,
+                source_sha=source_sha,
+                existing_doc=resume_doc,
+                reading_profile=profile,
+                model=requested_model,
+                effort=requested_effort,
+                cancel_event=eff_cancel,
+                on_event=on_event,
+            )
+            self.store.append_op(
+                {
+                    "id": op_id,
+                    "uid": uid,
+                    "n": n_int,
+                    "book_title": book.get("title") or "",
+                    "chapter_title": chapter.get("title") or "",
+                    "action": "zh_hans",
+                    "block_ids": [],
+                    "status": "ok" if doc.get("status") == "ready" else "error",
+                    "model": requested_model,
+                    "tokens": 0,
+                    "elapsed_ms": _elapsed_ms(started),
+                    "summary": f"LLM 翻译 · {doc['done_blocks']}/{doc['total_blocks']} 块",
+                }
+            )
+            return dict(doc, cached=False, running=False, language=lang)
+        except Exception as exc:
+            self.store.append_op(
+                {
+                    "id": op_id,
+                    "uid": uid,
+                    "n": n_int,
+                    "book_title": book.get("title") or "",
+                    "chapter_title": chapter.get("title") or "",
+                    "action": "zh_hans",
+                    "block_ids": [],
+                    "status": "error",
+                    "model": str(model or eff_mode),
+                    "tokens": 0,
+                    "elapsed_ms": _elapsed_ms(started),
+                    "summary": chapter.get("title") or "",
+                    "error": str(exc),
+                }
+            )
+            raise
+        finally:
+            self.zh_jobs.release_chapter(uid, n_int)
+
+    def cancel_chapter_zh_hans(self, uid, n, *, clear=False):
+        if not self.library.book(uid) or not self.library.chapter(uid, n):
+            raise FileNotFoundError("找不到章节")
+        n_int = int(n)
+        cancelled = self.zh_jobs.cancel_chapter(uid, n_int)
+        cleared = self.store.delete_zh_hans(uid, n_int) if clear else False
+        return {"ok": True, "uid": uid, "n": "%02d" % n_int, "cancelled": cancelled, "cleared": cleared}
+
+    def estimate_book_zh_hans(self, uid):
+        return self.zh_jobs.estimate_book(self, uid)
+
+    def start_book_zh_hans(self, uid, *, mode="auto", force=False, model=None, effort=None):
+        return self.zh_jobs.start_book(self, uid, mode=mode, force=force, model=model, effort=effort)
+
+    def book_zh_hans_status(self, uid):
+        if not self.library.book(uid):
+            raise FileNotFoundError("找不到书籍")
+        return self.zh_jobs.book_status(uid)
+
+    def cancel_book_zh_hans(self, uid):
+        if not self.library.book(uid):
+            raise FileNotFoundError("找不到书籍")
+        return self.zh_jobs.cancel_book(uid)
+
+    def convert_short_text_zh_hans(self, text):
+        raw = str(text or "")
+        if not raw:
+            return ""
+        if not zh_hans.opencc_available():
+            return raw
+        return zh_hans.opencc_convert_text(raw)

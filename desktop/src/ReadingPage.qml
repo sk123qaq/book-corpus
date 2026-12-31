@@ -5,6 +5,7 @@ import QtQuick.Layouts
 
 Item {
     id: root
+    objectName: "readingPage"
 
     readonly property string serif: "Noto Serif CJK SC"
     readonly property var heroRecent: readingModel.shelfRecent.length > 0 ? readingModel.shelfRecent[0] : ({})
@@ -79,6 +80,17 @@ Item {
     property var footnoteReturn: null
     property var fnTipData: null
     property var expandedNoteIds: ({})
+    property var expandedOrigBlocks: ({})
+    property string activeBlockId: ""
+    property string _pendingAnchorBlockId: ""
+    property var estimateDialogData: ({})
+    readonly property string zhMode: readingModel.effectiveZhViewMode
+    readonly property bool hasZhAny: {
+        const st = String(readingModel.zhHansStatus || "")
+        if (st === "ready" || st === "partial") return true
+        const blocks = (readingModel.zhHans && typeof readingModel.zhHans === "object") ? readingModel.zhHans.blocks : null
+        return Boolean(blocks && typeof blocks === "object" && Object.keys(blocks).length > 0)
+    }
     property string _lastSelUid: ""
     property int _lastSelCh: 0
     property int _lastArrivalChKey: 0
@@ -100,6 +112,9 @@ Item {
             root.hideSelectionBar()
             readingModel.multiSelector.clearSelection()
             root.expandedNoteIds = ({})
+            root.expandedOrigBlocks = ({})
+            root.activeBlockId = ""
+            root._pendingAnchorBlockId = ""
             root.flashedBlockId = ""
             root.activeQuoteBlockId = ""
             root.activeQuoteText = ""
@@ -115,6 +130,9 @@ Item {
                 root.hideSelectionBar()
                 readingModel.multiSelector.clearSelection()
                 root.expandedNoteIds = ({})
+                root.expandedOrigBlocks = ({})
+                root.activeBlockId = ""
+                root._pendingAnchorBlockId = ""
                 root.flashedBlockId = ""
                 root.activeQuoteBlockId = ""
                 root.activeQuoteText = ""
@@ -122,6 +140,7 @@ Item {
                 root.footnoteReturn = null
                 root.hoveredFnInfo = null
                 fnTipPopup.close()
+                root.maybeAutoExpandArrivalOrig()
                 if (readingModel.arrivalActive && root.arrBlockIds.length > 0)
                     arrivalFocusTimer.restart()
             } else if (readingModel.arrivalActive && root.arrBlockIds.length > 0
@@ -129,12 +148,21 @@ Item {
                        && (root._lastArrivalUidKey !== readingModel.selectedUid || root._lastArrivalChKey !== readingModel.selectedChapterNum)) {
                 root._lastArrivalUidKey = readingModel.selectedUid
                 root._lastArrivalChKey = readingModel.selectedChapterNum
+                root.maybeAutoExpandArrivalOrig()
                 arrivalFocusTimer.restart()
             }
         }
         function onArrivalChanged() {
+            root.maybeAutoExpandArrivalOrig()
             if (readingModel.arrivalActive && root.arrBlockIds.length > 0 && readingModel.chapterBlocks.length > 0)
                 arrivalFocusTimer.restart()
+        }
+        function onZhHansChanged() {
+            root.maybeAutoExpandArrivalOrig()
+        }
+        function onZhHansEstimateReady(estimate) {
+            root.estimateDialogData = estimate || ({})
+            bookZhHansEstimateDialog.open()
         }
         function onNotePinned(noteId, anchorBlockId) {
             if (noteId) {
@@ -229,6 +257,32 @@ Item {
         interval: 80
         repeat: false
         onTriggered: root.syncScrollPosition()
+    }
+
+    Timer {
+        id: zhAnchorRestoreTimer
+        interval: 40
+        repeat: false
+        onTriggered: {
+            const target = String(root._pendingAnchorBlockId || "").trim()
+            root._pendingAnchorBlockId = ""
+            if (!target) return
+            const blocks = root.listOf(readingModel.chapterBlocks)
+            let idx = -1
+            for (let i = 0; i < blocks.length; i++) {
+                if (String(blocks[i].id || "") === target) {
+                    idx = i
+                    break
+                }
+            }
+            if (idx < 0) return
+            const item = blocksRepeater.itemAt(idx)
+            if (item) {
+                const pt = item.mapToItem(blocksCol, 0, 0)
+                const maxY = Math.max(0, readerFlickable.contentHeight - readerFlickable.height)
+                readerFlickable.contentY = Math.max(0, Math.min(maxY, pt.y - Math.max(36, readerFlickable.height * 0.24)))
+            }
+        }
     }
 
     // Keyboard shortcuts for Reader
@@ -422,11 +476,16 @@ Item {
     }
 
     function findHlRange(raw, probe) {
-        const p = String(probe || "").trim()
-        if (!p || !raw) return null
-        const candidates = [p]
-        if (p.length > 32) candidates.push(p.slice(0, 32))
-        if (p.length > 16) candidates.push(p.slice(0, 16))
+        if (!raw) return null
+        const probeList = Array.isArray(probe) ? probe : [probe]
+        const candidates = []
+        for (let k = 0; k < probeList.length; k++) {
+            const p = String(probeList[k] || "").trim()
+            if (!p) continue
+            if (candidates.indexOf(p) < 0) candidates.push(p)
+            if (p.length > 32 && candidates.indexOf(p.slice(0, 32)) < 0) candidates.push(p.slice(0, 32))
+            if (p.length > 16 && candidates.indexOf(p.slice(0, 16)) < 0) candidates.push(p.slice(0, 16))
+        }
         for (let i = 0; i < candidates.length; i++) {
             const idx = raw.indexOf(candidates[i])
             if (idx >= 0) return [idx, idx + candidates[i].length]
@@ -436,10 +495,139 @@ Item {
 
     function activeProbeForBlock(blkId) {
         if (activeQuoteBlockId && activeQuoteBlockId === blkId && activeQuoteText)
-            return activeQuoteText
-        if (readingModel.arrivalActive && arrBlockIds.indexOf(blkId) >= 0 && arrHl)
-            return arrHl
-        return ""
+            return [activeQuoteText]
+        if (readingModel.arrivalActive && arrBlockIds.indexOf(blkId) >= 0) {
+            const out = []
+            if (root.zhMode !== "orig" && readingModel.chapterLanguage === "zh-Hant" && readingModel.arrivalHlZh)
+                out.push(readingModel.arrivalHlZh)
+            if (arrHl)
+                out.push(arrHl)
+            if (out.length) return out
+        }
+        return []
+    }
+
+    function zhSummaryBadge(book) {
+        const s = (book && typeof book === "object") ? book.zh_hans_summary : null
+        if (!s || typeof s !== "object") return ""
+        const done = Number(s.done_chapters || 0)
+        const total = Number(s.total_chapters || 0)
+        if (done <= 0) return ""
+        if (total > 0 && done >= total) return "简"
+        return total > 0 ? ("简 " + done + "/" + total) : "简"
+    }
+
+    function displayBookTitle(book) {
+        if (!book || typeof book !== "object") return ""
+        if (readingModel.zhViewMode !== "orig" && book.zh_title)
+            return String(book.zh_title)
+        return String(book.title || book.title_short || book.uid || "")
+    }
+
+    function isOrigExpanded(blkId) {
+        return Boolean(expandedOrigBlocks[String(blkId || "")])
+    }
+
+    function toggleOrigExpanded(blkId) {
+        const id = String(blkId || "").trim()
+        if (!id) return
+        const next = ({})
+        const keys = Object.keys(expandedOrigBlocks)
+        for (let i = 0; i < keys.length; i++)
+            next[keys[i]] = expandedOrigBlocks[keys[i]]
+        if (next[id]) delete next[id]
+        else next[id] = true
+        expandedOrigBlocks = next
+    }
+
+    function maybeAutoExpandArrivalOrig() {
+        if (!readingModel.arrivalActive || !arrHl || readingModel.chapterLanguage !== "foreign") return
+        if (root.zhMode !== "zh" || !arrBlockIds.length) return
+        const next = ({})
+        const keys = Object.keys(expandedOrigBlocks)
+        for (let i = 0; i < keys.length; i++)
+            next[keys[i]] = expandedOrigBlocks[keys[i]]
+        let changed = false
+        for (let i = 0; i < arrBlockIds.length; i++) {
+            const bid = String(arrBlockIds[i] || "").trim()
+            if (bid && !next[bid]) {
+                next[bid] = true
+                changed = true
+            }
+        }
+        if (changed) expandedOrigBlocks = next
+    }
+
+    function switchZhViewModeAnchored(mode) {
+        const cur = String(activeBlockId || "")
+        if (cur) _pendingAnchorBlockId = cur
+        readingModel.setZhViewMode(mode)
+        if (cur) zhAnchorRestoreTimer.restart()
+    }
+
+    function effectiveFnRefsFor(origRefs, zhOffsets, zhPreviews) {
+        const refs = listOf(origRefs)
+        if (!refs.length) return []
+        const offsets = listOf(zhOffsets)
+        const previews = listOf(zhPreviews)
+        const out = []
+        for (let i = 0; i < refs.length; i++) {
+            const src = refs[i]
+            if (!src || typeof src !== "object") continue
+            const copy = ({})
+            const ks = Object.keys(src)
+            for (let j = 0; j < ks.length; j++)
+                copy[ks[j]] = src[ks[j]]
+            if (i < offsets.length && offsets[i] !== null && offsets[i] !== undefined)
+                copy.pos = Number(offsets[i])
+            if (i < previews.length && previews[i] !== null && previews[i] !== undefined) {
+                const pv = String(previews[i])
+                if (pv.length > 0) {
+                    copy.preview = pv
+                    if (src.target_chapter && typeof src.target_chapter === "object") {
+                        const chCopy = ({})
+                        const cks = Object.keys(src.target_chapter)
+                        for (let j = 0; j < cks.length; j++)
+                            chCopy[cks[j]] = src.target_chapter[cks[j]]
+                        chCopy.preview = pv
+                        copy.target_chapter = chCopy
+                    }
+                }
+            }
+            out.push(copy)
+        }
+        return out
+    }
+
+    function effectiveItemFnRefsFor(origItemRefs, zhItemOffsets, zhItemPreviews) {
+        const lists = listOf(origItemRefs)
+        const offLists = listOf(zhItemOffsets)
+        const pvLists = listOf(zhItemPreviews)
+        const out = []
+        for (let i = 0; i < lists.length; i++) {
+            const itemOff = (i < offLists.length) ? offLists[i] : []
+            const itemPv = (i < pvLists.length) ? pvLists[i] : []
+            out.push(effectiveFnRefsFor(lists[i], itemOff, itemPv))
+        }
+        return out
+    }
+
+    function origCardHtml(rawText, blkId, lineHeightVal) {
+        const raw = String(rawText || "")
+        if (!raw) return ""
+        const lhPct = Math.round((lineHeightVal || 1.62) * 100)
+        const probe = (readingModel.arrivalActive && arrBlockIds.indexOf(blkId) >= 0 && arrHl) ? arrHl : ""
+        const hl = findHlRange(raw, probe)
+        let inner = ""
+        if (hl) {
+            inner = escapeHtml(raw.slice(0, hl[0]))
+                    + '<span style="background-color:' + String(root.paperHlBg) + ';">'
+                    + escapeHtml(raw.slice(hl[0], hl[1])) + '</span>'
+                    + escapeHtml(raw.slice(hl[1]))
+        } else {
+            inner = escapeHtml(raw)
+        }
+        return '<div style="line-height:' + lhPct + '%;">' + inner.replace(/\n/g, "<br>") + '</div>'
     }
 
     // Offset-safe HTML builder for footnote refs + highlight span + first-occurrence inline marks
@@ -776,6 +964,7 @@ Item {
             }
         }
         if (!curBid) return
+        root.activeBlockId = curBid
         const cmap = (readingModel.chapterMap && typeof readingModel.chapterMap === "object")
                      ? readingModel.chapterMap : ({})
         const sections = listOf(cmap.sections)
@@ -813,7 +1002,7 @@ Item {
         if (readingModel.viewMode === "records")
             return "伴读操作日志 · " + readingModel.recordsLogs.length + " 条"
         if (readingModel.selectedUid.length > 0)
-            return "《" + (readingModel.currentBook.title || readingModel.selectedUid) + "》 · 第 " + readingModel.selectedChapterNum + " 章"
+            return "《" + (root.displayBookTitle(readingModel.currentBook) || readingModel.selectedUid) + "》 · 第 " + readingModel.selectedChapterNum + " 章"
         return "阅读"
     }
 
@@ -856,6 +1045,176 @@ Item {
                     color: theme.muted
                     elide: Text.ElideRight
                     Layout.maximumWidth: 280
+                }
+
+                // zh-Hans conversion / bilingual switch controls
+                PillButton {
+                    visible: readingModel.viewMode === "reader"
+                             && readingModel.chapterBlocks.length > 0
+                             && !root.hasZhAny
+                             && !readingModel.zhHansRunning
+                             && readingModel.chapterLanguage === "zh-Hant"
+                    text: "转为简体"
+                    compact: true
+                    implicitHeight: 28
+                    horizontalPadding: 11
+                    fontSize: 11
+                    variant: "primary"
+                    toolTipText: "使用 OpenCC 将全书转为简体中文"
+                    onClicked: readingModel.convertChapterZhHans("auto", false)
+                }
+
+                Item {
+                    id: foreignTranslateWrap
+                    visible: readingModel.viewMode === "reader"
+                             && readingModel.chapterBlocks.length > 0
+                             && !root.hasZhAny
+                             && !readingModel.zhHansRunning
+                             && readingModel.chapterLanguage === "foreign"
+                    implicitWidth: foreignTranslateBtn.implicitWidth
+                    implicitHeight: foreignTranslateBtn.implicitHeight
+
+                    PillButton {
+                        id: foreignTranslateBtn
+                        text: "译为简体 ▾"
+                        compact: true
+                        implicitHeight: 28
+                        horizontalPadding: 11
+                        fontSize: 11
+                        variant: "primary"
+                        onClicked: {
+                            if (foreignTranslateMenu.opened) foreignTranslateMenu.close()
+                            else foreignTranslateMenu.open()
+                        }
+                    }
+
+                    Popup {
+                        id: foreignTranslateMenu
+                        x: Math.round(foreignTranslateWrap.width - width)
+                        y: foreignTranslateWrap.height + 6
+                        width: 152
+                        padding: 6
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        background: Rectangle {
+                            radius: 12
+                            color: theme.light ? Qt.rgba(1, 0.994, 0.985, 0.97) : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.98)
+                            border.width: 1
+                            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.12 : 0.18)
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 4
+                            PillButton {
+                                Layout.fillWidth: true
+                                compact: true
+                                implicitHeight: 28
+                                variant: "ghost"
+                                text: "译本章"
+                                onClicked: {
+                                    foreignTranslateMenu.close()
+                                    readingModel.convertChapterZhHans("llm", false)
+                                }
+                            }
+                            PillButton {
+                                Layout.fillWidth: true
+                                compact: true
+                                implicitHeight: 28
+                                variant: "ghost"
+                                text: "译全书…"
+                                onClicked: {
+                                    foreignTranslateMenu.close()
+                                    readingModel.fetchBookZhHansEstimate()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SegmentedBar {
+                    visible: readingModel.viewMode === "reader" && root.hasZhAny
+                    itemHeight: 26
+                    currentKey: readingModel.zhViewMode
+                    items: [
+                        { key: "zh", label: "简体" },
+                        { key: "bilingual", label: "对照" },
+                        { key: "orig", label: "原文" }
+                    ]
+                    onSelected: function(key) { root.switchZhViewModeAnchored(key) }
+                }
+
+                Item {
+                    id: zhMoreWrap
+                    visible: readingModel.viewMode === "reader" && root.hasZhAny && !readingModel.zhHansRunning
+                    implicitWidth: zhMoreBtn.implicitWidth
+                    implicitHeight: zhMoreBtn.implicitHeight
+
+                    PillButton {
+                        id: zhMoreBtn
+                        text: "⋯"
+                        compact: true
+                        implicitHeight: 28
+                        horizontalPadding: 9
+                        fontSize: 12
+                        variant: "ghost"
+                        toolTipText: "简体转换更多操作"
+                        onClicked: {
+                            if (zhMoreMenu.opened) zhMoreMenu.close()
+                            else zhMoreMenu.open()
+                        }
+                    }
+
+                    Popup {
+                        id: zhMoreMenu
+                        x: Math.round(zhMoreWrap.width - width)
+                        y: zhMoreWrap.height + 6
+                        width: 158
+                        padding: 6
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                        background: Rectangle {
+                            radius: 12
+                            color: theme.light ? Qt.rgba(1, 0.994, 0.985, 0.97) : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.98)
+                            border.width: 1
+                            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.12 : 0.18)
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 4
+                            PillButton {
+                                visible: readingModel.zhHansStatus === "partial"
+                                Layout.fillWidth: true
+                                compact: true
+                                implicitHeight: 28
+                                variant: "ghost"
+                                text: "继续翻译"
+                                onClicked: {
+                                    zhMoreMenu.close()
+                                    readingModel.convertChapterZhHans("llm", false)
+                                }
+                            }
+                            PillButton {
+                                Layout.fillWidth: true
+                                compact: true
+                                implicitHeight: 28
+                                variant: "ghost"
+                                text: (readingModel.zhHansMethod === "opencc" || readingModel.chapterLanguage === "zh-Hant")
+                                      ? "重新转换" : "重新翻译"
+                                onClicked: {
+                                    zhMoreMenu.close()
+                                    const useOpenCc = (readingModel.zhHansMethod === "opencc" || readingModel.chapterLanguage === "zh-Hant")
+                                    readingModel.convertChapterZhHans(useOpenCc ? "opencc" : "llm", true)
+                                }
+                            }
+                            PillButton {
+                                Layout.fillWidth: true
+                                compact: true
+                                implicitHeight: 28
+                                variant: "ghost"
+                                text: "译全书…"
+                                onClicked: {
+                                    zhMoreMenu.close()
+                                    readingModel.fetchBookZhHansEstimate()
+                                }
+                            }
+                        }
+                    }
                 }
 
                 SegmentedBar {
@@ -1152,7 +1511,7 @@ Item {
                                                 Layout.fillWidth: true
                                             }
                                             Label {
-                                                text: modelData.title || modelData.uid
+                                                text: root.displayBookTitle(modelData)
                                                 font.family: root.serif
                                                 font.pixelSize: theme.fontSize + 2
                                                 font.weight: Font.Bold
@@ -1163,13 +1522,33 @@ Item {
                                                 Layout.fillWidth: true
                                             }
                                             Item { Layout.fillHeight: true }
-                                            Label {
-                                                text: modelData.subject || ""
-                                                font.pixelSize: 9
-                                                color: Qt.rgba(1, 1, 1, 0.78)
-                                                visible: (modelData.subject || "").length > 0
-                                                elide: Text.ElideRight
+                                            RowLayout {
                                                 Layout.fillWidth: true
+                                                spacing: 6
+                                                Label {
+                                                    text: modelData.subject || ""
+                                                    font.pixelSize: 9
+                                                    color: Qt.rgba(1, 1, 1, 0.78)
+                                                    visible: (modelData.subject || "").length > 0
+                                                    elide: Text.ElideRight
+                                                    Layout.fillWidth: true
+                                                }
+                                                Rectangle {
+                                                    readonly property string zb: root.zhSummaryBadge(modelData)
+                                                    visible: zb.length > 0
+                                                    implicitWidth: coverZhLbl.implicitWidth + 9
+                                                    implicitHeight: 16
+                                                    radius: 8
+                                                    color: Qt.rgba(1, 1, 1, 0.24)
+                                                    Label {
+                                                        id: coverZhLbl
+                                                        anchors.centerIn: parent
+                                                        text: parent.zb
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.DemiBold
+                                                        color: "white"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1180,7 +1559,7 @@ Item {
                                         Layout.rightMargin: 3
                                         spacing: 2
                                         Label {
-                                            text: modelData.title || modelData.uid
+                                            text: root.displayBookTitle(modelData)
                                             font.pixelSize: Math.max(11, theme.fontSize)
                                             font.weight: Font.DemiBold
                                             color: theme.foreground
@@ -1411,12 +1790,32 @@ Item {
                                             color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
                                             font.pixelSize: Math.max(10, theme.fontSize - 2)
                                         }
-                                        Label {
-                                            text: modelData.title || ""
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            elide: Text.ElideRight
-                                            color: theme.foreground
-                                            font.weight: Font.DemiBold
+                                            spacing: 6
+                                            Label {
+                                                text: root.displayBookTitle(modelData)
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                                color: theme.foreground
+                                                font.weight: Font.DemiBold
+                                            }
+                                            Rectangle {
+                                                readonly property string zb: root.zhSummaryBadge(modelData)
+                                                visible: zb.length > 0
+                                                implicitWidth: catZhLbl.implicitWidth + 10
+                                                implicitHeight: 17
+                                                radius: 8
+                                                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.22)
+                                                Label {
+                                                    id: catZhLbl
+                                                    anchors.centerIn: parent
+                                                    text: parent.zb
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.DemiBold
+                                                    color: theme.light ? Qt.darker(theme.accent, 1.35) : theme.accent
+                                                }
+                                            }
                                         }
                                         Label { text: modelData.author || ""; Layout.preferredWidth: 150; color: theme.muted; font.pixelSize: Math.max(11, theme.fontSize - 2); elide: Text.ElideRight }
                                         Label { text: (modelData.chapters || modelData.chapter_count || 0) + " 章"; Layout.preferredWidth: 68; font.pixelSize: Math.max(11, theme.fontSize - 2); color: theme.muted }
@@ -1524,7 +1923,7 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 8
-                                        Label { text: readingModel.currentBook.title || ""; color: root.paperMuted; font.pixelSize: Math.max(10, theme.fontSize - 2) }
+                                        Label { text: root.displayBookTitle(readingModel.currentBook); color: root.paperMuted; font.pixelSize: Math.max(10, theme.fontSize - 2) }
                                         Label {
                                             visible: (readingModel.currentBook.subject || readingModel.currentBook.category || "").length > 0
                                             text: "·"
@@ -1543,6 +1942,52 @@ Item {
                                             text: readingModel.busy ? "正在加载章节…" : "从书架或书目选择一本书开始阅读"
                                             color: root.paperMuted
                                             font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                        }
+                                    }
+
+                                    // Slim zh-Hans translation progress bar
+                                    Rectangle {
+                                        visible: readingModel.zhHansRunning || readingModel.zhHansBookRunning
+                                        Layout.fillWidth: true
+                                        implicitHeight: 34
+                                        radius: 10
+                                        color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.16 : 0.08)
+                                        border.width: 1
+                                        border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.24)
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 8
+                                            spacing: 8
+
+                                            BusyIndicator {
+                                                running: readingModel.zhHansRunning || readingModel.zhHansBookRunning
+                                                implicitWidth: 16
+                                                implicitHeight: 16
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: readingModel.zhHansProgressText || "正在转换为简体…"
+                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                                font.weight: Font.Medium
+                                                color: root.paperFg
+                                                elide: Text.ElideRight
+                                            }
+
+                                            PillButton {
+                                                text: "取消"
+                                                compact: true
+                                                implicitHeight: 22
+                                                horizontalPadding: 9
+                                                fontSize: 10
+                                                variant: "ghost"
+                                                onClicked: {
+                                                    if (readingModel.zhHansRunning) readingModel.cancelChapterZhHans()
+                                                    else readingModel.cancelBookZhHans()
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1662,7 +2107,9 @@ Item {
 
                                     Label {
                                         visible: readingModel.chapterBlocks.length > 0
-                                        text: readingModel.chapterInfo.title || ""
+                                        text: (root.zhMode !== "orig" && readingModel.zhHansTitle.length > 0)
+                                              ? readingModel.zhHansTitle
+                                              : (readingModel.chapterInfo.title || "")
                                         font.family: backend.readerFontFamily
                                         font.pixelSize: backend.readerFontSize + 10
                                         font.weight: Font.Bold
@@ -1744,7 +2191,21 @@ Item {
                                                 implicitHeight: blkCol.implicitHeight + 6
                                                 readonly property string blkId: String(modelData.id || "")
                                                 readonly property string bk: String(modelData.kind || "paragraph")
-                                                readonly property string btext: String(modelData.clean_text || modelData.text || "")
+                                                readonly property var zhBlk: (readingModel.zhHans && readingModel.zhHans.blocks)
+                                                                             ? readingModel.zhBlockFor(blkId) : ({})
+                                                readonly property string zhBlkStatus: String((zhBlk && zhBlk.status) || "")
+                                                readonly property bool zhIsRefused: root.zhMode !== "orig"
+                                                                                    && (zhBlkStatus === "refused" || zhBlkStatus === "failed")
+                                                readonly property bool hasZh: readingModel.hasZhBlock(blkId)
+                                                readonly property bool showZh: root.zhMode !== "orig" && hasZh
+                                                readonly property bool showOrigCard: hasZh && (root.zhMode === "bilingual"
+                                                                                               || (root.zhMode === "zh" && root.isOrigExpanded(blkId)))
+                                                readonly property string origText: String(modelData.clean_text || modelData.text || "")
+                                                readonly property string btext: (showZh && zhBlk.text !== undefined && String(zhBlk.text || "").length > 0)
+                                                                                ? String(zhBlk.text) : origText
+                                                readonly property var effectiveFnRefs: showZh
+                                                                                       ? root.effectiveFnRefsFor(modelData.fn_refs, zhBlk.fn_offsets, zhBlk.fn_previews)
+                                                                                       : modelData.fn_refs
                                                 readonly property int headingLevel: Number(modelData.level || 2)
                                                 readonly property bool isSelected: blkId.length > 0 && root.selBlockIds.indexOf(blkId) >= 0
                                                 readonly property bool isFlashed: blkId.length > 0 && root.flashedBlockId === blkId
@@ -1767,6 +2228,47 @@ Item {
                                                     border.width: 1
                                                     border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b,
                                                                           (blkItem.isFlashed || blkItem.isActiveFnDef) ? 0.45 : 0.22)
+                                                }
+
+                                                // Subtle paragraph-end 原 peek toggle button (zh mode only)
+                                                Rectangle {
+                                                    id: origPeekBtn
+                                                    readonly property bool expanded: root.isOrigExpanded(blkItem.blkId)
+                                                    visible: root.zhMode === "zh" && blkItem.hasZh && blkItem.bk !== "image"
+                                                    anchors.top: parent.top
+                                                    anchors.right: trigBtn.left
+                                                    anchors.rightMargin: 4
+                                                    anchors.topMargin: 4
+                                                    width: 22
+                                                    height: 22
+                                                    radius: 11
+                                                    z: 5
+                                                    opacity: (expanded || blkHover.hovered || origPeekMa.containsMouse) ? 1.0 : 0.42
+                                                    color: (expanded || origPeekMa.containsMouse)
+                                                           ? Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.16)
+                                                           : root.paperBg
+                                                    border.width: 1
+                                                    border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b,
+                                                                          (expanded || origPeekMa.containsMouse) ? 0.42 : 0.22)
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        text: "原"
+                                                        font.pixelSize: 10
+                                                        font.weight: origPeekBtn.expanded ? Font.DemiBold : Font.Normal
+                                                        color: root.paperAccent
+                                                    }
+
+                                                    ToolTip.visible: origPeekMa.containsMouse
+                                                    ToolTip.text: origPeekBtn.expanded ? "收起本段原文" : "速览本段原文"
+
+                                                    MouseArea {
+                                                        id: origPeekMa
+                                                        anchors.fill: parent
+                                                        hoverEnabled: true
+                                                        cursorShape: Qt.PointingHandCursor
+                                                        onClicked: root.toggleOrigExpanded(blkItem.blkId)
+                                                    }
                                                 }
 
                                                 // Subtle paragraph-end ✦ trigger button
@@ -1814,12 +2316,26 @@ Item {
                                                     anchors.topMargin: 2
                                                     spacing: 4
 
+                                                    // Refused / Failed fallback badge
+                                                    RowLayout {
+                                                        visible: blkItem.zhIsRefused
+                                                        Layout.fillWidth: true
+                                                        Item { Layout.fillWidth: true }
+                                                        GlassChip {
+                                                            text: blkItem.zhBlkStatus === "refused"
+                                                                  ? "模型拒译 · 保留原文" : "翻译失败 · 保留原文"
+                                                            variant: "warn"
+                                                            chipHeight: 19
+                                                            fontSize: 9
+                                                        }
+                                                    }
+
                                                     // Heading with H1/H2/H3/H4 hierarchy
                                                     TextEdit {
                                                         visible: blkItem.bk === "heading" && blkItem.btext.length > 0
                                                         Layout.fillWidth: true
                                                         Layout.topMargin: blkItem.headingLevel <= 1 ? 14 : (blkItem.headingLevel === 2 ? 10 : 6)
-                                                        text: visible ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, false, 1.35) : ""
+                                                        text: visible ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.effectiveFnRefs, false, 1.35) : ""
                                                         textFormat: TextEdit.RichText
                                                         readOnly: true
                                                         selectByMouse: true
@@ -1838,8 +2354,8 @@ Item {
                                                             if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                             else readingModel.multiSelector.unregisterEditor(this)
                                                         }
-                                                        onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
-                                                        onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
+                                                        onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
+                                                        onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
                                                         onSelectedTextChanged: {
                                                             if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
                                                                 root.pendingEditor = this
@@ -1857,7 +2373,7 @@ Item {
                                                     TextEdit {
                                                         visible: blkItem.bk === "paragraph"
                                                         Layout.fillWidth: true
-                                                        text: visible ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, true, backend.readerLineHeight) : ""
+                                                        text: visible ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.effectiveFnRefs, true, backend.readerLineHeight) : ""
                                                         textFormat: TextEdit.RichText
                                                         readOnly: true
                                                         selectByMouse: true
@@ -1875,8 +2391,8 @@ Item {
                                                             if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                             else readingModel.multiSelector.unregisterEditor(this)
                                                         }
-                                                        onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
-                                                        onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
+                                                        onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
+                                                        onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
                                                         onSelectedTextChanged: {
                                                             if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
                                                                 root.pendingEditor = this
@@ -1897,8 +2413,13 @@ Item {
                                                         Layout.fillWidth: true
                                                         Layout.leftMargin: 12
                                                         spacing: 6
-                                                        readonly property var listItems: root.listOf(blkItem.modelData.items)
-                                                        readonly property var itemFnRefs: root.listOf(blkItem.modelData.item_fn_refs)
+                                                        readonly property var origListItems: root.listOf(blkItem.modelData.items)
+                                                        readonly property var zhListItems: blkItem.showZh ? root.listOf(blkItem.zhBlk.items) : []
+                                                        readonly property var listItems: zhListItems.length > 0 ? zhListItems : origListItems
+                                                        readonly property var origItemFnRefs: root.listOf(blkItem.modelData.item_fn_refs)
+                                                        readonly property var itemFnRefs: blkItem.showZh
+                                                                                          ? root.effectiveItemFnRefsFor(origItemFnRefs, blkItem.zhBlk.item_fn_offsets, blkItem.zhBlk.item_fn_previews)
+                                                                                          : origItemFnRefs
                                                         readonly property bool isOrdered: Boolean(blkItem.modelData.ordered)
 
                                                         Repeater {
@@ -1983,7 +2504,7 @@ Item {
                                                             anchors.verticalCenter: parent.verticalCenter
                                                             anchors.leftMargin: 20
                                                             anchors.rightMargin: 18
-                                                            text: blkItem.bk === "quote" ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, true, Math.max(1.6, backend.readerLineHeight - 0.1)) : ""
+                                                            text: blkItem.bk === "quote" ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.effectiveFnRefs, true, Math.max(1.6, backend.readerLineHeight - 0.1)) : ""
                                                             textFormat: TextEdit.RichText
                                                             readOnly: true
                                                             selectByMouse: true
@@ -2002,8 +2523,8 @@ Item {
                                                                 if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                                 else readingModel.multiSelector.unregisterEditor(this)
                                                             }
-                                                            onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
-                                                            onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
+                                                            onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
+                                                            onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
                                                             onSelectedTextChanged: {
                                                                 if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
                                                                     root.pendingEditor = this
@@ -2027,8 +2548,12 @@ Item {
                                                         contentWidth: Math.max(width, tblCol.implicitWidth)
                                                         clip: true
                                                         ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
-                                                        readonly property var tblHead: blkItem.bk === "table" ? root.listOf(blkItem.modelData.head) : []
-                                                        readonly property var tblRows: blkItem.bk === "table" ? root.listOf(blkItem.modelData.rows) : []
+                                                        readonly property var origTblHead: blkItem.bk === "table" ? root.listOf(blkItem.modelData.head) : []
+                                                        readonly property var origTblRows: blkItem.bk === "table" ? root.listOf(blkItem.modelData.rows) : []
+                                                        readonly property var zhTblHead: (blkItem.bk === "table" && blkItem.showZh) ? root.listOf(blkItem.zhBlk.head) : []
+                                                        readonly property var zhTblRows: (blkItem.bk === "table" && blkItem.showZh) ? root.listOf(blkItem.zhBlk.rows) : []
+                                                        readonly property var tblHead: zhTblHead.length > 0 ? zhTblHead : origTblHead
+                                                        readonly property var tblRows: zhTblRows.length > 0 ? zhTblRows : origTblRows
                                                         readonly property var colWidths: {
                                                             const widths = []
                                                             const head = tblHead
@@ -2150,7 +2675,7 @@ Item {
 
                                                         TextEdit {
                                                             Layout.fillWidth: true
-                                                            text: blkItem.bk === "footnote" ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, false, 1.55) : ""
+                                                            text: blkItem.bk === "footnote" ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.effectiveFnRefs, false, 1.55) : ""
                                                             textFormat: TextEdit.RichText
                                                             readOnly: true
                                                             selectByMouse: true
@@ -2168,8 +2693,8 @@ Item {
                                                                 if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                                 else readingModel.multiSelector.unregisterEditor(this)
                                                             }
-                                                            onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
-                                                            onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
+                                                            onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
+                                                            onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.effectiveFnRefs) }
                                                             onSelectedTextChanged: {
                                                                 if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
                                                                     root.pendingEditor = this
@@ -2315,6 +2840,145 @@ Item {
                                                             font.pixelSize: Math.max(12, backend.readerFontSize - 3)
                                                             color: root.paperMuted
                                                             wrapMode: Text.Wrap
+                                                        }
+                                                    }
+
+                                                    // Original-text card (bilingual mode or single-paragraph peek in zh mode).
+                                                    // Intentionally NOT registered with readingModel.multiSelector so cross-block
+                                                    // selection captures continuous Simplified Chinese prose.
+                                                    Rectangle {
+                                                        visible: blkItem.showOrigCard
+                                                                 && (blkItem.bk === "heading" || blkItem.bk === "paragraph"
+                                                                     || blkItem.bk === "quote" || blkItem.bk === "footnote"
+                                                                     || blkItem.bk === "list" || blkItem.bk === "table")
+                                                        Layout.fillWidth: true
+                                                        Layout.topMargin: 3
+                                                        Layout.bottomMargin: 2
+                                                        implicitHeight: origCardInner.implicitHeight + 16
+                                                        radius: 10
+                                                        color: root.paperQuoteBg
+                                                        border.width: 1
+                                                        border.color: root.paperLineCol
+
+                                                        Rectangle {
+                                                            anchors.left: parent.left
+                                                            anchors.top: parent.top
+                                                            anchors.bottom: parent.bottom
+                                                            anchors.topMargin: 7
+                                                            anchors.bottomMargin: 7
+                                                            width: 2
+                                                            radius: 1
+                                                            color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.45)
+                                                        }
+
+                                                        ColumnLayout {
+                                                            id: origCardInner
+                                                            anchors.left: parent.left
+                                                            anchors.right: parent.right
+                                                            anchors.top: parent.top
+                                                            anchors.leftMargin: 13
+                                                            anchors.rightMargin: 11
+                                                            anchors.topMargin: 8
+                                                            spacing: 4
+
+                                                            RowLayout {
+                                                                Layout.fillWidth: true
+                                                                Label {
+                                                                    text: "原文"
+                                                                    font.pixelSize: 9
+                                                                    font.weight: Font.DemiBold
+                                                                    color: root.paperMuted
+                                                                }
+                                                                Item { Layout.fillWidth: true }
+                                                                PillButton {
+                                                                    visible: root.zhMode === "zh"
+                                                                    text: "收起"
+                                                                    compact: true
+                                                                    implicitHeight: 19
+                                                                    horizontalPadding: 7
+                                                                    fontSize: 9
+                                                                    variant: "ghost"
+                                                                    onClicked: root.toggleOrigExpanded(blkItem.blkId)
+                                                                }
+                                                            }
+
+                                                            TextEdit {
+                                                                visible: blkItem.bk === "heading" || blkItem.bk === "paragraph"
+                                                                         || blkItem.bk === "quote" || blkItem.bk === "footnote"
+                                                                Layout.fillWidth: true
+                                                                readOnly: true
+                                                                selectByMouse: true
+                                                                wrapMode: TextEdit.Wrap
+                                                                textFormat: TextEdit.RichText
+                                                                text: visible ? root.origCardHtml(blkItem.origText, blkItem.blkId, 1.58) : ""
+                                                                font.family: backend.readerFontFamily
+                                                                font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                                color: root.paperMuted
+                                                                selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.34 : 0.22)
+                                                                selectedTextColor: root.paperFg
+                                                            }
+
+                                                            ColumnLayout {
+                                                                visible: blkItem.bk === "list"
+                                                                Layout.fillWidth: true
+                                                                spacing: 3
+                                                                Repeater {
+                                                                    model: (blkItem.showOrigCard && blkItem.bk === "list")
+                                                                           ? root.listOf(blkItem.modelData.items) : []
+                                                                    delegate: RowLayout {
+                                                                        required property var modelData
+                                                                        required property int index
+                                                                        Layout.fillWidth: true
+                                                                        spacing: 6
+                                                                        Label {
+                                                                            Layout.alignment: Qt.AlignTop
+                                                                            text: Boolean(blkItem.modelData.ordered) ? ((index + 1) + ".") : "•"
+                                                                            font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                                            color: root.paperMuted
+                                                                        }
+                                                                        TextEdit {
+                                                                            Layout.fillWidth: true
+                                                                            readOnly: true
+                                                                            selectByMouse: true
+                                                                            wrapMode: TextEdit.Wrap
+                                                                            textFormat: TextEdit.RichText
+                                                                            text: root.origCardHtml(String(modelData || ""), blkItem.blkId, 1.52)
+                                                                            font.family: backend.readerFontFamily
+                                                                            font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                                            color: root.paperMuted
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            ColumnLayout {
+                                                                visible: blkItem.bk === "table"
+                                                                Layout.fillWidth: true
+                                                                spacing: 2
+                                                                Repeater {
+                                                                    model: {
+                                                                        if (!blkItem.showOrigCard || blkItem.bk !== "table") return []
+                                                                        const lines = []
+                                                                        const h = root.listOf(blkItem.modelData.head)
+                                                                        if (h.length) lines.push(h.join(" ｜ "))
+                                                                        const rs = root.listOf(blkItem.modelData.rows)
+                                                                        for (let r = 0; r < rs.length; r++)
+                                                                            lines.push(root.listOf(rs[r]).join(" ｜ "))
+                                                                        return lines
+                                                                    }
+                                                                    delegate: TextEdit {
+                                                                        required property var modelData
+                                                                        Layout.fillWidth: true
+                                                                        readOnly: true
+                                                                        selectByMouse: true
+                                                                        wrapMode: TextEdit.Wrap
+                                                                        text: String(modelData || "")
+                                                                        font.family: backend.readerFontFamily
+                                                                        font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                                        color: root.paperMuted
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
 
@@ -2974,6 +3638,92 @@ Item {
             // 3: 操作日志 (records)
             ReadingRecordsView {}
         }
+    }
+
+    // Estimate confirmation dialog for whole-book LLM translation
+    GlassDialog {
+        id: bookZhHansEstimateDialog
+        objectName: "bookZhHansEstimateDialog"
+        dialogTitle: "全书译为简体"
+        badgeText: String(root.estimateDialogData.recommended_mode || "") === "opencc" ? "OpenCC" : "AI 翻译"
+        width: 400
+
+        bodyContent: ColumnLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: 22
+            anchors.rightMargin: 22
+            spacing: 10
+
+            Label {
+                Layout.fillWidth: true
+                text: "将对本书尚未翻译的章节启动后台队列翻译，可随时取消。"
+                font.pixelSize: Math.max(12, theme.fontSize)
+                color: theme.foreground
+                wrapMode: Text.Wrap
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: estGrid.implicitHeight + 18
+                radius: 12
+                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.04 : 0.09)
+                border.width: 1
+                border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+
+                GridLayout {
+                    id: estGrid
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    columns: 2
+                    rowSpacing: 6
+                    columnSpacing: 16
+
+                    Label { text: "待译章数"; font.pixelSize: Math.max(11, theme.fontSize - 1); color: theme.muted }
+                    Label {
+                        text: Number(root.estimateDialogData.pending_chapters || 0)
+                              + " / " + Number(root.estimateDialogData.total_chapters || 0) + " 章"
+                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                        font.weight: Font.DemiBold
+                        color: theme.foreground
+                    }
+
+                    Label { text: "待译字数"; font.pixelSize: Math.max(11, theme.fontSize - 1); color: theme.muted }
+                    Label {
+                        text: root.formatChars(root.estimateDialogData.pending_chars || 0)
+                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                        font.weight: Font.DemiBold
+                        color: theme.foreground
+                    }
+
+                    Label { text: "预估批次数"; font.pixelSize: Math.max(11, theme.fontSize - 1); color: theme.muted }
+                    Label {
+                        text: Number(root.estimateDialogData.estimated_chunks || 0) + " 批"
+                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                        font.weight: Font.DemiBold
+                        color: theme.foreground
+                    }
+                }
+            }
+        }
+
+        footerContent: [
+            Item { Layout.fillWidth: true },
+            PillButton {
+                text: "取消"
+                variant: "soft"
+                onClicked: bookZhHansEstimateDialog.close()
+            },
+            PillButton {
+                text: "开始全书翻译"
+                variant: "primary"
+                onClicked: {
+                    const mode = String(root.estimateDialogData.recommended_mode || "llm")
+                    bookZhHansEstimateDialog.close()
+                    readingModel.startBookZhHans(mode, false)
+                }
+            }
+        ]
     }
 
     // Lightbox dialog for chapter images

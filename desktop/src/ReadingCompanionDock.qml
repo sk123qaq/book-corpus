@@ -869,6 +869,47 @@ GlassCard {
                     }
                 }
 
+                // Top zh-Hans companion refresh notice (generated from original text)
+                Rectangle {
+                    visible: !readingModel.generatingCompanion
+                             && readingModel.effectiveZhViewMode !== "orig"
+                             && Boolean(readingModel.zhHans && readingModel.zhHans.companion_needs_refresh)
+                    Layout.fillWidth: true
+                    implicitHeight: zhRefreshRow.implicitHeight + 14
+                    radius: 11
+                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.10 : 0.16)
+                    border.width: 1
+                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.28)
+
+                    RowLayout {
+                        id: zhRefreshRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 11
+                        anchors.rightMargin: 9
+                        spacing: 8
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: "当前伴读基于原文生成"
+                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                            color: theme.foreground
+                            wrapMode: Text.Wrap
+                        }
+
+                        PillButton {
+                            text: "重新生成"
+                            compact: true
+                            implicitHeight: 24
+                            horizontalPadding: 10
+                            fontSize: 10
+                            variant: "primary"
+                            onClicked: readingModel.generateCompanion(true)
+                        }
+                    }
+                }
+
                 // Top companion generation banner (fallback skeleton renders below!)
                 SubCard {
                     visible: readingModel.generatingCompanion || !dock.hasCurated

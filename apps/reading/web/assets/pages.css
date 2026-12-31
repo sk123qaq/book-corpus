@@ -353,6 +353,38 @@
 }
 .badge.read { background: var(--pine-soft); color: var(--pine); }
 .badge.pack { background: var(--cinnabar-soft); color: var(--cinnabar); margin-left: 4px; }
+.badge.zh {
+  background: color-mix(in srgb, var(--pine) 14%, var(--surface));
+  color: var(--pine);
+  border: 1px solid color-mix(in srgb, var(--pine) 28%, transparent);
+  margin-left: 4px;
+  font-size: 11px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.badge.zh.is-partial {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 28%, transparent);
+}
+.spine-zh-tag {
+  position: absolute;
+  left: 4px;
+  top: 28px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #F7F3E8;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.book-zh-sub {
+  font-size: 12.5px;
+  color: var(--ink-3);
+  margin: -4px 0 10px;
+}
 
 /* 书页：封面 + 元信息 + 章节列表 */
 .book-hero {

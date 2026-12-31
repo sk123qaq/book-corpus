@@ -168,13 +168,30 @@ function spineWidth(book) {
   return Math.max(44, Math.min(68, 42 + Number(book.chars || 0) / 38000));
 }
 
+function zhSummaryBadge(summary) {
+  if (!summary || !(Number(summary.done_chapters || 0) > 0)) return '';
+  const done = Number(summary.done_chapters || 0);
+  const total = Number(summary.total_chapters || 0);
+  if (total > 0 && done >= total) {
+    return '<span class="badge zh" title="全书已有简体版">简</span>';
+  }
+  return '<span class="badge zh is-partial" title="部分章节已有简体版">简 ' + RD.fmt(done) + '/' + RD.fmt(total) + '</span>';
+}
+
+function spineZhTag(summary) {
+  if (!summary || !(Number(summary.done_chapters || 0) > 0)) return '';
+  return '<span class="spine-zh-tag" aria-label="已有简体版">简</span>';
+}
+
 function updateInspector(book) {
   const box = RD.mount('shelf-inspector');
   const txt = RD.mount('shelf-inspector-text');
   const link = RD.mount('shelf-inspector-link');
   if (!box || !txt || !link || !book) return;
   box.hidden = false;
-  txt.innerHTML = '<strong>' + RD.esc(book.title) + '</strong> · ' + RD.esc(book.author_display) +
+  const label = book.zh_title || book.title;
+  txt.innerHTML = '<strong>' + RD.esc(label) + '</strong>' + zhSummaryBadge(book.zh_hans_summary) +
+    ' · ' + RD.esc(book.author_display) +
     ' · ' + RD.fmt(book.chapters) + ' 章 · ' + RD.wan(book.chars) + ' 万字';
   link.href = RD.bookHref(book.uid);
 }
@@ -194,12 +211,14 @@ function renderShelf(books, recent) {
   const mount = RD.mount('shelf');
   mount.innerHTML = books.map((book) => {
     const dots = [0, 1, 2, 3].map((i) => '<i class="' + (book.packs > 0 && i < Math.min(4, book.packs) ? 'on' : '') + '"></i>').join('');
+    const displayTitle = book.zh_title || book.title_short || book.title;
     return '<a class="spine" href="' + RD.bookHref(book.uid) + '" data-uid="' + RD.esc(book.uid) +
       '" style="--cloth:' + RD.esc(book.color || '#1E3A36') +
       ';--h:' + spineHeight(book).toFixed(0) + 'px;--w:' + spineWidth(book).toFixed(0) + 'px" ' +
-      'aria-label="' + RD.esc(book.title) + '，' + RD.esc(book.author_display) + '，' + RD.fmt(book.chapters) + ' 章">' +
+      'aria-label="' + RD.esc(displayTitle) + '，' + RD.esc(book.author_display) + '，' + RD.fmt(book.chapters) + ' 章">' +
       '<span class="n">' + String(book.chapters).padStart(2, '0') + '章</span>' +
-      '<span class="t">' + RD.esc(book.title_short || book.title) + '</span>' +
+      spineZhTag(book.zh_hans_summary) +
+      '<span class="t">' + RD.esc(displayTitle) + '</span>' +
       '<span class="a">' + RD.esc(book.author_display) + '</span>' +
       '<span class="edge" aria-hidden="true">' + dots + '</span></a>';
   }).join('');
@@ -224,12 +243,13 @@ function readingCard(item) {
 }
 
 function renderDirectory(books) {
-  RD.mount('directory').innerHTML = books.map((book) =>
-    '<a href="' + RD.bookHref(book.uid) + '"><b>' + RD.esc(book.title_short || book.title) + '</b>' +
-    '<span>' + RD.esc(book.author_display) + ' · ' + RD.fmt(book.chapters) + ' 章' +
-    (book.packs ? ' · 已伴读 ' + RD.fmt(book.packs) + ' 章' : '') + '</span>' +
-    '<em>' + String(book.chapters).padStart(2, '0') + '</em></a>'
-  ).join('');
+  RD.mount('directory').innerHTML = books.map((book) => {
+    const displayTitle = book.zh_title || book.title_short || book.title;
+    return '<a href="' + RD.bookHref(book.uid) + '"><b>' + RD.esc(displayTitle) + zhSummaryBadge(book.zh_hans_summary) + '</b>' +
+      '<span>' + RD.esc(book.author_display) + ' · ' + RD.fmt(book.chapters) + ' 章' +
+      (book.packs ? ' · 已伴读 ' + RD.fmt(book.packs) + ' 章' : '') + '</span>' +
+      '<em>' + String(book.chapters).padStart(2, '0') + '</em></a>';
+  }).join('');
 }
 
 function renderFilters(items) {
@@ -243,15 +263,16 @@ function renderCatalog(books, totals, filter) {
   if (filter === '有笔记') rows = rows.filter((b) => b.packs > 0);
   else if (filter && filter !== 'all' && filter !== '有正文') rows = rows.filter((b) => (b.subjects || []).includes(filter));
   RD.mount('cat-count').textContent = '显示 ' + rows.length + ' / ' + RD.fmt(totals.total);
-  RD.mount('cat-body').innerHTML = rows.length ? rows.map((book) =>
-    '<tr><td><span class="dot" style="background:' + RD.esc(book.color || '#1E3A36') + '"></span>' +
-    '<a class="title-link" href="' + RD.bookHref(book.uid) + '">' + RD.esc(book.title_short || book.title) +
-    '<small>' + RD.esc(book.title) + '</small></a></td>' +
-    '<td class="author">' + RD.esc(book.author_display) + '</td>' +
-    '<td class="subject hide-m">' + RD.esc((book.subjects || []).join(' / ')) + '</td>' +
-    '<td class="num hide-m">' + RD.fmt(book.chapters) + '</td>' +
-    '<td><span class="badge read">可读</span>' + (book.packs ? ' <span class="badge pack">伴读 ' + RD.fmt(book.packs) + '</span>' : '') + '</td></tr>'
-  ).join('') : '<tr><td colspan="5" class="empty">这个筛选下没有书。</td></tr>';
+  RD.mount('cat-body').innerHTML = rows.length ? rows.map((book) => {
+    const displayTitle = book.zh_title || book.title_short || book.title;
+    return '<tr><td><span class="dot" style="background:' + RD.esc(book.color || '#1E3A36') + '"></span>' +
+      '<a class="title-link" href="' + RD.bookHref(book.uid) + '">' + RD.esc(displayTitle) +
+      '<small>' + RD.esc(book.title) + '</small></a></td>' +
+      '<td class="author">' + RD.esc(book.author_display) + '</td>' +
+      '<td class="subject hide-m">' + RD.esc((book.subjects || []).join(' / ')) + '</td>' +
+      '<td class="num hide-m">' + RD.fmt(book.chapters) + '</td>' +
+      '<td><span class="badge read">可读</span>' + zhSummaryBadge(book.zh_hans_summary) + (book.packs ? ' <span class="badge pack">伴读 ' + RD.fmt(book.packs) + '</span>' : '') + '</td></tr>';
+  }).join('') : '<tr><td colspan="5" class="empty">这个筛选下没有书。</td></tr>';
   RD.mount('cat-note').textContent = RD.fmt(totals.readable_count) + ' 本有正文，点开即可读全章与随文伴读；' +
     RD.fmt(totals.total) + ' 本是书目层。';
 }

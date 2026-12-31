@@ -63,6 +63,23 @@
   const justPinnedIds = new Set();
   let supportsDisplayTransition;
 
+  // 简体转换 / 对照 / 原文 状态
+  const ZH_VIEW_KEY = 'reading-zh-view';
+  let zhViewPref = 'zh';
+  let zhLang = 'zh-Hans';
+  let zhDoc = null;
+  let zhArrivalHl = '';
+  let zhArrivalHlFor = '';
+  const zhOrigExpanded = new Set();
+  const zhForeignAutoExpanded = new Set();
+  let zhStreamCtrl = null;
+  let zhStreamState = { running: false, batchIndex: 0, totalBatches: 0, doneBlocks: 0, totalBlocks: 0, error: '' };
+  let zhBookStatus = { running: false, status: 'idle', mode: '', current_chapter: null, done_chapters: 0, total_chapters: 0, current_done_blocks: 0, current_total_blocks: 0, error: '' };
+  let zhBookPollTimer = 0;
+  let zhBookLastDone = -1;
+  let zhBookLastCur = null;
+  let zhOpenccBusy = false;
+
   function canTransitionDisplay() {
     if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
     if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
@@ -381,18 +398,106 @@
     return (punct >= 48 ? cut.slice(0, punct) : cut).trim();
   }
 
+  function loadZhViewPref() {
+    const v = getPref(ZH_VIEW_KEY, 'zh');
+    return (v === 'zh' || v === 'bilingual' || v === 'orig') ? v : 'zh';
+  }
+
+  function normalizeZhDoc(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return {
+        status: 'none',
+        method: '',
+        profile: '',
+        model: '',
+        title: '',
+        done_blocks: 0,
+        total_blocks: 0,
+        running: false,
+        stale: false,
+        refused_blocks: [],
+        failed_blocks: [],
+        blocks: {},
+        opencc_available: true,
+        companion_needs_refresh: false,
+        updated_at: '',
+      };
+    }
+    return {
+      status: String(raw.status || 'none'),
+      method: String(raw.method || ''),
+      profile: String(raw.profile || ''),
+      model: String(raw.model || ''),
+      title: String(raw.title || ''),
+      done_blocks: Number(raw.done_blocks || 0),
+      total_blocks: Number(raw.total_blocks || 0),
+      running: Boolean(raw.running),
+      stale: Boolean(raw.stale),
+      refused_blocks: Array.isArray(raw.refused_blocks) ? raw.refused_blocks.slice() : [],
+      failed_blocks: Array.isArray(raw.failed_blocks) ? raw.failed_blocks.slice() : [],
+      blocks: (raw.blocks && typeof raw.blocks === 'object') ? Object.assign({}, raw.blocks) : {},
+      opencc_available: raw.opencc_available !== false,
+      companion_needs_refresh: Boolean(raw.companion_needs_refresh),
+      updated_at: String(raw.updated_at || ''),
+    };
+  }
+
+  function hasZhBlocks() {
+    if (!zhDoc) return false;
+    if (zhDoc.status === 'ready' || zhDoc.status === 'partial') return true;
+    return Object.keys(zhDoc.blocks || {}).length > 0;
+  }
+
+  function isChapterZhRunning() {
+    return Boolean(zhStreamState.running || (zhDoc && zhDoc.running));
+  }
+
+  function effectiveZhView() {
+    if (!hasZhBlocks()) return 'orig';
+    return (zhViewPref === 'zh' || zhViewPref === 'bilingual' || zhViewPref === 'orig') ? zhViewPref : 'zh';
+  }
+
+  function zhEntryForBlock(bid) {
+    if (!zhDoc || !zhDoc.blocks || !bid) return null;
+    const entry = zhDoc.blocks[bid];
+    return (entry && typeof entry === 'object') ? entry : null;
+  }
+
+  function hasValidZhEntry(blk, entry) {
+    if (!entry) return false;
+    const st = String(entry.status || 'ok');
+    if (st === 'refused' || st === 'failed') return false;
+    const kind = blk.kind || 'paragraph';
+    if (kind === 'list') return Array.isArray(entry.items) && entry.items.length > 0;
+    if (kind === 'table') return Array.isArray(entry.head) || Array.isArray(entry.rows);
+    return typeof entry.text === 'string' && entry.text.length > 0;
+  }
+
+  function displayChapterTitle() {
+    const orig = (data && data.chapter && data.chapter.title) || '';
+    if (effectiveZhView() !== 'orig' && zhDoc && zhDoc.title) return zhDoc.title;
+    return orig;
+  }
+
+  function displayTocTitle(ch) {
+    if (!ch) return '';
+    if (effectiveZhView() !== 'orig' && ch.zh_title) return ch.zh_title;
+    return ch.title || '';
+  }
+
   function findHighlightRange(raw, probe) {
     if (!probe || arrival.dismissed) return null;
-    const cleanProbe = probe.trim();
-    if (!cleanProbe) return null;
-
-    const candidates = [cleanProbe];
-    if (cleanProbe.length > 32) candidates.push(cleanProbe.slice(0, 32));
-    if (cleanProbe.length > 16) candidates.push(cleanProbe.slice(0, 16));
-
-    for (const cand of candidates) {
-      const idx = raw.indexOf(cand);
-      if (idx >= 0) return [idx, idx + cand.length];
+    const probeList = Array.isArray(probe) ? probe : [probe];
+    for (const item of probeList) {
+      const cleanProbe = String(item || '').trim();
+      if (!cleanProbe) continue;
+      const candidates = [cleanProbe];
+      if (cleanProbe.length > 32) candidates.push(cleanProbe.slice(0, 32));
+      if (cleanProbe.length > 16) candidates.push(cleanProbe.slice(0, 16));
+      for (const cand of candidates) {
+        const idx = raw.indexOf(cand);
+        if (idx >= 0) return [idx, idx + cand.length];
+      }
     }
     return null;
   }
@@ -408,6 +513,24 @@
     );
   }
 
+  function alignedFnRefs(origRefs, fnOffsets, fnPreviews) {
+    if (!Array.isArray(origRefs) || !origRefs.length) return origRefs;
+    const hasOff = Array.isArray(fnOffsets);
+    const hasPrev = Array.isArray(fnPreviews);
+    if (!hasOff && !hasPrev) return origRefs;
+    return origRefs.map((ref, idx) => {
+      const next = Object.assign({}, ref);
+      if (hasOff && idx < fnOffsets.length) {
+        const off = Number(fnOffsets[idx]);
+        if (Number.isFinite(off)) next.pos = off;
+      }
+      if (hasPrev && idx < fnPreviews.length && fnPreviews[idx]) {
+        next.preview = String(fnPreviews[idx]);
+      }
+      return next;
+    });
+  }
+
   function buildExternalFootnoteHref(chN, blockId, marker) {
     if (blockId) {
       const targetParams = new URLSearchParams();
@@ -419,7 +542,8 @@
     return RD.chapterHref(UID, chN);
   }
 
-  function renderFnRefButton(ref) {
+  function renderFnRefButton(ref, opts) {
+    const omitIds = Boolean(opts && opts.omitIds);
     const marker = String(ref.marker || '');
     const isLocal = Boolean(ref.target_block);
     const cls = 'fn-ref' + (isLocal ? '' : ' is-external');
@@ -434,7 +558,7 @@
     return (
       '<sup class="fn-ref-wrap">' +
         '<button type="button" class="' + cls + '"' +
-          ' id="' + RD.esc(ref.id || '') + '"' +
+          (!omitIds && ref.id ? ' id="' + RD.esc(ref.id) + '"' : '') +
           ' data-fn-ref="' + RD.esc(ref.id || '') + '"' +
           ' data-fn-marker="' + RD.esc(marker) + '"' +
           (isLocal ? ' data-fn-target="' + RD.esc(ref.target_block) + '"' : '') +
@@ -451,7 +575,7 @@
     );
   }
 
-  function renderRichText(text, probe, fnRefs) {
+  function renderRichText(text, probe, fnRefs, opts) {
     if (!fnRefs || !fnRefs.length) return highlightEscaped(text, probe);
     const raw = String(text || '');
     const hl = findHighlightRange(raw, probe);
@@ -470,7 +594,7 @@
     const sorted = Array.from(pts).sort((a, b) => a - b);
     let out = '';
     if (byPos.has(0)) {
-      out += byPos.get(0).map(renderFnRefButton).join('');
+      out += byPos.get(0).map((r) => renderFnRefButton(r, opts)).join('');
     }
     for (let i = 0; i < sorted.length - 1; i++) {
       const a = sorted[i];
@@ -481,7 +605,7 @@
         out += inHl ? ('<mark class="hl-hit">' + chunk + '</mark>') : chunk;
       }
       if (byPos.has(b)) {
-        out += byPos.get(b).map(renderFnRefButton).join('');
+        out += byPos.get(b).map((r) => renderFnRefButton(r, opts)).join('');
       }
     }
     return out;
@@ -676,7 +800,7 @@
         RD.esc(book.title_short || book.title) +
       '</a><i>/</i>' +
       '<span class="crumb-ch">第 ' + RD.esc(ch.n) + ' 章</span>';
-    document.title = ch.title + ' · ' + (book.title_short || book.title);
+    document.title = displayChapterTitle() + ' · ' + (book.title_short || book.title);
 
     const profileOpts = avail.map((item) =>
       '<option value="' + RD.esc(item.read_type) + '"' + (item.read_type === prof.read_type ? ' selected' : '') + '>' +
@@ -764,13 +888,14 @@
         '<section class="center-page" id="center-page">' +
           '<div class="page-inner">' +
             '<div class="arrival-banner" id="arrival-banner" hidden></div>' +
+            '<div class="zh-progress-bar" id="zh-progress-bar" hidden></div>' +
             '<header class="book-chapter-title">' +
               '<div class="kicker">' +
                 '<span>' + RD.esc(book.title) + '</span>' +
                 (book.subject ? '<span class="kicker-sep">·</span><span>' + RD.esc(book.subject) + '</span>' : '') +
                 '<span class="kicker-sep">·</span><span class="kicker-persp">' + RD.esc(prof.name) + '</span>' +
               '</div>' +
-              '<h1>' + RD.esc(ch.title) + '</h1>' +
+              '<h1 id="chapter-heading">' + RD.esc(displayChapterTitle()) + '</h1>' +
               '<div class="colophon">' +
                 '<span class="colophon-stats">' +
                   RD.fmt(ch.chars) + ' 字' +
@@ -818,6 +943,7 @@
           '<div class="drawer-scope-bar" id="drawer-scope-bar" hidden></div>' +
 
           '<div class="drawer-body" id="drawer-body">' +
+            '<div class="cp-zh-refresh-bar" id="cp-zh-refresh-bar" hidden></div>' +
             '<div class="cp-host" id="companion-host"></div>' +
             '<div class="marg-empty" id="drawer-empty" hidden>' +
               '<div class="marg-empty-kicker">' + RD.esc(prof.name) + ' · 随文伴读</div>' +
@@ -850,6 +976,9 @@
         activeToolKey = '';
         activeRequestToken = 0;
         renderShell();
+        renderZhTopCtrl();
+        renderZhProgressBar();
+        renderCompanionZhRefreshBanner();
         mountCompanion();
         renderMapDrawer();
         renderTocDrawer();
@@ -931,115 +1060,238 @@
     updateScopeIndicator();
   }
 
-  function renderBlockHtml(blk) {
+  function arrivalProbeForZh() {
+    if (!arrival.hl || arrival.dismissed) return '';
+    if (zhArrivalHl && zhArrivalHl !== arrival.hl) return [zhArrivalHl, arrival.hl];
+    return arrival.hl;
+  }
+
+  function renderBlockContentHtml(blk, useZh, zhEntry, probe, opts) {
     const kind = blk.kind || 'paragraph';
-    const text = blk.text || '';
-    const isHit = arrivalActive() && arrival.blockIds.includes(blk.id);
-    const probe = isHit ? arrival.hl : '';
+    const text = useZh ? (zhEntry.text || '') : (blk.text || '');
+    const fnRefs = useZh ? alignedFnRefs(blk.fn_refs, zhEntry.fn_offsets, zhEntry.fn_previews) : blk.fn_refs;
     if (kind === 'heading') {
       const lvl = Math.min(4, Math.max(1, Number(blk.level || 2)));
-      return '<h' + lvl + '>' + renderRichText(text, probe, blk.fn_refs) + '</h' + lvl + '>';
+      return '<h' + lvl + '>' + renderRichText(text, probe, fnRefs, opts) + '</h' + lvl + '>';
     }
-    if (kind === 'quote') return '<blockquote>' + renderRichText(text, probe, blk.fn_refs) + '</blockquote>';
-    if (kind === 'code') return '<pre><code>' + highlightEscaped(text, probe) + '</code></pre>';
+    if (kind === 'quote') return '<blockquote>' + renderRichText(text, probe, fnRefs, opts) + '</blockquote>';
+    if (kind === 'code') return '<pre><code>' + highlightEscaped(blk.text || '', probe) + '</code></pre>';
     if (kind === 'list') {
       const tag = blk.ordered ? 'ol' : 'ul';
+      const origItems = blk.items || [];
+      const listItems = useZh ? (zhEntry.items || origItems) : origItems;
       const itemRefs = blk.item_fn_refs || [];
-      const items = (blk.items || []).map((x, idx) => '<li>' + renderRichText(x, probe, itemRefs[idx]) + '</li>').join('');
+      const zhOffs = useZh ? (zhEntry.item_fn_offsets || []) : [];
+      const zhPrevs = useZh ? (zhEntry.item_fn_previews || []) : [];
+      const items = listItems.map((x, idx) => {
+        const refs = useZh ? alignedFnRefs(itemRefs[idx], zhOffs[idx], zhPrevs[idx]) : itemRefs[idx];
+        return '<li>' + renderRichText(x, probe, refs, opts) + '</li>';
+      }).join('');
       return '<' + tag + '>' + items + '</' + tag + '>';
     }
     if (kind === 'table') {
-      const head = (blk.head || []).length
-        ? '<thead><tr>' + blk.head.map((c) => '<th>' + highlightEscaped(c, probe) + '</th>').join('') + '</tr></thead>' : '';
-      const rows = (blk.rows || []).map((r) => '<tr>' + (r || []).map((c) => '<td>' + highlightEscaped(c, probe) + '</td>').join('') + '</tr>').join('');
+      const headList = useZh ? (zhEntry.head || blk.head || []) : (blk.head || []);
+      const rowList = useZh ? (zhEntry.rows || blk.rows || []) : (blk.rows || []);
+      const head = headList.length
+        ? '<thead><tr>' + headList.map((c) => '<th>' + highlightEscaped(c, probe) + '</th>').join('') + '</tr></thead>' : '';
+      const rows = rowList.map((r) => '<tr>' + (r || []).map((c) => '<td>' + highlightEscaped(c, probe) + '</td>').join('') + '</tr>').join('');
       return '<div class="reader-table-wrap"><table>' + head + '<tbody>' + rows + '</tbody></table></div>';
     }
     if (kind === 'image') {
       const rel = blk.rel || '';
       const src = rel ? '/api/asset?uid=' + encodeURIComponent(UID) + '&rel=' + encodeURIComponent(rel) : '';
+      const cap = useZh && zhEntry && zhEntry.text ? zhEntry.text : (blk.text || '');
       return src
-        ? '<figure><img src="' + src + '" alt="' + RD.esc(text || '插图') + '">' +
-          (text ? '<figcaption class="wb-sub">' + RD.esc(text) + '</figcaption>' : '') + '</figure>'
-        : '<p class="wb-sub">[图片] ' + RD.esc(text) + '</p>';
+        ? '<figure><img src="' + src + '" alt="' + RD.esc(cap || '插图') + '">' +
+          (cap ? '<figcaption class="wb-sub">' + RD.esc(cap) + '</figcaption>' : '') + '</figure>'
+        : '<p class="wb-sub">[图片] ' + RD.esc(cap) + '</p>';
     }
     if (kind === 'footnote') {
       if (blk.marker) {
         const backRefs = blk.ref_blocks || [];
-        const backBtn = backRefs.length
+        const backBtn = (backRefs.length && !(opts && opts.omitIds))
           ? '<button type="button" class="fn-back-inline" data-fn-back-block="' + RD.esc(backRefs[0]) + '" title="返回正文注释点">↩ 返回正文</button>'
           : '';
         return (
           '<div class="reader-footnote-item" data-fn-def-marker="' + RD.esc(blk.marker) + '">' +
             '<span class="fn-def-num">[' + RD.esc(blk.marker) + ']</span>' +
-            '<p class="reader-footnote">' + renderRichText(text, probe, blk.fn_refs) + '</p>' +
+            '<p class="reader-footnote">' + renderRichText(text, probe, fnRefs, opts) + '</p>' +
             backBtn +
           '</div>'
         );
       }
-      return '<p class="reader-footnote">' + renderRichText(text, probe, blk.fn_refs) + '</p>';
+      return '<p class="reader-footnote">' + renderRichText(text, probe, fnRefs, opts) + '</p>';
     }
-    return '<p>' + renderRichText(text, probe, blk.fn_refs) + '</p>';
+    return '<p>' + renderRichText(text, probe, fnRefs, opts) + '</p>';
   }
 
-  function renderBlocks() {
-    const blocks = data.blocks || [];
+  function renderBlockInnerHtml(blk, notesByAnchor) {
+    const bid = blk.id || '';
+    const isHit = arrivalActive() && arrival.blockIds.includes(bid);
+    const mode = effectiveZhView();
+    const zhEntry = zhEntryForBlock(bid);
+    const status = zhEntry ? String(zhEntry.status || 'ok') : '';
+    const isRefused = mode !== 'orig' && status === 'refused';
+    const isFailed = mode !== 'orig' && status === 'failed';
+    const validZh = mode !== 'orig' && hasValidZhEntry(blk, zhEntry);
+    const isPeekExpanded = validZh && mode === 'zh' && zhOrigExpanded.has(bid);
+
+    const origProbe = isHit ? arrival.hl : '';
+    const zhProbe = isHit ? arrivalProbeForZh() : '';
+
+    let badgeHtml = '';
+    if (isRefused) {
+      const rTip = zhEntry.reason ? (' title="' + RD.esc(zhEntry.reason) + '"') : '';
+      badgeHtml = '<div class="zh-blk-badge is-refused"' + rTip + '>模型拒译 · 已保留原文</div>';
+    } else if (isFailed) {
+      const fTip = zhEntry.reason ? (' title="' + RD.esc(zhEntry.reason) + '"') : '';
+      badgeHtml = '<div class="zh-blk-badge is-failed"' + fTip + '>翻译失败 · 已保留原文</div>';
+    }
+
+    let bodyHtml = '';
+    if (validZh && mode === 'bilingual') {
+      bodyHtml =
+        renderBlockContentHtml(blk, true, zhEntry, zhProbe, null) +
+        '<div class="zh-bilingual-orig">' +
+          renderBlockContentHtml(blk, false, null, origProbe, { omitIds: true }) +
+        '</div>';
+    } else if (validZh && mode === 'zh') {
+      bodyHtml = renderBlockContentHtml(blk, true, zhEntry, zhProbe, null);
+      if (isPeekExpanded) {
+        bodyHtml +=
+          '<div class="zh-orig-peek" data-orig-peek="' + RD.esc(bid) + '">' +
+            '<div class="zh-orig-peek-head">' +
+              '<span>本段原文</span>' +
+              '<button type="button" class="zh-orig-peek-close" data-toggle-orig="' + RD.esc(bid) + '" aria-label="收起本段原文">收起</button>' +
+            '</div>' +
+            renderBlockContentHtml(blk, false, null, origProbe, { omitIds: true }) +
+          '</div>';
+      }
+    } else {
+      bodyHtml = renderBlockContentHtml(blk, false, null, origProbe, null);
+    }
+
+    const origToggleHtml = (validZh && mode === 'zh')
+      ? '<button type="button" class="zh-orig-toggle" data-toggle-orig="' + RD.esc(bid) + '"' +
+          ' aria-expanded="' + String(isPeekExpanded) + '"' +
+          ' aria-label="' + (isPeekExpanded ? '收起本段原文' : '查看本段原文') + '"' +
+          ' title="' + (isPeekExpanded ? '收起本段原文' : '速览本段原文') + '">原</button>'
+      : '';
+
+    const pinned = notesByAnchor.get(bid) || [];
+    const pinsHtml = pinned.length
+      ? '<div class="pinned-notes">' + pinned.map((note) => {
+          const kindLabel = RD.actionNames[note.action] || note.action || '旁批';
+          const rawExcerpt = String(note.title || note.selected_text || note.content || '').replace(/\s+/g, ' ').trim();
+          const excerpt = rawExcerpt.length > 44 ? rawExcerpt.slice(0, 44) + '…' : rawExcerpt;
+          const metaLabel = (note.block_ids || []).join(', ') + (note.stale ? ' · 原文已变' : '');
+          return '<details class="pin-card pin-note" data-note-id="' + RD.esc(note.id) + '"' + (justPinnedIds.has(note.id) ? ' open' : '') + '>' +
+            '<summary class="pin-note-sum">' +
+              '<span class="pin-sum-tag">批注 · ' + RD.esc(kindLabel) + '</span>' +
+              '<span class="pin-sum-excerpt">' + RD.esc(excerpt || '点击展开查看旁批') + '</span>' +
+              (metaLabel ? '<span class="pin-sum-meta">' + RD.esc(metaLabel) + '</span>' : '') +
+            '</summary>' +
+            '<div class="pin-note-body">' +
+              (note.figure ? '<div class="pin-figure-mount" data-pin-figure="' + RD.esc(note.id) + '"></div>' : (note.diagram_html ? '<div>' + note.diagram_html + '</div>' : '')) +
+              (note.content ? '<div class="drawer-answer">' + RD.renderMarkdown(note.content) + '</div>' : '') +
+              '<div class="pin-note-foot">' +
+                '<button type="button" class="pin-del" data-del-pin="' + RD.esc(note.id) + '">移除</button>' +
+              '</div>' +
+            '</div>' +
+          '</details>';
+        }).join('') + '</div>'
+      : '';
+
+    return badgeHtml + bodyHtml + origToggleHtml +
+      '<button type="button" class="blk-trigger" data-trigger="' + RD.esc(bid) + '" title="伴读这一段">✦</button>' +
+      pinsHtml;
+  }
+
+  function buildNotesByAnchorMap() {
+    const blocks = (data && data.blocks) || [];
     const notesByAnchor = new Map();
-    for (const note of (data.assist_notes || [])) {
+    for (const note of ((data && data.assist_notes) || [])) {
       const ids = note.block_ids || [];
       const anchor = ids[ids.length - 1] || (blocks[0] && blocks[0].id);
       if (!anchor) continue;
       if (!notesByAnchor.has(anchor)) notesByAnchor.set(anchor, []);
       notesByAnchor.get(anchor).push(note);
     }
+    return notesByAnchor;
+  }
 
-    RD.mount('reader-body').innerHTML = blocks.map((blk) => {
+  function renderBlockCardClasses(blk) {
+    const bid = blk.id || '';
+    const isHit = arrivalActive() && arrival.blockIds.includes(bid);
+    const mode = effectiveZhView();
+    const validZh = mode !== 'orig' && hasValidZhEntry(blk, zhEntryForBlock(bid));
+    return 'reader-block' +
+      (isHit ? ' hit' : '') +
+      (validZh && mode === 'bilingual' ? ' is-bilingual' : '') +
+      (validZh && mode === 'zh' ? ' has-zh-orig-toggle' : '');
+  }
+
+  function mountPinFiguresIn(rootEl) {
+    if (!rootEl || !RD.diagrams || !data) return;
+    const noteById = new Map((data.assist_notes || []).map((n) => [n.id, n]));
+    rootEl.querySelectorAll('[data-pin-figure]').forEach((mountEl) => {
+      const note = noteById.get(mountEl.getAttribute('data-pin-figure'));
+      if (note && note.figure) {
+        RD.diagrams.renderBlueprintCard(mountEl, note.figure, { onFocusBlock: focusBlock, compact: true });
+      }
+    });
+  }
+
+  function applyForeignArrivalAutoExpand() {
+    if (zhLang !== 'foreign' || effectiveZhView() !== 'zh' || !arrivalActive() || !arrival.hl) return;
+    for (const bid of arrival.blockIds) {
+      if (!zhForeignAutoExpanded.has(bid)) {
+        zhForeignAutoExpanded.add(bid);
+        zhOrigExpanded.add(bid);
+      }
+    }
+  }
+
+  function renderBlocks() {
+    applyForeignArrivalAutoExpand();
+    const blocks = (data && data.blocks) || [];
+    const notesByAnchor = buildNotesByAnchorMap();
+    const reader = RD.mount('reader-body');
+    if (!reader) return;
+    reader.innerHTML = blocks.map((blk) => {
       const bid = blk.id || '';
-      const isHit = arrivalActive() && arrival.blockIds.includes(bid);
-      const pinned = notesByAnchor.get(bid) || [];
-      const pinsHtml = pinned.length
-        ? '<div class="pinned-notes">' + pinned.map((note) => {
-            const kindLabel = RD.actionNames[note.action] || note.action || '旁批';
-            const rawExcerpt = String(note.title || note.selected_text || note.content || '').replace(/\s+/g, ' ').trim();
-            const excerpt = rawExcerpt.length > 44 ? rawExcerpt.slice(0, 44) + '…' : rawExcerpt;
-            const metaLabel = (note.block_ids || []).join(', ') + (note.stale ? ' · 原文已变' : '');
-            return '<details class="pin-card pin-note" data-note-id="' + RD.esc(note.id) + '"' + (justPinnedIds.has(note.id) ? ' open' : '') + '>' +
-              '<summary class="pin-note-sum">' +
-                '<span class="pin-sum-tag">批注 · ' + RD.esc(kindLabel) + '</span>' +
-                '<span class="pin-sum-excerpt">' + RD.esc(excerpt || '点击展开查看旁批') + '</span>' +
-                (metaLabel ? '<span class="pin-sum-meta">' + RD.esc(metaLabel) + '</span>' : '') +
-              '</summary>' +
-              '<div class="pin-note-body">' +
-                (note.figure ? '<div class="pin-figure-mount" data-pin-figure="' + RD.esc(note.id) + '"></div>' : (note.diagram_html ? '<div>' + note.diagram_html + '</div>' : '')) +
-                (note.content ? '<div class="drawer-answer">' + RD.renderMarkdown(note.content) + '</div>' : '') +
-                '<div class="pin-note-foot">' +
-                  '<button type="button" class="pin-del" data-del-pin="' + RD.esc(note.id) + '">移除</button>' +
-                '</div>' +
-              '</div>' +
-            '</details>';
-          }).join('') + '</div>'
-        : '';
-      return '<div class="reader-block' + (isHit ? ' hit' : '') + '" id="blk-' + RD.esc(bid) + '" data-block="' + RD.esc(bid) + '" data-kind="' + RD.esc(blk.kind || 'paragraph') + '">' +
-        renderBlockHtml(blk) +
-        '<button type="button" class="blk-trigger" data-trigger="' + RD.esc(bid) + '" title="伴读这一段">✦</button>' +
-        pinsHtml +
+      return '<div class="' + renderBlockCardClasses(blk) + '" id="blk-' + RD.esc(bid) + '" data-block="' + RD.esc(bid) + '" data-kind="' + RD.esc(blk.kind || 'paragraph') + '">' +
+        renderBlockInnerHtml(blk, notesByAnchor) +
       '</div>';
     }).join('');
 
-    if (RD.diagrams) {
-      const noteById = new Map((data.assist_notes || []).map((n) => [n.id, n]));
-      RD.mount('reader-body').querySelectorAll('[data-pin-figure]').forEach((mountEl) => {
-        const note = noteById.get(mountEl.getAttribute('data-pin-figure'));
-        if (note && note.figure) {
-          RD.diagrams.renderBlueprintCard(mountEl, note.figure, { onFocusBlock: focusBlock, compact: true });
-        }
-      });
-    }
+    mountPinFiguresIn(reader);
     if (companionCtrl && companionCtrl.applyInlineMarks) {
       companionCtrl.applyInlineMarks();
     }
 
     const countEl = RD.mount('pin-count');
     if (countEl) countEl.textContent = String((data.assist_notes || []).length);
+  }
+
+  function patchBlocksInPlace(blockIds) {
+    if (!blockIds || !blockIds.length || !data) return;
+    const byId = new Map((data.blocks || []).map((b) => [b.id, b]));
+    const notesByAnchor = buildNotesByAnchorMap();
+    for (const bid of blockIds) {
+      const blk = byId.get(bid);
+      const el = document.getElementById('blk-' + bid);
+      if (!blk || !el) continue;
+      el.className = renderBlockCardClasses(blk) +
+        (el.classList.contains('active') ? ' active' : '') +
+        (el.classList.contains('flash') ? ' flash' : '') +
+        (el.classList.contains('fn-active-def') ? ' fn-active-def' : '');
+      el.innerHTML = renderBlockInnerHtml(blk, notesByAnchor);
+      mountPinFiguresIn(el);
+    }
+    if (companionCtrl && companionCtrl.applyInlineMarks) {
+      companionCtrl.applyInlineMarks();
+    }
   }
 
   function renderLocalHeadingsFallback() {
@@ -1220,13 +1472,16 @@
     }
     const renderTocItem = (c) => {
       const active = Number(c.n) === curNum;
-      const marks = (c.has_map ? '<i class="toc-dot map" title="已建导图"></i>' : '') +
+      const titleTxt = displayTocTitle(c);
+      const hasZh = Boolean(c.has_zh_hans || c.zh_hans_status === 'ready');
+      const marks = (hasZh ? '<span class="toc-zh-badge" title="已有简体版">简</span>' : '') +
+        (c.has_map ? '<i class="toc-dot map" title="已建导图"></i>' : '') +
         (c.note_count ? '<i class="toc-dot pin" title="' + c.note_count + ' 条旁批"></i>' : '');
       return (
         '<a class="toc-item' + (active ? ' active' : '') + '" href="' + RD.chapterHref(UID, c.n) + '"' +
         (active ? ' aria-current="page"' : '') + '>' +
           '<span class="toc-n">' + RD.esc(String(c.n).padStart(2, '0')) + '</span>' +
-          '<span class="toc-t">' + RD.esc(c.title) + '</span>' +
+          '<span class="toc-t">' + RD.esc(titleTxt) + '</span>' +
           (marks ? '<span class="toc-marks">' + marks + '</span>' : '') +
         '</a>'
       );
@@ -1263,14 +1518,14 @@
         (prev
           ? '<a class="ch-pager-card prev" href="' + RD.chapterHref(UID, prev.n) + '">' +
               '<span class="ch-pager-dir">← 上一章</span>' +
-              '<strong>' + RD.esc(prev.title) + '</strong>' +
+              '<strong>' + RD.esc(displayTocTitle(prev)) + '</strong>' +
             '</a>'
           : '<div class="ch-pager-card empty-slot"></div>') +
         '<a class="ch-pager-mid" href="' + RD.bookHref(UID) + '">全部章目（' + bookChapters.length + '）</a>' +
         (next
           ? '<a class="ch-pager-card next" href="' + RD.chapterHref(UID, next.n) + '">' +
               '<span class="ch-pager-dir">下一章 →</span>' +
-              '<strong>' + RD.esc(next.title) + '</strong>' +
+              '<strong>' + RD.esc(displayTocTitle(next)) + '</strong>' +
             '</a>'
           : '<div class="ch-pager-card empty-slot"></div>') +
       '</div>';
@@ -1596,6 +1851,10 @@
       companionAbortCtrl = null;
       stopCompanionTimer();
       companionDoc = res;
+      if (zhDoc && zhDoc.companion_needs_refresh) {
+        zhDoc.companion_needs_refresh = false;
+        renderCompanionZhRefreshBanner();
+      }
       syncBlockLookup();
       mountCompanion(undefined, true);
       renderMapDrawer();
@@ -2092,7 +2351,7 @@
 
     const reader = RD.mount('reader-body');
     reader.addEventListener('mouseup', (e) => {
-      if (e.target && e.target.closest('.fn-ref, .fn-back-inline')) return;
+      if (e.target && e.target.closest('.fn-ref, .fn-back-inline, .zh-orig-toggle, .zh-orig-peek-close')) return;
       setTimeout(() => {
         const cap = captureSelection();
         if (!cap) return;
@@ -2104,6 +2363,18 @@
     });
 
     reader.addEventListener('click', async (e) => {
+      const origToggle = e.target.closest('[data-toggle-orig]');
+      if (origToggle) {
+        e.stopPropagation();
+        e.preventDefault();
+        const bid = origToggle.getAttribute('data-toggle-orig');
+        if (bid) {
+          if (zhOrigExpanded.has(bid)) zhOrigExpanded.delete(bid);
+          else zhOrigExpanded.add(bid);
+          patchBlocksInPlace([bid]);
+        }
+        return;
+      }
       const fnRefBtn = e.target.closest('.fn-ref');
       if (fnRefBtn) {
         e.stopPropagation();
@@ -2194,9 +2465,23 @@
             toggleFocusMode();
             closePopoverSafe(typoPop);
             typoBtn.setAttribute('aria-expanded', 'false');
+            return;
+          }
+          if (e.target.closest('#btn-manual-opencc')) {
+            closePopoverSafe(typoPop);
+            typoBtn.setAttribute('aria-expanded', 'false');
+            runManualOpenccChapter();
+            return;
+          }
+          if (e.target.closest('#btn-manual-llm')) {
+            closePopoverSafe(typoPop);
+            typoBtn.setAttribute('aria-expanded', 'false');
+            startChapterLlmTranslate(false);
           }
         });
       }
+
+      bindZhGlobalEvents();
 
       document.addEventListener('mousedown', (e) => {
         if (!supportsPopover) {
@@ -2836,6 +3121,740 @@
     }
   }
 
+  function syncChapterHeading() {
+    const title = displayChapterTitle();
+    const h1 = RD.mount('chapter-heading');
+    if (h1 && title) h1.textContent = title;
+    if (data && data.book && title) {
+      document.title = title + ' · ' + (data.book.title_short || data.book.title);
+    }
+  }
+
+  function captureScrollAnchor() {
+    const reader = RD.mount('reader-body');
+    if (!reader) return null;
+    const topbarH = (RD.mount('topbar') && RD.mount('topbar').offsetHeight) || 50;
+    const threshold = topbarH + 12;
+    const blks = reader.querySelectorAll('.reader-block[data-block]');
+    for (const el of blks) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom > threshold) {
+        return { bid: el.getAttribute('data-block') || '', top: rect.top };
+      }
+    }
+    return null;
+  }
+
+  function restoreScrollAnchor(anchor) {
+    if (!anchor || !anchor.bid) return;
+    const el = document.getElementById('blk-' + anchor.bid);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'auto', block: 'start' });
+    const rect = el.getBoundingClientRect();
+    const delta = rect.top - anchor.top;
+    if (Math.abs(delta) > 1) {
+      window.scrollBy({ top: delta, left: 0, behavior: 'auto' });
+    }
+  }
+
+  function positionMenuBelow(pop, anchorEl) {
+    if (!pop || !anchorEl) return;
+    const rect = anchorEl.getBoundingClientRect();
+    const popW = pop.offsetWidth || 244;
+    const left = Math.min(window.innerWidth - popW - 12, Math.max(12, rect.right - popW));
+    const top = Math.min(window.innerHeight - 160, rect.bottom + 8);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+
+  function closeZhMenus() {
+    closePopoverSafe(RD.mount('zh-foreign-menu'));
+    closePopoverSafe(RD.mount('zh-more-menu'));
+  }
+
+  function renderCompanionZhRefreshBanner() {
+    const bar = RD.mount('cp-zh-refresh-bar');
+    if (!bar) return;
+    const show = Boolean(zhDoc && zhDoc.companion_needs_refresh && effectiveZhView() !== 'orig');
+    if (!show) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    bar.innerHTML =
+      '<span>当前伴读基于原文生成</span>' +
+      '<button type="button" class="cp-zh-refresh-btn" id="btn-cp-zh-refresh">重新生成简体伴读</button>';
+    const btn = RD.mount('btn-cp-zh-refresh');
+    if (btn) {
+      btn.addEventListener('click', () => {
+        if (companionLoading) return;
+        requestCompanion(true);
+      });
+    }
+  }
+
+  function renderZhTopCtrl() {
+    const host = RD.mount('zh-top-ctrl');
+    if (!host || !data) return;
+    const hasZh = hasZhBlocks();
+    const chRunning = isChapterZhRunning();
+    const bookRunning = Boolean(zhBookStatus && zhBookStatus.running);
+
+    if (!hasZh && !chRunning && !bookRunning && zhLang === 'zh-Hans') {
+      host.hidden = true;
+      host.innerHTML = '';
+      return;
+    }
+
+    host.hidden = false;
+    if (hasZh || chRunning) {
+      const mode = effectiveZhView();
+      const isPartial = zhDoc && zhDoc.status === 'partial';
+      const segHtml = hasZh
+        ? '<div class="zh-seg" role="group" aria-label="正文语言视图">' +
+            '<button type="button" data-zh-view="zh" aria-pressed="' + String(mode === 'zh') + '">简体</button>' +
+            '<button type="button" data-zh-view="bilingual" aria-pressed="' + String(mode === 'bilingual') + '">对照</button>' +
+            '<button type="button" data-zh-view="orig" aria-pressed="' + String(mode === 'orig') + '">原文</button>' +
+          '</div>'
+        : '';
+      const actBtn = chRunning
+        ? '<button type="button" class="zh-ctrl-btn warn" id="btn-zh-top-cancel">取消</button>'
+        : (isPartial
+            ? '<button type="button" class="zh-ctrl-btn primary" id="btn-zh-top-continue" title="继续翻译剩余段落">继续翻译</button>'
+            : '');
+      const moreBtn = '<button type="button" class="zh-ctrl-btn icon-more" id="btn-zh-more-trigger" aria-label="简体更多操作" title="重新转换、译全书或清除">⋯</button>';
+      host.innerHTML = segHtml + actBtn + moreBtn;
+      return;
+    }
+
+    if (zhLang === 'zh-Hant') {
+      host.innerHTML =
+        '<button type="button" class="zh-ctrl-btn primary" id="btn-zh-opencc-book"' +
+        (zhOpenccBusy ? ' disabled' : '') +
+        ' title="使用 OpenCC 将全书繁体转为简体">' +
+        (zhOpenccBusy ? '转换中…' : '转为简体') +
+        '</button>';
+      return;
+    }
+
+    if (zhLang === 'foreign') {
+      host.innerHTML =
+        '<button type="button" class="zh-ctrl-btn primary" id="btn-zh-foreign-trigger"' +
+        ' aria-expanded="false" aria-haspopup="menu">' +
+        (bookRunning ? '整书翻译中' : '译为简体') +
+        '<span class="zh-caret" aria-hidden="true">▾</span>' +
+        '</button>';
+      return;
+    }
+
+    host.hidden = true;
+    host.innerHTML = '';
+  }
+
+  function renderZhMoreMenu() {
+    const menu = RD.mount('zh-more-menu');
+    if (!menu) return;
+    const isOpencc = (zhDoc && zhDoc.method === 'opencc') || zhLang === 'zh-Hant';
+    const isPartial = zhDoc && zhDoc.status === 'partial';
+    const chRunning = isChapterZhRunning();
+    const bookRunning = Boolean(zhBookStatus && zhBookStatus.running);
+    menu.innerHTML =
+      (isPartial && !chRunning
+        ? '<button type="button" class="zh-menu-item" data-zh-menu-act="continue">' +
+            '<strong>继续翻译本章</strong><small>跳过已完成段落，从断点继续</small>' +
+          '</button>'
+        : '') +
+      '<button type="button" class="zh-menu-item" data-zh-menu-act="reconvert"' + (chRunning ? ' disabled' : '') + '>' +
+        '<strong>重新转换本章</strong>' +
+        '<small>' + (isOpencc ? '使用 OpenCC 重新繁转简' : '忽略缓存，用 AI 重新翻译本章') + '</small>' +
+      '</button>' +
+      (zhLang === 'zh-Hant'
+        ? '<button type="button" class="zh-menu-item" data-zh-menu-act="opencc-book"' + (zhOpenccBusy ? ' disabled' : '') + '>' +
+            '<strong>转为全书简体（OpenCC）</strong><small>毫秒级完成全书繁转简</small>' +
+          '</button>'
+        : '<button type="button" class="zh-menu-item" data-zh-menu-act="llm-book"' + (bookRunning ? ' disabled' : '') + '>' +
+            '<strong>AI 译全书</strong><small>估算待译章数与字数后后台队列执行</small>' +
+          '</button>') +
+      '<div class="zh-menu-sep"></div>' +
+      '<button type="button" class="zh-menu-item danger" data-zh-menu-act="clear">' +
+        '<strong>清除本章简体译文</strong><small>恢复仅显示原文，不删原书文件</small>' +
+      '</button>';
+  }
+
+  function renderZhProgressBar() {
+    const bar = RD.mount('zh-progress-bar');
+    if (!bar) return;
+
+    if (zhStreamState.running || (zhDoc && zhDoc.running)) {
+      const bi = Number(zhStreamState.batchIndex || 0);
+      const tb = Number(zhStreamState.totalBatches || 0);
+      const done = Number(zhStreamState.doneBlocks || (zhDoc && zhDoc.done_blocks) || 0);
+      const total = Number(zhStreamState.totalBlocks || (zhDoc && zhDoc.total_blocks) || 0);
+      const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : (tb > 0 ? Math.min(100, Math.round((bi / tb) * 100)) : 8);
+      const parts = ['翻译中'];
+      if (tb > 0) parts.push(bi + '/' + tb + ' 批');
+      if (total > 0) parts.push(done + '/' + total + ' 段');
+      bar.hidden = false;
+      bar.className = 'zh-progress-bar';
+      bar.innerHTML =
+        '<div class="zh-progress-row">' +
+          '<span class="zh-progress-info"><span class="spine-pulse-dot" aria-hidden="true"></span><span>' + RD.esc(parts.join(' · ')) + '</span></span>' +
+          '<button type="button" class="zh-progress-cancel" id="btn-zh-bar-cancel-ch">取消</button>' +
+        '</div>' +
+        '<div class="zh-progress-track"><div class="zh-progress-fill" style="width:' + pct + '%"></div></div>';
+      const cBtn = RD.mount('btn-zh-bar-cancel-ch');
+      if (cBtn) cBtn.addEventListener('click', () => cancelChapterZhTranslate(false));
+      return;
+    }
+
+    if (zhBookStatus && zhBookStatus.running) {
+      const doneCh = Number(zhBookStatus.done_chapters || 0);
+      const totalCh = Number(zhBookStatus.total_chapters || 0);
+      const curCh = zhBookStatus.current_chapter;
+      const curDone = Number(zhBookStatus.current_done_blocks || 0);
+      const curTotal = Number(zhBookStatus.current_total_blocks || 0);
+      const pct = totalCh > 0 ? Math.min(100, Math.round((doneCh / totalCh) * 100)) : 8;
+      const parts = ['整书翻译中'];
+      if (totalCh > 0) parts.push(doneCh + '/' + totalCh + ' 章');
+      if (curCh != null) parts.push('第 ' + String(curCh).padStart(2, '0') + ' 章');
+      if (curTotal > 0) parts.push(curDone + '/' + curTotal + ' 段');
+      bar.hidden = false;
+      bar.className = 'zh-progress-bar';
+      bar.innerHTML =
+        '<div class="zh-progress-row">' +
+          '<span class="zh-progress-info"><span class="spine-pulse-dot" aria-hidden="true"></span><span>' + RD.esc(parts.join(' · ')) + '</span></span>' +
+          '<button type="button" class="zh-progress-cancel" id="btn-zh-bar-cancel-book">取消</button>' +
+        '</div>' +
+        '<div class="zh-progress-track"><div class="zh-progress-fill" style="width:' + pct + '%"></div></div>';
+      const cBtn = RD.mount('btn-zh-bar-cancel-book');
+      if (cBtn) cBtn.addEventListener('click', () => cancelBookZhTranslate());
+      return;
+    }
+
+    if (zhStreamState.error) {
+      bar.hidden = false;
+      bar.className = 'zh-progress-bar is-error';
+      bar.innerHTML =
+        '<div class="zh-progress-row">' +
+          '<span>' + RD.esc(zhStreamState.error) + '</span>' +
+          '<button type="button" class="zh-progress-cancel" id="btn-zh-bar-dismiss">关闭</button>' +
+        '</div>';
+      const dBtn = RD.mount('btn-zh-bar-dismiss');
+      if (dBtn) dBtn.addEventListener('click', () => { zhStreamState.error = ''; renderZhProgressBar(); });
+      return;
+    }
+
+    bar.hidden = true;
+    bar.innerHTML = '';
+  }
+
+  function switchZhView(nextMode) {
+    if (nextMode !== 'zh' && nextMode !== 'bilingual' && nextMode !== 'orig') return;
+    if (!hasZhBlocks() && nextMode !== 'orig') return;
+    const anchor = captureScrollAnchor();
+    zhViewPref = nextMode;
+    setPref(ZH_VIEW_KEY, nextMode);
+    renderZhTopCtrl();
+    syncChapterHeading();
+    renderTocDrawer();
+    renderChapterPager();
+    renderCompanionZhRefreshBanner();
+    ensureArrivalHlConverted();
+    renderBlocks();
+    restoreScrollAnchor(anchor);
+  }
+
+  async function ensureArrivalHlConverted() {
+    if (!arrival.hl || arrival.dismissed || zhLang !== 'zh-Hant' || effectiveZhView() === 'orig') return;
+    if (zhArrivalHlFor === arrival.hl) return;
+    zhArrivalHlFor = arrival.hl;
+    try {
+      const res = await RD.api('/api/zh-hans/text', { method: 'POST', body: { text: arrival.hl } });
+      if (res && res.text && res.text !== arrival.hl) {
+        zhArrivalHl = String(res.text);
+        renderBlocks();
+      }
+    } catch (e) {}
+  }
+
+  async function reloadCurrentChapterZh(preserveScroll) {
+    const anchor = preserveScroll ? captureScrollAnchor() : null;
+    try {
+      const fresh = await RD.api('/api/chapter/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N));
+      if (fresh) {
+        zhLang = fresh.language || zhLang;
+        zhDoc = normalizeZhDoc(fresh.zh_hans);
+        if (fresh.chapter) data.chapter = fresh.chapter;
+        if (fresh.book) data.book = fresh.book;
+      }
+    } catch (e) {
+      return;
+    }
+    renderZhTopCtrl();
+    renderZhProgressBar();
+    syncChapterHeading();
+    renderTocDrawer();
+    renderChapterPager();
+    renderCompanionZhRefreshBanner();
+    await ensureArrivalHlConverted();
+    renderBlocks();
+    if (anchor) restoreScrollAnchor(anchor);
+  }
+
+  async function openBookOpenccConvert() {
+    if (zhOpenccBusy) return;
+    zhOpenccBusy = true;
+    renderZhTopCtrl();
+    try {
+      await RD.api('/api/book/' + encodeURIComponent(UID) + '/zh-hans', {
+        method: 'POST',
+        body: { mode: 'opencc' },
+      });
+      zhViewPref = 'zh';
+      setPref(ZH_VIEW_KEY, 'zh');
+      await reloadCurrentChapterZh(true);
+      await loadBookToc();
+      RD.toast('已将全书转为简体');
+    } catch (err) {
+      RD.toast((err && err.message) || '繁转简失败', true);
+    } finally {
+      zhOpenccBusy = false;
+      renderZhTopCtrl();
+    }
+  }
+
+  async function runManualOpenccChapter() {
+    try {
+      const res = await RD.api('/api/chapter/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N) + '/zh-hans', {
+        method: 'POST',
+        body: { mode: 'opencc', force: true, stream: false },
+      });
+      zhDoc = normalizeZhDoc(Object.assign({}, zhDoc, res));
+      zhViewPref = 'zh';
+      setPref(ZH_VIEW_KEY, 'zh');
+      await reloadCurrentChapterZh(true);
+      await loadBookToc();
+      RD.toast('已将本章转为简体（OpenCC）');
+    } catch (err) {
+      RD.toast((err && err.message) || '繁转简失败', true);
+    }
+  }
+
+  async function startChapterLlmTranslate(force) {
+    if (zhStreamState.running) return;
+    const settings = RD.modelSettings();
+    const ctrl = new AbortController();
+    zhStreamCtrl = ctrl;
+    zhStreamState = { running: true, batchIndex: 0, totalBatches: 0, doneBlocks: (zhDoc && zhDoc.done_blocks) || 0, totalBlocks: (zhDoc && zhDoc.total_blocks) || 0, error: '' };
+    if (!zhDoc) zhDoc = normalizeZhDoc(null);
+    zhDoc.running = true;
+    renderZhTopCtrl();
+    renderZhProgressBar();
+
+    try {
+      const res = await fetch('/api/chapter/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N) + '/zh-hans', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          mode: 'llm',
+          force: Boolean(force),
+          stream: true,
+          model: settings.model,
+          effort: settings.effort,
+        }),
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || ('请求失败：' + res.status));
+      }
+      const ctype = res.headers.get('Content-Type') || '';
+      if (!ctype.includes('text/event-stream')) {
+        const json = await res.json();
+        zhDoc = normalizeZhDoc(Object.assign({}, zhDoc, json, { running: false }));
+        zhStreamState.running = false;
+        zhStreamCtrl = null;
+        await reloadCurrentChapterZh(true);
+        await loadBookToc();
+        RD.toast('本章简体翻译完成');
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let rest = '';
+      let hadZhBefore = hasZhBlocks();
+      let gotDone = false;
+
+      const onEvent = (evName, payload) => {
+        if (evName === 'start') {
+          if (payload && payload.total_batches) zhStreamState.totalBatches = Number(payload.total_batches);
+          if (payload && payload.total_chunks) zhStreamState.totalBatches = Number(payload.total_chunks);
+          if (payload && payload.total_blocks) zhStreamState.totalBlocks = Number(payload.total_blocks);
+          renderZhProgressBar();
+        } else if (evName === 'chunk_done') {
+          const bi = payload.chunk_index != null ? payload.chunk_index : payload.batch_index;
+          const tb = payload.total_chunks != null ? payload.total_chunks : payload.total_batches;
+          if (bi != null) zhStreamState.batchIndex = Number(bi);
+          if (tb != null) zhStreamState.totalBatches = Number(tb);
+          if (payload.done_blocks != null) zhStreamState.doneBlocks = Number(payload.done_blocks);
+          if (payload.total_blocks != null) zhStreamState.totalBlocks = Number(payload.total_blocks);
+          const deltaBlocks = (payload.blocks && typeof payload.blocks === 'object') ? payload.blocks : {};
+          zhDoc.blocks = Object.assign({}, zhDoc.blocks || {}, deltaBlocks);
+          if (payload.title) zhDoc.title = String(payload.title);
+          if (payload.done_blocks != null) zhDoc.done_blocks = Number(payload.done_blocks);
+          if (payload.total_blocks != null) zhDoc.total_blocks = Number(payload.total_blocks);
+          if (Array.isArray(payload.refused_blocks)) zhDoc.refused_blocks = payload.refused_blocks.slice();
+          if (Array.isArray(payload.failed_blocks)) zhDoc.failed_blocks = payload.failed_blocks.slice();
+          zhDoc.status = 'partial';
+          zhDoc.running = true;
+
+          renderZhProgressBar();
+          if (!hadZhBefore && hasZhBlocks()) {
+            hadZhBefore = true;
+            const anchor = captureScrollAnchor();
+            renderZhTopCtrl();
+            syncChapterHeading();
+            renderBlocks();
+            restoreScrollAnchor(anchor);
+          } else {
+            if (payload.title) syncChapterHeading();
+            const changedIds = Object.keys(deltaBlocks);
+            if (changedIds.length && effectiveZhView() !== 'orig') {
+              patchBlocksInPlace(changedIds);
+            }
+          }
+        } else if (evName === 'done') {
+          gotDone = true;
+          zhDoc = normalizeZhDoc(Object.assign({}, zhDoc, payload, { running: false }));
+        } else if (evName === 'error') {
+          throw new Error((payload && payload.error) || '翻译失败');
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        rest += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let idx;
+        while ((idx = rest.indexOf('\n\n')) >= 0) {
+          const frame = rest.slice(0, idx);
+          rest = rest.slice(idx + 2);
+          dispatchSseFrame(frame, onEvent);
+        }
+      }
+      rest += decoder.decode().replace(/\r\n/g, '\n');
+      let idx;
+      while ((idx = rest.indexOf('\n\n')) >= 0) {
+        const frame = rest.slice(0, idx);
+        rest = rest.slice(idx + 2);
+        dispatchSseFrame(frame, onEvent);
+      }
+      if (rest.trim()) {
+        dispatchSseFrame(rest, onEvent);
+      }
+
+      zhStreamState.running = false;
+      zhStreamCtrl = null;
+      await reloadCurrentChapterZh(true);
+      await loadBookToc();
+      if (gotDone) {
+        const refCnt = (zhDoc.refused_blocks || []).length;
+        const failCnt = (zhDoc.failed_blocks || []).length;
+        if (zhDoc.status === 'ready') RD.toast('本章简体翻译完成');
+        else if (refCnt || failCnt) RD.toast('翻译结束（拒译 ' + refCnt + ' 段 · 失败 ' + failCnt + ' 段，已保留原文）');
+        else RD.toast('已暂停，进度已保存');
+      }
+    } catch (err) {
+      zhStreamState.running = false;
+      zhStreamCtrl = null;
+      if (zhDoc) zhDoc.running = false;
+      if (err && err.name === 'AbortError') {
+        zhStreamState.error = '';
+        RD.toast('已取消本章翻译，已完成段落已保留');
+      } else {
+        zhStreamState.error = (err && err.message) || '翻译失败';
+        RD.toast(zhStreamState.error, true);
+      }
+      await reloadCurrentChapterZh(true);
+      renderZhTopCtrl();
+      renderZhProgressBar();
+    }
+  }
+
+  async function cancelChapterZhTranslate(clear) {
+    if (zhStreamCtrl) {
+      try { zhStreamCtrl.abort(); } catch (e) {}
+      zhStreamCtrl = null;
+    }
+    zhStreamState.running = false;
+    try {
+      const url = '/api/chapter/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N) + '/zh-hans' + (clear ? '?clear=1' : '');
+      await RD.api(url, { method: 'DELETE' });
+      if (clear) {
+        zhDoc = normalizeZhDoc(null);
+        zhOrigExpanded.clear();
+        zhStreamState.error = '';
+        RD.toast('已清除本章简体译文');
+        await reloadCurrentChapterZh(true);
+        await loadBookToc();
+      } else {
+        if (zhDoc) zhDoc.running = false;
+        renderZhTopCtrl();
+        renderZhProgressBar();
+      }
+    } catch (err) {
+      RD.toast((err && err.message) || '操作失败', true);
+    }
+  }
+
+  async function openBookTranslateConfirm() {
+    closeZhMenus();
+    let est;
+    try {
+      est = await RD.api('/api/book/' + encodeURIComponent(UID) + '/zh-hans/estimate');
+    } catch (err) {
+      RD.toast((err && err.message) || '获取估算失败', true);
+      return;
+    }
+    if (est && est.running) {
+      zhBookStatus = Object.assign({}, zhBookStatus, est.book_status || { running: true });
+      renderZhTopCtrl();
+      renderZhProgressBar();
+      startBookStatusPolling();
+      RD.toast('全书翻译任务已在运行中');
+      return;
+    }
+    const dlg = RD.mount('zh-book-dialog');
+    const body = RD.mount('zh-book-dialog-body');
+    const confirmBtn = RD.mount('btn-zh-dialog-confirm');
+    if (!dlg || !body || !confirmBtn) return;
+
+    const pending = Number(est.pending_chapters || 0);
+    const total = Number(est.total_chapters || 0);
+    const done = Number(est.done_chapters || 0);
+    const chars = Number(est.pending_chars || 0);
+    const chunks = Number(est.estimated_chunks || 0);
+    const settings = RD.modelSettings();
+
+    body.innerHTML =
+      '<div class="zh-est-grid">' +
+        '<div class="zh-est-cell"><b>' + RD.fmt(pending) + ' 章</b><span>待译（共 ' + RD.fmt(total) + ' · 已完 ' + RD.fmt(done) + '）</span></div>' +
+        '<div class="zh-est-cell"><b>' + RD.fmt(chars) + '</b><span>预估待译字数</span></div>' +
+        '<div class="zh-est-cell"><b>' + RD.fmt(chunks) + ' 批</b><span>预估模型请求</span></div>' +
+      '</div>' +
+      '<p class="zh-est-note">' +
+        (pending > 0
+          ? '将使用模型 <code>' + RD.esc(settings.model) + '</code> 在后台逐章翻译，已完成段落自动落盘，可随时取消并在下次继续。'
+          : '全书章节均已完成翻译。若要覆盖重新翻译，点击下方「强制重译全书」。') +
+      '</p>';
+    confirmBtn.textContent = pending > 0 ? '开始后台翻译' : '强制重译全书';
+    confirmBtn.dataset.force = pending > 0 ? '0' : '1';
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+  }
+
+  function closeBookTranslateDialog() {
+    const dlg = RD.mount('zh-book-dialog');
+    if (!dlg) return;
+    if (typeof dlg.close === 'function' && dlg.open) dlg.close();
+    else dlg.removeAttribute('open');
+  }
+
+  async function startBookLlmTranslate(force) {
+    closeBookTranslateDialog();
+    const settings = RD.modelSettings();
+    try {
+      const res = await RD.api('/api/book/' + encodeURIComponent(UID) + '/zh-hans', {
+        method: 'POST',
+        body: { mode: 'llm', force: Boolean(force), model: settings.model, effort: settings.effort },
+      });
+      zhBookStatus = Object.assign({}, zhBookStatus, res, { running: Boolean(res.running !== false && res.async !== false) });
+      zhBookLastDone = Number(zhBookStatus.done_chapters || 0);
+      zhBookLastCur = zhBookStatus.current_chapter;
+      renderZhTopCtrl();
+      renderZhProgressBar();
+      if (zhBookStatus.running) {
+        startBookStatusPolling();
+        RD.toast('已启动全书后台翻译');
+      } else {
+        await reloadCurrentChapterZh(true);
+        await loadBookToc();
+      }
+    } catch (err) {
+      RD.toast((err && err.message) || '启动全书翻译失败', true);
+    }
+  }
+
+  async function cancelBookZhTranslate() {
+    try {
+      await RD.api('/api/book/' + encodeURIComponent(UID) + '/zh-hans', { method: 'DELETE' });
+      RD.toast('已请求取消整书翻译');
+      await pollBookStatusOnce();
+    } catch (err) {
+      RD.toast((err && err.message) || '取消失败', true);
+    }
+  }
+
+  function stopBookStatusPolling() {
+    if (zhBookPollTimer) {
+      clearInterval(zhBookPollTimer);
+      zhBookPollTimer = 0;
+    }
+  }
+
+  async function pollBookStatusOnce() {
+    let st;
+    try {
+      st = await RD.api('/api/book/' + encodeURIComponent(UID) + '/zh-hans/status');
+    } catch (e) {
+      return;
+    }
+    if (!st) return;
+    const prevRunning = Boolean(zhBookStatus && zhBookStatus.running);
+    const prevCur = zhBookLastCur;
+    const prevDone = zhBookLastDone;
+    zhBookStatus = st;
+    const curNum = Number(data && data.chapter && data.chapter.n);
+    const nextDone = Number(st.done_chapters || 0);
+    const nextCur = st.current_chapter;
+
+    renderZhTopCtrl();
+    renderZhProgressBar();
+
+    if (nextDone !== prevDone || nextCur !== prevCur) {
+      zhBookLastDone = nextDone;
+      zhBookLastCur = nextCur;
+      if (prevDone >= 0) loadBookToc();
+      if (prevCur != null && Number(prevCur) === curNum && Number(nextCur) !== curNum) {
+        reloadCurrentChapterZh(true);
+      }
+    }
+
+    if (!st.running) {
+      stopBookStatusPolling();
+      if (prevRunning) {
+        await reloadCurrentChapterZh(true);
+        await loadBookToc();
+        if (st.status === 'ready' || st.status === 'completed' || st.status === 'done') {
+          RD.toast('全书简体翻译已完成');
+        } else if (st.status === 'cancelled') {
+          RD.toast('已取消全书翻译');
+        } else if (st.error) {
+          RD.toast('全书翻译异常：' + st.error, true);
+        }
+      }
+    }
+  }
+
+  function startBookStatusPolling() {
+    if (zhBookPollTimer) return;
+    zhBookPollTimer = setInterval(pollBookStatusOnce, 2000);
+  }
+
+  function bindZhGlobalEvents() {
+    const fMenuEl = RD.mount('zh-foreign-menu');
+    if (fMenuEl && Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      fMenuEl.addEventListener('toggle', (e) => {
+        const fTrig = RD.mount('btn-zh-foreign-trigger');
+        if (fTrig) fTrig.setAttribute('aria-expanded', String(e.newState === 'open'));
+      });
+    }
+    document.addEventListener('click', (e) => {
+      const segBtn = e.target.closest('#zh-top-ctrl [data-zh-view]');
+      if (segBtn) {
+        switchZhView(segBtn.getAttribute('data-zh-view'));
+        return;
+      }
+      if (e.target.closest('#btn-zh-opencc-book')) {
+        openBookOpenccConvert();
+        return;
+      }
+      const foreignTrig = e.target.closest('#btn-zh-foreign-trigger');
+      if (foreignTrig) {
+        const menu = RD.mount('zh-foreign-menu');
+        if (menu) {
+          const isOpen = (typeof menu.matches === 'function' && menu.matches(':popover-open')) || menu.classList.contains(':popover-open');
+          closeZhMenus();
+          if (!isOpen) {
+            openPopoverSafe(menu);
+            positionMenuBelow(menu, foreignTrig);
+            foreignTrig.setAttribute('aria-expanded', 'true');
+          } else {
+            foreignTrig.setAttribute('aria-expanded', 'false');
+          }
+        }
+        return;
+      }
+      const moreTrig = e.target.closest('#btn-zh-more-trigger');
+      if (moreTrig) {
+        const menu = RD.mount('zh-more-menu');
+        if (menu) {
+          const isOpen = (typeof menu.matches === 'function' && menu.matches(':popover-open')) || menu.classList.contains(':popover-open');
+          closeZhMenus();
+          if (!isOpen) {
+            renderZhMoreMenu();
+            openPopoverSafe(menu);
+            positionMenuBelow(menu, moreTrig);
+          }
+        }
+        return;
+      }
+      if (e.target.closest('#btn-zh-top-continue')) {
+        startChapterLlmTranslate(false);
+        return;
+      }
+      if (e.target.closest('#btn-zh-top-cancel')) {
+        cancelChapterZhTranslate(false);
+        return;
+      }
+      if (e.target.closest('#btn-zh-translate-chapter')) {
+        closeZhMenus();
+        startChapterLlmTranslate(false);
+        return;
+      }
+      if (e.target.closest('#btn-zh-translate-book')) {
+        openBookTranslateConfirm();
+        return;
+      }
+      const menuActBtn = e.target.closest('#zh-more-menu [data-zh-menu-act]');
+      if (menuActBtn) {
+        const act = menuActBtn.getAttribute('data-zh-menu-act');
+        closeZhMenus();
+        if (act === 'continue') startChapterLlmTranslate(false);
+        else if (act === 'reconvert') {
+          if ((zhDoc && zhDoc.method === 'opencc') || zhLang === 'zh-Hant') runManualOpenccChapter();
+          else startChapterLlmTranslate(true);
+        } else if (act === 'opencc-book') openBookOpenccConvert();
+        else if (act === 'llm-book') openBookTranslateConfirm();
+        else if (act === 'clear') cancelChapterZhTranslate(true);
+        return;
+      }
+      if (e.target.closest('#btn-zh-dialog-close') || e.target.closest('#btn-zh-dialog-cancel')) {
+        closeBookTranslateDialog();
+        return;
+      }
+      const confBtn = e.target.closest('#btn-zh-dialog-confirm');
+      if (confBtn) {
+        startBookLlmTranslate(confBtn.dataset.force === '1');
+        return;
+      }
+      if (!e.target.closest('#zh-foreign-menu') && !e.target.closest('#zh-more-menu')) {
+        const fMenu = RD.mount('zh-foreign-menu');
+        const mMenu = RD.mount('zh-more-menu');
+        if (fMenu && (fMenu.classList.contains(':popover-open') || (fMenu.matches && fMenu.matches(':popover-open')))) {
+          closePopoverSafe(fMenu);
+          const fTrig = RD.mount('btn-zh-foreign-trigger');
+          if (fTrig) fTrig.setAttribute('aria-expanded', 'false');
+        }
+        if (mMenu && (mMenu.classList.contains(':popover-open') || (mMenu.matches && mMenu.matches(':popover-open')))) {
+          closePopoverSafe(mMenu);
+        }
+      }
+    });
+  }
+
   async function loadBookToc() {
     try {
       const res = await RD.api('/api/book/' + encodeURIComponent(UID));
@@ -2850,12 +3869,15 @@
   RD.ready(async () => {
     RD.night();
     applyTypographyPrefs();
+    zhViewPref = loadZhViewPref();
     try {
       data = await RD.api('/api/chapter/' + encodeURIComponent(UID) + '/' + encodeURIComponent(N));
     } catch (err) {
       RD.fail(RD.mount('wb-root'), err.message);
       return;
     }
+    zhLang = (data && data.language) || 'zh-Hans';
+    zhDoc = normalizeZhDoc(data && data.zh_hans);
     cachedToolKeys = new Set(Array.isArray(data && data.cached_tools) ? data.cached_tools : []);
     const cmap = data && data.chapter_map;
     const hasMap = Boolean(cmap && cmap.supported !== false && (cmap.sections || []).length);
@@ -2870,6 +3892,9 @@
       companionDoc = null;
     }
     renderShell();
+    renderZhTopCtrl();
+    renderZhProgressBar();
+    renderCompanionZhRefreshBanner();
     syncBlockLookup();
     mountCompanion();
     renderMapDrawer();
@@ -2880,5 +3905,11 @@
     updateScrollProgress();
     window.addEventListener('hashchange', () => jumpToHash(false));
     loadBookToc();
+    ensureArrivalHlConverted();
+    if (zhLang === 'foreign' || (zhDoc && zhDoc.running)) {
+      pollBookStatusOnce().then(() => {
+        if (zhBookStatus && zhBookStatus.running) startBookStatusPolling();
+      });
+    }
   });
 })();

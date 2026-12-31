@@ -135,6 +135,26 @@ QNetworkRequest makeJsonPostRequest(const QString &url, int timeoutMs, bool acce
     return req;
 }
 
+QString chapterStatusFromBookJob(const QVariantMap &bookStatus, int ch) {
+    const QVariant raw = bookStatus.value(QStringLiteral("chapters"));
+    const QString chStr = QString::number(ch);
+    if (raw.typeId() == QMetaType::QVariantMap) {
+        const QVariantMap m = raw.toMap();
+        const QVariant entry = m.value(chStr);
+        if (entry.typeId() == QMetaType::QVariantMap)
+            return entry.toMap().value(QStringLiteral("status")).toString().trimmed().toLower();
+        return entry.toString().trimmed().toLower();
+    }
+    if (raw.typeId() == QMetaType::QVariantList) {
+        for (const QVariant &v : raw.toList()) {
+            const QVariantMap entry = v.toMap();
+            if (entry.value(QStringLiteral("n")).toInt() == ch)
+                return entry.value(QStringLiteral("status")).toString().trimmed().toLower();
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 QVariantMap ReadingController::fallbackProfileMap() {
@@ -298,6 +318,7 @@ ReadingController::ReadingController(Backend *backend, QObject *parent)
 
     connect(m_backend, &Backend::workspaceChanged, this, &ReadingController::resetState);
     connect(m_backend, &Backend::openBookRequested, this, &ReadingController::openBook);
+    connect(m_backend, &Backend::readerZhViewChanged, this, &ReadingController::zhViewModeChanged);
     connect(m_backend, &Backend::libraryDataChanged, this, [this] {
         m_shelfDirty = true;
         m_catalogDirty = true;
@@ -309,9 +330,13 @@ ReadingController::ReadingController(Backend *backend, QObject *parent)
                 refreshShelf();
         }
     });
+
+    m_zhHansBookTimer.setInterval(1500);
+    connect(&m_zhHansBookTimer, &QTimer::timeout, this, &ReadingController::pollBookZhHansStatus);
 }
 
 ReadingController::~ReadingController() {
+    m_zhHansBookTimer.stop();
     abortAllInFlight();
 }
 
@@ -424,6 +449,23 @@ void ReadingController::abortAllInFlight() {
     m_toolRunning = false;
     m_toolElapsedSec = 0;
     m_streamingText.clear();
+
+    abortZhHansReply();
+    if (m_arrivalHlReply) {
+        m_arrivalHlReply->abort();
+        m_arrivalHlReply = nullptr;
+    }
+}
+
+void ReadingController::abortZhHansReply() {
+    if (m_zhHansReply) {
+        QNetworkReply *r = m_zhHansReply;
+        m_zhHansReply = nullptr;
+        r->abort();
+    }
+    m_zhHansRunning = false;
+    m_zhHansDoneReceived = false;
+    m_zhHansSseBuffer.clear();
 }
 
 void ReadingController::resetState() {
@@ -481,6 +523,24 @@ void ReadingController::resetState() {
     m_recordsLogs.clear();
     m_recordsSummary.clear();
 
+    m_zhHansBookTimer.stop();
+    m_zhHansBookRunning = false;
+    m_zhHansBookStatus.clear();
+    m_zhHansEstimate.clear();
+    m_zhHansEstimateLoading = false;
+    m_chapterLanguage = QStringLiteral("zh-Hans");
+    m_zhHans.clear();
+    m_zhHansRunning = false;
+    m_zhHansError.clear();
+    m_zhHansChunkDone = 0;
+    m_zhHansChunkTotal = 0;
+    m_zhHansChunkCount = 0;
+    m_zhHansSawZeroChunk = false;
+    m_zhHansDoneReceived = false;
+    m_zhHansSseBuffer.clear();
+    m_arrivalHlZh.clear();
+    m_arrivalHlZhSource.clear();
+
     emit shelfChanged();
     emit catalogChanged();
     emit bookChanged();
@@ -490,6 +550,11 @@ void ReadingController::resetState() {
     emit selectionChanged();
     emit toolResultChanged();
     emit recordsChanged();
+    emit zhHansChanged();
+    emit zhHansBookChanged();
+    emit zhHansEstimateChanged();
+    emit zhViewModeChanged();
+    emit arrivalHlZhChanged();
     emit stateChanged();
 }
 
@@ -587,6 +652,7 @@ void ReadingController::setArrival(const QVariantMap &arrival) {
         if (m_arrival.isEmpty())
             return;
         m_arrival.clear();
+        maybeConvertArrivalHl();
         emit arrivalChanged();
         return;
     }
@@ -614,6 +680,7 @@ void ReadingController::setArrival(const QVariantMap &arrival) {
         norm.insert(QStringLiteral("blockIds"), bids);
     }
     m_arrival = norm;
+    maybeConvertArrivalHl();
     emit arrivalChanged();
 }
 
@@ -621,6 +688,7 @@ void ReadingController::dismissArrival() {
     if (m_arrival.isEmpty() || m_arrival.value(QStringLiteral("dismissed")).toBool())
         return;
     m_arrival.insert(QStringLiteral("dismissed"), true);
+    maybeConvertArrivalHl();
     emit arrivalChanged();
 }
 
@@ -785,6 +853,14 @@ void ReadingController::openBook(const QString &uid, int chapterNum, const QVari
     const QString cleanUid = uid.trimmed();
     if (cleanUid.isEmpty())
         return;
+    m_zhHansBookTimer.stop();
+    m_zhHansBookRunning = false;
+    m_zhHansBookStatus.clear();
+    m_zhHansEstimate.clear();
+    m_zhHansEstimateLoading = false;
+    emit zhHansBookChanged();
+    emit zhHansEstimateChanged();
+
     m_selectedUid = cleanUid;
     m_viewMode = QStringLiteral("reader");
     setArrival(arrival);
@@ -798,8 +874,9 @@ void ReadingController::openBook(const QString &uid, int chapterNum, const QVari
                             base + QStringLiteral("/api/book/") + QString::fromUtf8(QUrl::toPercentEncoding(cleanUid)),
                             {}, 20000, [this, cleanUid, chapterNum, arrival](bool ok, int, const QVariantMap &data) {
                                 m_busy = false;
-                                if (!ok) {
-                                    m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
+                                if (!ok || m_selectedUid != cleanUid) {
+                                    if (!ok)
+                                        m_backend->showToast(data.value(QStringLiteral("error")).toString(), true);
                                     emit stateChanged();
                                     return;
                                 }
@@ -813,6 +890,7 @@ void ReadingController::openBook(const QString &uid, int chapterNum, const QVari
                                     target = 1;
                                 setArrival(arrival);
                                 selectChapter(target);
+                                pollBookZhHansStatus();
                                 emit stateChanged();
                             });
     });
@@ -936,11 +1014,24 @@ void ReadingController::selectChapter(int chapterNum) {
     m_toolError.clear();
     m_streamingText.clear();
 
+    m_chapterLanguage = QStringLiteral("zh-Hans");
+    m_zhHans.clear();
+    m_zhHansError.clear();
+    m_zhHansChunkDone = 0;
+    m_zhHansChunkTotal = 0;
+    m_zhHansChunkCount = 0;
+    m_zhHansSawZeroChunk = false;
+    m_arrivalHlZh.clear();
+    m_arrivalHlZhSource.clear();
+
     updateChapterUrl();
     fetchChapterMeta(m_selectedUid, chapterNum);
     emit assistNotesChanged();
     emit selectionChanged();
     emit toolResultChanged();
+    emit zhHansChanged();
+    emit zhViewModeChanged();
+    emit arrivalHlZhChanged();
     emit chapterChanged();
 }
 
@@ -1045,6 +1136,15 @@ void ReadingController::fetchChapterMeta(const QString &uid, int chapterNum) {
                                 m_chapterFootnotes = data.value(QStringLiteral("footnotes")).toMap();
                                 m_chapterMapTerms = m_chapterMap.value(QStringLiteral("terms")).toList();
                                 m_readingProfile = data.value(QStringLiteral("reading_profile")).toMap();
+
+                                const QString lang = data.value(QStringLiteral("language")).toString().trimmed();
+                                m_chapterLanguage = lang.isEmpty() ? QStringLiteral("zh-Hans") : lang;
+                                if (!m_zhHansRunning) {
+                                    m_zhHans = data.value(QStringLiteral("zh_hans")).toMap();
+                                    m_zhHansError.clear();
+                                }
+                                maybeConvertArrivalHl();
+
                                 rebuildChapterDerived();
                                 for (const QVariant &pt : m_postTools) {
                                     const QString key = pt.toMap().value(QStringLiteral("key")).toString();
@@ -1063,6 +1163,8 @@ void ReadingController::fetchChapterMeta(const QString &uid, int chapterNum) {
 
                                 emit assistNotesChanged();
                                 emit switchesChanged();
+                                emit zhHansChanged();
+                                emit zhViewModeChanged();
                                 emit chapterChanged();
                             });
 
@@ -2534,4 +2636,664 @@ void ReadingController::cancelChapterMap() {
     }
     m_backend->showToast(QStringLiteral("已取消生成知识地图"));
     emit chapterChanged();
+}
+
+QString ReadingController::zhHansStatus() const {
+    if (m_zhHansRunning)
+        return QStringLiteral("running");
+    const QString st = m_zhHans.value(QStringLiteral("status")).toString().trimmed();
+    return st.isEmpty() ? QStringLiteral("none") : st;
+}
+
+QString ReadingController::zhHansMethod() const {
+    return m_zhHans.value(QStringLiteral("method")).toString().trimmed();
+}
+
+QString ReadingController::zhHansTitle() const {
+    return m_zhHans.value(QStringLiteral("title")).toString().trimmed();
+}
+
+bool ReadingController::zhHansRunning() const {
+    return m_zhHansRunning || m_zhHans.value(QStringLiteral("running")).toBool();
+}
+
+int ReadingController::zhHansDoneBlocks() const {
+    if (m_zhHans.contains(QStringLiteral("done_blocks")))
+        return m_zhHans.value(QStringLiteral("done_blocks")).toInt();
+    return m_zhHans.value(QStringLiteral("blocks")).toMap().size();
+}
+
+int ReadingController::zhHansTotalBlocks() const {
+    return m_zhHans.value(QStringLiteral("total_blocks")).toInt();
+}
+
+QString ReadingController::zhHansProgressText() const {
+    if (m_zhHansRunning) {
+        const int done = zhHansDoneBlocks();
+        const int total = zhHansTotalBlocks();
+        if (m_zhHansChunkTotal > 0 && total > 0) {
+            return QStringLiteral("翻译中 %1/%2 批 · %3/%4 段")
+                .arg(m_zhHansChunkDone)
+                .arg(m_zhHansChunkTotal)
+                .arg(done)
+                .arg(total);
+        }
+        if (m_zhHansChunkTotal > 0)
+            return QStringLiteral("翻译中 %1/%2 批").arg(m_zhHansChunkDone).arg(m_zhHansChunkTotal);
+        if (total > 0)
+            return QStringLiteral("翻译中 %1/%2 段").arg(done).arg(total);
+        return QStringLiteral("正在准备翻译…");
+    }
+    if (m_zhHansBookRunning) {
+        const int doneCh = m_zhHansBookStatus.value(QStringLiteral("done_chapters")).toInt();
+        const int totalCh = m_zhHansBookStatus.value(QStringLiteral("total_chapters")).toInt();
+        const int curCh = m_zhHansBookStatus.value(QStringLiteral("current_chapter")).toInt();
+        const int curDone = m_zhHansBookStatus.value(QStringLiteral("current_done_blocks")).toInt();
+        const int curTotal = m_zhHansBookStatus.value(QStringLiteral("current_total_blocks")).toInt();
+        QString msg = totalCh > 0 ? QStringLiteral("全书翻译 %1/%2 章").arg(doneCh).arg(totalCh)
+                                  : QStringLiteral("全书翻译中");
+        if (curCh > 0)
+            msg += QStringLiteral(" · 当前第 %1 章").arg(curCh);
+        if (curTotal > 0)
+            msg += QStringLiteral("（%1/%2 段）").arg(curDone).arg(curTotal);
+        return msg;
+    }
+    return {};
+}
+
+QString ReadingController::zhViewMode() const {
+    return m_backend ? m_backend->readerZhView() : QStringLiteral("zh");
+}
+
+bool ReadingController::hasUsableZhContent() const {
+    if (!m_zhHans.value(QStringLiteral("blocks")).toMap().isEmpty())
+        return true;
+    const QString st = m_zhHans.value(QStringLiteral("status")).toString().trimmed();
+    return st == QLatin1String("ready") || st == QLatin1String("partial");
+}
+
+QString ReadingController::effectiveZhViewMode() const {
+    return hasUsableZhContent() ? zhViewMode() : QStringLiteral("orig");
+}
+
+void ReadingController::setZhViewMode(const QString &mode) {
+    if (m_backend)
+        m_backend->setReaderZhView(mode);
+}
+
+QVariantMap ReadingController::zhBlockFor(const QString &blockId) const {
+    const QString id = blockId.trimmed();
+    if (id.isEmpty())
+        return {};
+    return m_zhHans.value(QStringLiteral("blocks")).toMap().value(id).toMap();
+}
+
+bool ReadingController::hasZhBlock(const QString &blockId) const {
+    const QVariantMap blk = zhBlockFor(blockId);
+    if (blk.isEmpty())
+        return false;
+    const QString st = blk.value(QStringLiteral("status")).toString().trimmed();
+    if (st == QLatin1String("refused") || st == QLatin1String("failed"))
+        return false;
+    if (!blk.value(QStringLiteral("text")).toString().isEmpty())
+        return true;
+    if (!blk.value(QStringLiteral("items")).toList().isEmpty())
+        return true;
+    return !blk.value(QStringLiteral("head")).toList().isEmpty()
+           || !blk.value(QStringLiteral("rows")).toList().isEmpty();
+}
+
+void ReadingController::syncChapterZhHansSummaryToToc(int ch) {
+    const QString st = zhHansStatus();
+    const bool hasZh = hasUsableZhContent();
+    const QString ztitle = zhHansTitle();
+    bool changed = false;
+    for (int i = 0; i < m_chapters.size(); ++i) {
+        QVariantMap entry = m_chapters.at(i).toMap();
+        if (entry.value(QStringLiteral("n")).toInt() == ch) {
+            if (entry.value(QStringLiteral("has_zh_hans")).toBool() != hasZh) {
+                entry.insert(QStringLiteral("has_zh_hans"), hasZh);
+                changed = true;
+            }
+            if (entry.value(QStringLiteral("zh_hans_status")).toString() != st) {
+                entry.insert(QStringLiteral("zh_hans_status"), st);
+                changed = true;
+            }
+            if (!ztitle.isEmpty() && entry.value(QStringLiteral("zh_title")).toString() != ztitle) {
+                entry.insert(QStringLiteral("zh_title"), ztitle);
+                changed = true;
+            }
+            if (changed)
+                m_chapters[i] = entry;
+            break;
+        }
+    }
+    if (changed)
+        emit bookChanged();
+}
+
+void ReadingController::handleZhHansSseEvent(const QString &uid, int ch, const QString &evName,
+                                             const QVariantMap &payload) {
+    if (m_selectedUid != uid || m_selectedChapterNum != ch)
+        return;
+
+    if (evName == QLatin1String("start")) {
+        const int tc = payload.contains(QStringLiteral("total_chunks"))
+                           ? payload.value(QStringLiteral("total_chunks")).toInt()
+                           : payload.value(QStringLiteral("total_batches")).toInt();
+        if (tc > 0)
+            m_zhHansChunkTotal = tc;
+        if (payload.contains(QStringLiteral("total_blocks")))
+            m_zhHans.insert(QStringLiteral("total_blocks"), payload.value(QStringLiteral("total_blocks")));
+        m_zhHans.insert(QStringLiteral("status"), QStringLiteral("running"));
+        m_zhHans.insert(QStringLiteral("running"), true);
+        m_zhHans.insert(QStringLiteral("method"), QStringLiteral("llm"));
+        emit zhHansChanged();
+        return;
+    }
+
+    if (evName == QLatin1String("chunk_done")) {
+        const int tc = payload.contains(QStringLiteral("total_chunks"))
+                           ? payload.value(QStringLiteral("total_chunks")).toInt()
+                           : payload.value(QStringLiteral("total_batches")).toInt();
+        if (tc > 0)
+            m_zhHansChunkTotal = tc;
+        ++m_zhHansChunkCount;
+        const bool hasIdx = payload.contains(QStringLiteral("chunk_index"))
+                            || payload.contains(QStringLiteral("batch_index"));
+        if (hasIdx) {
+            const int ci = payload.contains(QStringLiteral("chunk_index"))
+                               ? payload.value(QStringLiteral("chunk_index")).toInt()
+                               : payload.value(QStringLiteral("batch_index")).toInt();
+            if (ci == 0)
+                m_zhHansSawZeroChunk = true;
+            const int normalized = m_zhHansSawZeroChunk ? (ci + 1) : qMax(ci, m_zhHansChunkCount);
+            m_zhHansChunkDone = m_zhHansChunkTotal > 0 ? qMin(m_zhHansChunkTotal, normalized) : normalized;
+        } else {
+            m_zhHansChunkDone = m_zhHansChunkTotal > 0 ? qMin(m_zhHansChunkTotal, m_zhHansChunkCount)
+                                                       : m_zhHansChunkCount;
+        }
+
+        QVariantMap mergedBlocks = m_zhHans.value(QStringLiteral("blocks")).toMap();
+        const QVariantMap deltaBlocks = payload.value(QStringLiteral("blocks")).toMap();
+        for (auto it = deltaBlocks.constBegin(); it != deltaBlocks.constEnd(); ++it)
+            mergedBlocks.insert(it.key(), it.value());
+        m_zhHans.insert(QStringLiteral("blocks"), mergedBlocks);
+
+        if (payload.contains(QStringLiteral("done_blocks")))
+            m_zhHans.insert(QStringLiteral("done_blocks"), payload.value(QStringLiteral("done_blocks")));
+        else
+            m_zhHans.insert(QStringLiteral("done_blocks"), mergedBlocks.size());
+
+        if (payload.contains(QStringLiteral("total_blocks")))
+            m_zhHans.insert(QStringLiteral("total_blocks"), payload.value(QStringLiteral("total_blocks")));
+        const QString title = payload.value(QStringLiteral("title")).toString().trimmed();
+        if (!title.isEmpty())
+            m_zhHans.insert(QStringLiteral("title"), title);
+        if (payload.contains(QStringLiteral("refused_blocks")))
+            m_zhHans.insert(QStringLiteral("refused_blocks"), payload.value(QStringLiteral("refused_blocks")));
+        if (payload.contains(QStringLiteral("failed_blocks")))
+            m_zhHans.insert(QStringLiteral("failed_blocks"), payload.value(QStringLiteral("failed_blocks")));
+        m_zhHans.insert(QStringLiteral("running"), true);
+        m_zhHans.insert(QStringLiteral("method"), QStringLiteral("llm"));
+        emit zhHansChanged();
+        emit zhViewModeChanged();
+        return;
+    }
+
+    if (evName == QLatin1String("done")) {
+        m_zhHansDoneReceived = true;
+        m_zhHansRunning = false;
+        m_zhHansError.clear();
+        QVariantMap doc = payload.contains(QStringLiteral("zh_hans"))
+                              ? payload.value(QStringLiteral("zh_hans")).toMap()
+                              : payload;
+        doc.insert(QStringLiteral("running"), false);
+        if (!doc.contains(QStringLiteral("status")))
+            doc.insert(QStringLiteral("status"), QStringLiteral("ready"));
+        m_zhHans = doc;
+        m_shelfDirty = true;
+        m_catalogDirty = true;
+        syncChapterZhHansSummaryToToc(ch);
+        emit zhHansChanged();
+        emit zhViewModeChanged();
+        m_backend->showToast(QStringLiteral("本章简体翻译已完成"));
+        return;
+    }
+
+    if (evName == QLatin1String("error")) {
+        m_zhHansDoneReceived = true;
+        m_zhHansRunning = false;
+        const QString msg = payload.value(QStringLiteral("error")).toString().trimmed();
+        m_zhHansError = msg.isEmpty() ? QStringLiteral("翻译失败，请稍后重试") : msg;
+        m_zhHans.insert(QStringLiteral("running"), false);
+        m_backend->showToast(m_zhHansError, true);
+        emit zhHansChanged();
+        emit zhViewModeChanged();
+    }
+}
+
+void ReadingController::convertChapterZhHans(const QString &mode, bool force) {
+    if (m_selectedUid.isEmpty() || m_selectedChapterNum <= 0)
+        return;
+    const QString m = mode.trimmed().toLower().isEmpty() ? QStringLiteral("auto") : mode.trimmed().toLower();
+    if (m == QLatin1String("opencc") || (m == QLatin1String("auto") && m_chapterLanguage == QLatin1String("zh-Hant"))) {
+        startBookZhHans(QStringLiteral("opencc"), force);
+        return;
+    }
+
+    const QString uid = m_selectedUid;
+    const int ch = m_selectedChapterNum;
+    abortZhHansReply();
+
+    m_zhHansRunning = true;
+    m_zhHansError.clear();
+    m_zhHansChunkDone = 0;
+    m_zhHansChunkTotal = 0;
+    m_zhHansChunkCount = 0;
+    m_zhHansSawZeroChunk = false;
+    m_zhHansDoneReceived = false;
+    m_zhHansSseBuffer.clear();
+
+    if (force) {
+        m_zhHans = QVariantMap{
+            {QStringLiteral("status"), QStringLiteral("running")},
+            {QStringLiteral("method"), QStringLiteral("llm")},
+            {QStringLiteral("running"), true},
+            {QStringLiteral("blocks"), QVariantMap{}},
+            {QStringLiteral("done_blocks"), 0},
+        };
+    } else {
+        m_zhHans.insert(QStringLiteral("status"), QStringLiteral("running"));
+        m_zhHans.insert(QStringLiteral("method"), QStringLiteral("llm"));
+        m_zhHans.insert(QStringLiteral("running"), true);
+    }
+    emit zhHansChanged();
+    emit zhViewModeChanged();
+
+    QVariantMap body{
+        {QStringLiteral("mode"), QStringLiteral("llm")},
+        {QStringLiteral("force"), force},
+        {QStringLiteral("stream"), true},
+    };
+    const QString model = m_backend->readerModel().trimmed();
+    if (!model.isEmpty())
+        body.insert(QStringLiteral("model"), model);
+
+    withBase([this, uid, ch, body](const QString &base) {
+        if (!m_zhHansRunning || m_selectedUid != uid || m_selectedChapterNum != ch)
+            return;
+        const QString url = QStringLiteral("%1/api/chapter/%2/%3/zh-hans")
+                                .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)))
+                                .arg(ch);
+        QNetworkReply *reply = m_backend->networkManager()->post(
+            makeJsonPostRequest(url, 300000, true),
+            QJsonDocument::fromVariant(body).toJson(QJsonDocument::Compact));
+        m_zhHansReply = reply;
+
+        connect(reply, &QNetworkReply::readyRead, this, [this, uid, ch, reply] {
+            if (m_zhHansReply != reply || m_zhHansDoneReceived || m_selectedUid != uid || m_selectedChapterNum != ch)
+                return;
+            const QString ctype = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+            if (!ctype.contains(QStringLiteral("text/event-stream")))
+                return;
+            if (reply->isOpen())
+                m_zhHansSseBuffer.append(reply->readAll());
+            const QVariantList events = extractReadingSseEvents(m_zhHansSseBuffer);
+            for (const QVariant &ev : events) {
+                const QVariantMap em = ev.toMap();
+                handleZhHansSseEvent(uid, ch, em.value(QStringLiteral("event")).toString(),
+                                     em.value(QStringLiteral("data")).toMap());
+                if (m_zhHansDoneReceived)
+                    break;
+            }
+        });
+
+        connect(reply, &QNetworkReply::finished, this, [this, uid, ch, reply] {
+            const bool active = (m_zhHansReply == reply);
+            if (active)
+                m_zhHansReply = nullptr;
+            const QNetworkReply::NetworkError netErr = reply->error();
+            const QString errStr = reply->errorString();
+            const QString ctype = reply->header(QNetworkRequest::ContentTypeHeader).toString().toLower();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray tail = reply->isOpen() ? reply->readAll() : QByteArray{};
+            reply->deleteLater();
+
+            if (!active || m_selectedUid != uid || m_selectedChapterNum != ch || m_zhHansDoneReceived)
+                return;
+
+            if (netErr == QNetworkReply::OperationCanceledError) {
+                m_zhHansRunning = false;
+                m_zhHans.insert(QStringLiteral("running"), false);
+                if (m_zhHans.value(QStringLiteral("status")).toString() == QLatin1String("running")) {
+                    m_zhHans.insert(QStringLiteral("status"),
+                                    m_zhHans.value(QStringLiteral("blocks")).toMap().isEmpty()
+                                        ? QStringLiteral("none")
+                                        : QStringLiteral("partial"));
+                }
+                emit zhHansChanged();
+                emit zhViewModeChanged();
+                return;
+            }
+
+            if (ctype.contains(QStringLiteral("text/event-stream"))) {
+                m_zhHansSseBuffer.append(tail);
+                const QVariantList events = extractReadingSseEvents(m_zhHansSseBuffer);
+                for (const QVariant &ev : events) {
+                    const QVariantMap em = ev.toMap();
+                    handleZhHansSseEvent(uid, ch, em.value(QStringLiteral("event")).toString(),
+                                         em.value(QStringLiteral("data")).toMap());
+                    if (m_zhHansDoneReceived)
+                        return;
+                }
+                m_zhHansRunning = false;
+                m_zhHans.insert(QStringLiteral("running"), false);
+                if (netErr != QNetworkReply::NoError || status >= 400) {
+                    m_zhHansError = errStr.isEmpty() ? QStringLiteral("翻译失败，请稍后重试") : errStr;
+                    m_backend->showToast(m_zhHansError, true);
+                } else if (m_zhHans.value(QStringLiteral("status")).toString() == QLatin1String("running")) {
+                    m_zhHans.insert(QStringLiteral("status"),
+                                    m_zhHans.value(QStringLiteral("blocks")).toMap().isEmpty()
+                                        ? QStringLiteral("none")
+                                        : QStringLiteral("partial"));
+                }
+                emit zhHansChanged();
+                emit zhViewModeChanged();
+                return;
+            }
+
+            const QJsonDocument doc = QJsonDocument::fromJson(tail);
+            const QVariantMap data = doc.isObject() ? doc.object().toVariantMap() : QVariantMap{};
+            m_zhHansRunning = false;
+            if (netErr != QNetworkReply::NoError || status >= 400) {
+                const QString msg = data.value(QStringLiteral("error")).toString().trimmed();
+                m_zhHansError = msg.isEmpty() ? (errStr.isEmpty() ? QStringLiteral("翻译失败，请稍后重试") : errStr) : msg;
+                m_zhHans.insert(QStringLiteral("running"), false);
+                if (m_zhHans.value(QStringLiteral("status")).toString() == QLatin1String("running")) {
+                    m_zhHans.insert(QStringLiteral("status"),
+                                    m_zhHans.value(QStringLiteral("blocks")).toMap().isEmpty()
+                                        ? QStringLiteral("none")
+                                        : QStringLiteral("partial"));
+                }
+                m_backend->showToast(m_zhHansError, true);
+            } else {
+                QVariantMap zhDoc = data.contains(QStringLiteral("zh_hans"))
+                                        ? data.value(QStringLiteral("zh_hans")).toMap()
+                                        : data;
+                zhDoc.insert(QStringLiteral("running"), false);
+                m_zhHans = zhDoc;
+                m_zhHansError.clear();
+                m_shelfDirty = true;
+                m_catalogDirty = true;
+                syncChapterZhHansSummaryToToc(ch);
+            }
+            emit zhHansChanged();
+            emit zhViewModeChanged();
+        });
+    });
+}
+
+void ReadingController::cancelChapterZhHans() {
+    if (m_selectedUid.isEmpty() || m_selectedChapterNum <= 0)
+        return;
+    const QString uid = m_selectedUid;
+    const int ch = m_selectedChapterNum;
+    abortZhHansReply();
+    m_zhHans.insert(QStringLiteral("running"), false);
+    if (m_zhHans.value(QStringLiteral("status")).toString() == QLatin1String("running")) {
+        m_zhHans.insert(QStringLiteral("status"),
+                        m_zhHans.value(QStringLiteral("blocks")).toMap().isEmpty()
+                            ? QStringLiteral("none")
+                            : QStringLiteral("partial"));
+    }
+    emit zhHansChanged();
+    emit zhViewModeChanged();
+
+    withBase([this, uid, ch](const QString &base) {
+        const QString url = QStringLiteral("%1/api/chapter/%2/%3/zh-hans")
+                                .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)))
+                                .arg(ch);
+        m_backend->httpJson(QStringLiteral("DELETE"), url, {}, 10000,
+                            [this](bool ok, int, const QVariantMap &) {
+                                if (ok)
+                                    m_backend->showToast(QStringLiteral("已取消本章翻译"));
+                            });
+    });
+}
+
+void ReadingController::fetchBookZhHansEstimate() {
+    if (m_selectedUid.isEmpty())
+        return;
+    const QString uid = m_selectedUid;
+    m_zhHansEstimateLoading = true;
+    emit zhHansEstimateChanged();
+
+    withBase([this, uid](const QString &base) {
+        const QString url = QStringLiteral("%1/api/book/%2/zh-hans/estimate")
+                                .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)));
+        m_backend->httpJson(QStringLiteral("GET"), url, {}, 15000,
+                            [this, uid](bool ok, int, const QVariantMap &data) {
+                                if (m_selectedUid != uid)
+                                    return;
+                                m_zhHansEstimateLoading = false;
+                                if (!ok) {
+                                    const QString msg = data.value(QStringLiteral("error")).toString().trimmed();
+                                    m_backend->showToast(msg.isEmpty() ? QStringLiteral("预估翻译工作量失败") : msg, true);
+                                    emit zhHansEstimateChanged();
+                                    return;
+                                }
+                                m_zhHansEstimate = data;
+                                emit zhHansEstimateChanged();
+                                emit zhHansEstimateReady(data);
+                            });
+    });
+}
+
+void ReadingController::refreshBookMetaOnly(const QString &uid) {
+    if (uid.isEmpty())
+        return;
+    withBase([this, uid](const QString &base) {
+        const QString url = QStringLiteral("%1/api/book/%2").arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)));
+        m_backend->httpJson(QStringLiteral("GET"), url, {}, 20000,
+                            [this, uid](bool ok, int, const QVariantMap &data) {
+                                if (!ok || m_selectedUid != uid)
+                                    return;
+                                m_currentBook = data.value(QStringLiteral("book")).toMap();
+                                m_chapters = data.value(QStringLiteral("chapters")).toList();
+                                emit bookChanged();
+                            });
+    });
+}
+
+void ReadingController::startBookZhHans(const QString &mode, bool force) {
+    if (m_selectedUid.isEmpty())
+        return;
+    const QString uid = m_selectedUid;
+    const QString m = mode.trimmed().toLower().isEmpty() ? QStringLiteral("auto") : mode.trimmed().toLower();
+    QVariantMap body{
+        {QStringLiteral("mode"), m},
+        {QStringLiteral("force"), force},
+    };
+    const QString model = m_backend->readerModel().trimmed();
+    if (!model.isEmpty())
+        body.insert(QStringLiteral("model"), model);
+
+    withBase([this, uid, m, body](const QString &base) {
+        const QString url = QStringLiteral("%1/api/book/%2/zh-hans")
+                                .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)));
+        m_backend->httpJson(QStringLiteral("POST"), url, body, 180000,
+                            [this, uid, m](bool ok, int status, const QVariantMap &data) {
+                                if (m_selectedUid != uid)
+                                    return;
+                                if (!ok) {
+                                    const QString msg = data.value(QStringLiteral("error")).toString().trimmed();
+                                    m_backend->showToast(msg.isEmpty() ? QStringLiteral("全书简体转换失败") : msg, true);
+                                    return;
+                                }
+                                m_shelfDirty = true;
+                                m_catalogDirty = true;
+                                m_zhHansBookStatus = data;
+                                const bool isAsync = (status == 202 || data.value(QStringLiteral("async")).toBool());
+                                if (isAsync) {
+                                    m_zhHansBookRunning = true;
+                                    if (!m_zhHansBookTimer.isActive())
+                                        m_zhHansBookTimer.start();
+                                    emit zhHansBookChanged();
+                                    emit zhHansChanged();
+                                    m_backend->showToast(QStringLiteral("已启动全书后台翻译"));
+                                } else {
+                                    m_zhHansBookRunning = false;
+                                    m_zhHansBookTimer.stop();
+                                    emit zhHansBookChanged();
+                                    refreshBookMetaOnly(uid);
+                                    if (m_selectedChapterNum > 0)
+                                        fetchChapterMeta(uid, m_selectedChapterNum);
+                                    m_backend->showToast(m == QLatin1String("opencc")
+                                                             ? QStringLiteral("全书繁转简已完成")
+                                                             : QStringLiteral("全书简体转换已完成"));
+                                }
+                            });
+    });
+}
+
+void ReadingController::pollBookZhHansStatus() {
+    if (m_selectedUid.isEmpty()) {
+        m_zhHansBookTimer.stop();
+        return;
+    }
+    const QString uid = m_selectedUid;
+    withBase([this, uid](const QString &base) {
+        const QString url = QStringLiteral("%1/api/book/%2/zh-hans/status")
+                                .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)));
+        m_backend->httpJson(QStringLiteral("GET"), url, {}, 10000,
+                            [this, uid](bool ok, int, const QVariantMap &data) {
+                                if (!ok || m_selectedUid != uid)
+                                    return;
+                                const int prevDone = m_zhHansBookStatus.value(QStringLiteral("done_chapters")).toInt();
+                                const int newDone = data.value(QStringLiteral("done_chapters")).toInt();
+                                const QString prevChSt = chapterStatusFromBookJob(m_zhHansBookStatus, m_selectedChapterNum);
+                                const QString newChSt = chapterStatusFromBookJob(data, m_selectedChapterNum);
+                                const bool wasRunning = m_zhHansBookRunning;
+
+                                m_zhHansBookStatus = data;
+                                const QString st = data.value(QStringLiteral("status")).toString().trimmed().toLower();
+                                const bool running = (st == QLatin1String("running")
+                                                      || st == QLatin1String("queued")
+                                                      || st == QLatin1String("pending")
+                                                      || data.value(QStringLiteral("running")).toBool());
+
+                                const bool chNewlyReady = (newChSt != prevChSt
+                                                           && (newChSt == QLatin1String("ready")
+                                                               || newChSt == QLatin1String("partial")));
+                                if (newDone != prevDone || chNewlyReady) {
+                                    m_shelfDirty = true;
+                                    m_catalogDirty = true;
+                                    refreshBookMetaOnly(uid);
+                                    if (m_selectedChapterNum > 0 && (chNewlyReady || !m_zhHansRunning))
+                                        fetchChapterMeta(uid, m_selectedChapterNum);
+                                }
+
+                                if (running) {
+                                    m_zhHansBookRunning = true;
+                                    if (!m_zhHansBookTimer.isActive())
+                                        m_zhHansBookTimer.start();
+                                } else {
+                                    m_zhHansBookRunning = false;
+                                    m_zhHansBookTimer.stop();
+                                    if (wasRunning) {
+                                        m_shelfDirty = true;
+                                        m_catalogDirty = true;
+                                        refreshBookMetaOnly(uid);
+                                        if (m_selectedChapterNum > 0 && !m_zhHansRunning)
+                                            fetchChapterMeta(uid, m_selectedChapterNum);
+                                    }
+                                }
+                                emit zhHansBookChanged();
+                                emit zhHansChanged();
+                            });
+    });
+}
+
+void ReadingController::cancelBookZhHans() {
+    if (m_selectedUid.isEmpty())
+        return;
+    const QString uid = m_selectedUid;
+    m_zhHansBookTimer.stop();
+    m_zhHansBookRunning = false;
+    emit zhHansBookChanged();
+    emit zhHansChanged();
+
+    withBase([this, uid](const QString &base) {
+        const QString url = QStringLiteral("%1/api/book/%2/zh-hans")
+                                .arg(base, QString::fromUtf8(QUrl::toPercentEncoding(uid)));
+        m_backend->httpJson(QStringLiteral("DELETE"), url, {}, 10000,
+                            [this, uid](bool ok, int, const QVariantMap &) {
+                                if (ok && m_selectedUid == uid)
+                                    m_backend->showToast(QStringLiteral("已取消全书翻译"));
+                            });
+    });
+}
+
+void ReadingController::maybeConvertArrivalHl() {
+    const bool dismissed = m_arrival.value(QStringLiteral("dismissed")).toBool();
+    const QString hl = m_arrival.value(QStringLiteral("hl")).toString().trimmed();
+    if (dismissed || hl.isEmpty() || m_chapterLanguage != QLatin1String("zh-Hant")) {
+        if (m_arrivalHlReply) {
+            QNetworkReply *r = m_arrivalHlReply;
+            m_arrivalHlReply = nullptr;
+            r->abort();
+        }
+        if (!m_arrivalHlZh.isEmpty() || !m_arrivalHlZhSource.isEmpty()) {
+            m_arrivalHlZh.clear();
+            m_arrivalHlZhSource.clear();
+            emit arrivalHlZhChanged();
+        }
+        return;
+    }
+    if (m_arrivalHlZhSource == hl)
+        return;
+
+    if (m_arrivalHlReply) {
+        QNetworkReply *r = m_arrivalHlReply;
+        m_arrivalHlReply = nullptr;
+        r->abort();
+    }
+    m_arrivalHlZhSource = hl;
+    m_arrivalHlZh.clear();
+    emit arrivalHlZhChanged();
+
+    withBase([this, hl](const QString &base) {
+        if (m_arrivalHlZhSource != hl)
+            return;
+        const QString url = base + QStringLiteral("/api/zh-hans/text");
+        const QVariantMap body{{QStringLiteral("text"), hl}};
+        QNetworkReply *reply = m_backend->networkManager()->post(
+            makeJsonPostRequest(url, 10000),
+            QJsonDocument::fromVariant(body).toJson(QJsonDocument::Compact));
+        m_arrivalHlReply = reply;
+
+        connect(reply, &QNetworkReply::finished, this, [this, hl, reply] {
+            const bool active = (m_arrivalHlReply == reply);
+            if (active)
+                m_arrivalHlReply = nullptr;
+            const QNetworkReply::NetworkError netErr = reply->error();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray raw = reply->isOpen() ? reply->readAll() : QByteArray{};
+            reply->deleteLater();
+
+            if (!active || netErr != QNetworkReply::NoError || status < 200 || status >= 300)
+                return;
+            if (m_arrivalHlZhSource != hl)
+                return;
+            const QJsonDocument doc = QJsonDocument::fromJson(raw);
+            if (!doc.isObject())
+                return;
+            const QString converted = doc.object().value(QStringLiteral("text")).toString().trimmed();
+            if (m_arrivalHlZh != converted) {
+                m_arrivalHlZh = converted;
+                emit arrivalHlZhChanged();
+            }
+        });
+    });
 }

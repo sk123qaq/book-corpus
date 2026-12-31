@@ -51,6 +51,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool readerInlineMarks READ readerInlineMarks WRITE setReaderInlineMarks NOTIFY readerPrefsChanged)
     Q_PROPERTY(QString readerEffort READ readerEffort WRITE setReaderEffort NOTIFY readerPrefsChanged)
     Q_PROPERTY(QString readerModel READ readerModel WRITE setReaderModel NOTIFY readerPrefsChanged)
+    Q_PROPERTY(QString readerZhView READ readerZhView WRITE setReaderZhView NOTIFY readerZhViewChanged)
     Q_PROPERTY(QVariantList readerFontOptions READ readerFontOptions CONSTANT)
 
 public:
@@ -92,6 +93,7 @@ public:
     bool readerInlineMarks() const { return m_readerInlineMarks; }
     QString readerEffort() const { return m_readerEffort; }
     QString readerModel() const { return m_readerModel; }
+    QString readerZhView() const { return m_readerZhView; }
     QVariantList readerFontOptions() const { return m_readerFontOptions; }
 
     void setActiveTab(const QString &tab);
@@ -105,6 +107,7 @@ public:
     void setReaderInlineMarks(bool enabled);
     void setReaderEffort(const QString &effort);
     void setReaderModel(const QString &model);
+    void setReaderZhView(const QString &mode);
 
     Q_INVOKABLE QString readerProfileOverride(const QString &uid) const;
     Q_INVOKABLE void setReaderProfileOverride(const QString &uid, const QString &readType);
@@ -165,6 +168,7 @@ signals:
     void booksImportedToInbox(int acceptedCount);
     void libraryDataChanged();
     void readerPrefsChanged();
+    void readerZhViewChanged();
 
 private slots:
     void onGatewayStdout();
@@ -224,5 +228,6 @@ private:
     bool m_readerInlineMarks = true;
     QString m_readerEffort = QStringLiteral("low");
     QString m_readerModel;
+    QString m_readerZhView = QStringLiteral("zh");
     QVariantMap m_readerProfileOverrides;
 };
