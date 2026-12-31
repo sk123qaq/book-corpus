@@ -558,6 +558,7 @@ def test_assist_prompts_include_zh_hans_rule():
         assert ZH_HANS_OUTPUT_RULE in msgs[0]["content"], action
 
 
+@pytest.mark.skipif(not zh_hans.opencc_available(), reason="opencc CLI not installed")
 def test_service_prefers_zh_hans_and_maps_old_companion(tmp_path):
     root = _make_workspace(tmp_path)
     _write_book(
@@ -670,10 +671,13 @@ def test_http_zh_hans_routes_opencc_llm_and_sse(tmp_path):
     service = ReadingService(str(root), client=_MockLLMClient(handler))
     base, cleanup = _start_inproc_server(service)
     try:
-        # 短文本 OpenCC 接口
+        # 短文本 OpenCC 接口（缺 opencc 时优雅原样返回）
         st, body, _ = _http_req(base, "/api/zh-hans/text", method="POST", body={"text": "網際網路與記憶體"})
         assert st == 200
-        assert json.loads(body)["text"] == "互联网与内存"
+        if zh_hans.opencc_available():
+            assert json.loads(body)["text"] == "互联网与内存"
+        else:
+            assert json.loads(body)["text"] == "網際網路與記憶體"
 
         # 整书预估（繁体 -> opencc）
         st, body, _ = _http_req(base, "/api/book/B8030/zh-hans/estimate")
@@ -684,26 +688,27 @@ def test_http_zh_hans_routes_opencc_llm_and_sse(tmp_path):
         assert est["total_chapters"] == 2
         assert est["pending_chapters"] == 2
 
-        # 整书 OpenCC 同步返回 200
-        st, body, _ = _http_req(base, "/api/book/B8030/zh-hans", method="POST", body={"mode": "auto"})
-        assert st == 200
-        book_res = json.loads(body)
-        assert book_res["status"] == "ready"
-        assert book_res["converted_chapters"] == 2
-        assert "软件" in book_res["zh_title"]
+        if zh_hans.opencc_available():
+            # 整书 OpenCC 同步返回 200
+            st, body, _ = _http_req(base, "/api/book/B8030/zh-hans", method="POST", body={"mode": "auto"})
+            assert st == 200
+            book_res = json.loads(body)
+            assert book_res["status"] == "ready"
+            assert book_res["converted_chapters"] == 2
+            assert "软件" in book_res["zh_title"]
 
-        # 书页与书架应带 zh_hans_summary / zh_title
-        st, body, _ = _http_req(base, "/api/book/B8030")
-        assert st == 200
-        bk = json.loads(body)
-        assert bk["book"]["zh_hans_summary"]["status"] == "ready"
-        assert bk["chapters"][0]["has_zh_hans"] is True
+            # 书页与书架应带 zh_hans_summary / zh_title
+            st, body, _ = _http_req(base, "/api/book/B8030")
+            assert st == 200
+            bk = json.loads(body)
+            assert bk["book"]["zh_hans_summary"]["status"] == "ready"
+            assert bk["chapters"][0]["has_zh_hans"] is True
 
-        st, body, _ = _http_req(base, "/api/shelf")
-        assert st == 200
-        shelf_books = {b["uid"]: b for b in json.loads(body)["books"]}
-        assert shelf_books["B8030"]["zh_hans_summary"]["done_chapters"] == 2
-        assert "软件" in shelf_books["B8030"]["zh_title"]
+            st, body, _ = _http_req(base, "/api/shelf")
+            assert st == 200
+            shelf_books = {b["uid"]: b for b in json.loads(body)["books"]}
+            assert shelf_books["B8030"]["zh_hans_summary"]["done_chapters"] == 2
+            assert "软件" in shelf_books["B8030"]["zh_title"]
 
         # 单章 SSE 流式 LLM 翻译
         st, sse_body, ctype = _http_req(
