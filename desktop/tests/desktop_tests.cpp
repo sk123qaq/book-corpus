@@ -3005,47 +3005,59 @@ private slots:
     }
 
     void wheelSpeedFilterAcceleratesScrollEvents() {
-        class ProbeWindow : public QQuickWindow {
-        public:
-            QPoint lastPixelDelta;
-            QPoint lastAngleDelta;
-            int count = 0;
+        QQmlEngine engine;
+        QQmlComponent comp(&engine);
+        comp.setData(
+            "import QtQuick\n"
+            "Window {\n"
+            "  width: 400; height: 300; visible: true\n"
+            "  Flickable {\n"
+            "    id: fl; objectName: 'fl'; anchors.fill: parent\n"
+            "    contentWidth: 400; contentHeight: 2000\n"
+            "    Item { width: 400; height: 2000 }\n"
+            "  }\n"
+            "}\n",
+            QUrl(QStringLiteral("qrc:/wheel_test.qml")));
+        QScopedPointer<QObject> rootObj(comp.create());
+        QVERIFY2(rootObj != nullptr, qPrintable(comp.errorString()));
+        auto *win = qobject_cast<QQuickWindow *>(rootObj.data());
+        QVERIFY(win != nullptr);
+        auto *fl = win->findChild<QQuickItem *>(QStringLiteral("fl"));
+        QVERIFY(fl != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(fl->height() > 0.0 && fl->property("contentHeight").toReal() > fl->height(), 1000);
 
-        protected:
-            void wheelEvent(QWheelEvent *e) override {
-                lastPixelDelta = e->pixelDelta();
-                lastAngleDelta = e->angleDelta();
-                ++count;
-                e->accept();
-            }
-        };
+        WheelSpeedFilter filter(nullptr, 120.0, 90);
+        win->installEventFilter(&filter);
 
-        ProbeWindow win;
-        WheelSpeedFilter filter(nullptr, 2.5, 1.8);
-        win.installEventFilter(&filter);
+        // 1. Two discrete mouse wheel notches accumulate linearly to 240px smoothly
+        QWheelEvent w1(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
+                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QWheelEvent w2(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
+                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(win, &w1);
+        QCoreApplication::sendEvent(win, &w2);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(fl->property("contentY").toReal() - 240.0) < 1.5, 1000);
 
-        // 1. Discrete mouse wheel scales angleDelta by 2.5x
-        QWheelEvent discrete(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, -120),
-                             Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-        QCoreApplication::sendEvent(&win, &discrete);
-        QCOMPARE(win.count, 1);
-        QCOMPARE(win.lastAngleDelta, QPoint(0, -300));
-        QCOMPARE(win.lastPixelDelta, QPoint(0, 0));
-
-        // 2. Precision touchpad / high-res wheel scales pixelDelta & angleDelta by 1.8x
-        QWheelEvent touch(QPointF(10, 10), QPointF(10, 10), QPoint(0, -20), QPoint(0, -60),
+        // 2. Precision touchpad pixelDelta scrolls 1:1 immediately
+        QWheelEvent touch(QPointF(100, 100), QPointF(100, 100), QPoint(0, -45), QPoint(0, -45),
                           Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
-        QCoreApplication::sendEvent(&win, &touch);
-        QCOMPARE(win.count, 2);
-        QCOMPARE(win.lastPixelDelta, QPoint(0, -36));
-        QCOMPARE(win.lastAngleDelta, QPoint(0, -108));
+        QCoreApplication::sendEvent(win, &touch);
+        QVERIFY(std::abs(fl->property("contentY").toReal() - 285.0) < 1.5);
 
-        // 3. Ctrl+Wheel zoom gesture is left untouched
-        QWheelEvent zoom(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, 120),
+        // 3. External jump (e.g. chapter switch resetting contentY=0) aborts active scroll animation
+        QWheelEvent w3(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
+                       Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(win, &w3);
+        fl->setProperty("contentY", 0.0);
+        QTest::qWait(130);
+        QCOMPARE(fl->property("contentY").toReal(), 0.0);
+
+        // 4. Ctrl+Wheel zoom gesture is passed through untouched (not scaled to 120px smooth scroll)
+        QWheelEvent zoom(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
                          Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
-        QCoreApplication::sendEvent(&win, &zoom);
-        QCOMPARE(win.count, 3);
-        QCOMPARE(win.lastAngleDelta, QPoint(0, 120));
+        QCoreApplication::sendEvent(win, &zoom);
+        QTest::qWait(120);
+        QVERIFY(fl->property("contentY").toReal() < 90.0);
     }
 };
 

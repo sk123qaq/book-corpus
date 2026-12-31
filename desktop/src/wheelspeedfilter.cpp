@@ -1,62 +1,253 @@
 #include "wheelspeedfilter.h"
 
-#include <QCoreApplication>
+#include <QEasingCurve>
 #include <QEvent>
+#include <QQuickItem>
 #include <QQuickWindow>
+#include <QVariantAnimation>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
 
-QPoint scalePoint(const QPoint &pt, qreal factor) {
-    if (pt.isNull())
-        return pt;
-    return QPoint(static_cast<int>(std::lround(pt.x() * factor)),
-                  static_cast<int>(std::lround(pt.y() * factor)));
+bool isVisibleAndEnabled(const QQuickItem *item) {
+    return item && item->isVisible() && item->opacity() > 0.0;
+}
+
+// Find deepest visible item at scenePos respecting z-order & stacking order.
+QQuickItem *deepestItemAt(QQuickItem *item, const QPointF &scenePos) {
+    if (!isVisibleAndEnabled(item))
+        return nullptr;
+
+    const QPointF localPos = item->mapFromScene(scenePos);
+    const bool inside = item->contains(localPos);
+    if (!inside && item->clip())
+        return nullptr;
+
+    QList<QQuickItem *> children = item->childItems();
+    if (!children.isEmpty()) {
+        std::stable_sort(children.begin(), children.end(), [](const QQuickItem *a, const QQuickItem *b) {
+            return a->z() < b->z();
+        });
+        for (int i = children.size() - 1; i >= 0; --i) {
+            if (QQuickItem *hit = deepestItemAt(children.at(i), scenePos))
+                return hit;
+        }
+    }
+
+    return inside ? item : nullptr;
+}
+
+bool flickableBounds(const QQuickItem *flickable, bool horizontal, qreal &minPos, qreal &maxPos, qreal &curPos) {
+    if (!flickable || !flickable->inherits("QQuickFlickable"))
+        return false;
+    if (!flickable->property("interactive").toBool())
+        return false;
+
+    const qreal viewport = horizontal ? flickable->width() : flickable->height();
+    const qreal content = flickable->property(horizontal ? "contentWidth" : "contentHeight").toReal();
+    if (viewport <= 0.0 || content <= viewport + 1.0)
+        return false;
+
+    minPos = flickable->property(horizontal ? "originX" : "originY").toReal();
+    maxPos = minPos + std::max<qreal>(0.0, content - viewport);
+    curPos = flickable->property(horizontal ? "contentX" : "contentY").toReal();
+    return true;
 }
 
 } // namespace
 
-WheelSpeedFilter::WheelSpeedFilter(QObject *parent, qreal wheelScale, qreal touchpadScale)
-    : QObject(parent), m_wheelScale(wheelScale), m_touchpadScale(touchpadScale) {}
+WheelSpeedFilter::WheelSpeedFilter(QObject *parent, qreal pixelsPerNotch, int durationMs)
+    : QObject(parent), m_pixelsPerNotch(pixelsPerNotch), m_durationMs(durationMs) {}
+
+WheelSpeedFilter::~WheelSpeedFilter() {
+    for (auto &st : m_vAnims) {
+        if (st.anim)
+            st.anim->stop();
+    }
+    for (auto &st : m_hAnims) {
+        if (st.anim)
+            st.anim->stop();
+    }
+}
+
+QQuickItem *WheelSpeedFilter::findScrollableFlickable(QQuickItem *root, const QPointF &scenePos,
+                                                      bool horizontal, qreal delta) const {
+    QQuickItem *cur = deepestItemAt(root, scenePos);
+    QQuickItem *fallback = nullptr;
+    while (cur) {
+        // Embedded Chromium WebEngine already implements native web smooth scroll.
+        if (cur->inherits("QQuickWebEngineView"))
+            return nullptr;
+
+        qreal minP = 0.0, maxP = 0.0, curP = 0.0;
+        if (flickableBounds(cur, horizontal, minP, maxP, curP)) {
+            if (!fallback)
+                fallback = cur;
+            const bool canMove = (delta > 0.0 && curP < maxP - 0.5) || (delta < 0.0 && curP > minP + 0.5);
+            if (canMove)
+                return cur;
+        }
+        cur = cur->parentItem();
+    }
+    return fallback;
+}
+
+void WheelSpeedFilter::stopAnim(QQuickItem *flickable, bool horizontal) {
+    auto &map = horizontal ? m_hAnims : m_vAnims;
+    auto it = map.find(flickable);
+    if (it != map.end() && it->anim) {
+        it->anim->stop();
+        it->hasLastApplied = false;
+    }
+}
+
+void WheelSpeedFilter::directScroll(QQuickItem *flickable, bool horizontal, qreal delta) {
+    stopAnim(flickable, horizontal);
+    qreal minP = 0.0, maxP = 0.0, curP = 0.0;
+    if (!flickableBounds(flickable, horizontal, minP, maxP, curP))
+        return;
+    QMetaObject::invokeMethod(flickable, "cancelFlick");
+    const qreal next = std::clamp(curP + delta, minP, maxP);
+    flickable->setProperty(horizontal ? "contentX" : "contentY", next);
+}
+
+void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qreal delta) {
+    qreal minP = 0.0, maxP = 0.0, curP = 0.0;
+    if (!flickableBounds(flickable, horizontal, minP, maxP, curP))
+        return;
+
+    QMetaObject::invokeMethod(flickable, "cancelFlick");
+
+    auto &map = horizontal ? m_hAnims : m_vAnims;
+    auto it = map.find(flickable);
+    if (it == map.end()) {
+        ScrollAnim st;
+        st.item = flickable;
+        st.horizontal = horizontal;
+        st.anim = new QVariantAnimation(this);
+        st.anim->setEasingCurve(QEasingCurve::OutCubic);
+        const char *propName = horizontal ? "contentX" : "contentY";
+        QPointer<QQuickItem> guarded(flickable);
+        connect(st.anim, &QVariantAnimation::valueChanged, this, [this, guarded, horizontal, propName](const QVariant &v) {
+            auto &m = horizontal ? m_hAnims : m_vAnims;
+            auto found = m.find(guarded.data());
+            if (!guarded || found == m.end()) {
+                if (found != m.end() && found->anim)
+                    found->anim->stop();
+                return;
+            }
+            // If code or user jumped contentY/X externally (e.g. chapter switch or scrollbar drag), yield immediately.
+            const qreal live = guarded->property(propName).toReal();
+            if (found->hasLastApplied && std::abs(live - found->lastApplied) > 2.5) {
+                found->anim->stop();
+                found->hasLastApplied = false;
+                return;
+            }
+            qreal bMin = 0.0, bMax = 0.0, bCur = 0.0;
+            if (!flickableBounds(guarded, horizontal, bMin, bMax, bCur)) {
+                found->anim->stop();
+                found->hasLastApplied = false;
+                return;
+            }
+            const qreal clamped = std::clamp(v.toReal(), bMin, bMax);
+            found->lastApplied = clamped;
+            found->hasLastApplied = true;
+            guarded->setProperty(propName, clamped);
+        });
+        connect(st.anim, &QVariantAnimation::finished, this, [this, guarded, horizontal]() {
+            auto &m = horizontal ? m_hAnims : m_vAnims;
+            auto found = m.find(guarded.data());
+            if (found != m.end())
+                found->hasLastApplied = false;
+        });
+        connect(flickable, &QObject::destroyed, this, [this, flickable, horizontal]() {
+            auto &m = horizontal ? m_hAnims : m_vAnims;
+            auto found = m.find(flickable);
+            if (found != m.end()) {
+                if (found->anim) {
+                    found->anim->stop();
+                    found->anim->deleteLater();
+                }
+                m.erase(found);
+            }
+        });
+        it = map.insert(flickable, st);
+    }
+
+    ScrollAnim &st = it.value();
+    const bool running = st.anim && st.anim->state() == QAbstractAnimation::Running;
+    // Detect if position jumped externally since our last tick.
+    const bool externalJump = running && st.hasLastApplied && std::abs(curP - st.lastApplied) > 2.5;
+    const qreal base = (running && !externalJump) ? st.target : curP;
+    const qreal nextTarget = std::clamp(base + delta, minP, maxP);
+
+    if (std::abs(nextTarget - curP) < 0.5) {
+        if (st.anim)
+            st.anim->stop();
+        st.hasLastApplied = false;
+        return;
+    }
+
+    st.target = nextTarget;
+    st.lastApplied = curP;
+    st.hasLastApplied = true;
+    st.anim->stop();
+    st.anim->setStartValue(curP);
+    st.anim->setEndValue(nextTarget);
+    st.anim->setDuration(m_durationMs);
+    st.anim->start();
+}
 
 bool WheelSpeedFilter::eventFilter(QObject *obj, QEvent *event) {
-    if (m_forwarding || event->type() != QEvent::Wheel)
+    if (event->type() != QEvent::Wheel)
         return QObject::eventFilter(obj, event);
 
-    // Scale once at the QQuickWindow boundary before Qt Quick dispatches to items.
-    if (!qobject_cast<QQuickWindow *>(obj))
+    auto *win = qobject_cast<QQuickWindow *>(obj);
+    if (!win || !win->contentItem())
         return QObject::eventFilter(obj, event);
 
     auto *we = static_cast<QWheelEvent *>(event);
     if (we->modifiers().testFlag(Qt::ControlModifier))
         return QObject::eventFilter(obj, event);
 
-    const bool hasPixel = !we->pixelDelta().isNull();
-    const qreal factor = hasPixel ? m_touchpadScale : m_wheelScale;
-    if (factor <= 1.0)
+    const QPoint px = we->pixelDelta();
+    const QPoint ang = we->angleDelta();
+    if (px.isNull() && ang.isNull())
         return QObject::eventFilter(obj, event);
 
-    const QPoint scaledPixel = scalePoint(we->pixelDelta(), factor);
-    const QPoint scaledAngle = scalePoint(we->angleDelta(), factor);
-    if (scaledPixel == we->pixelDelta() && scaledAngle == we->angleDelta())
+    const bool isTouchpad = (we->phase() != Qt::NoScrollPhase)
+                            || (we->pointingDevice()
+                                && we->pointingDevice()->type() == QInputDevice::DeviceType::TouchPad);
+    const bool useDirectPixel = isTouchpad && !px.isNull();
+    const bool shiftHeld = we->modifiers().testFlag(Qt::ShiftModifier);
+    qreal dx = useDirectPixel
+                   ? -static_cast<qreal>(px.x())
+                   : -(static_cast<qreal>(ang.x()) / 120.0) * m_pixelsPerNotch;
+    qreal dy = useDirectPixel
+                   ? -static_cast<qreal>(px.y())
+                   : -(static_cast<qreal>(ang.y()) / 120.0) * m_pixelsPerNotch;
+    if (shiftHeld && std::abs(dx) < 0.5 && std::abs(dy) >= 0.5) {
+        dx = dy;
+        dy = 0.0;
+    }
+
+    const bool horizontal = std::abs(dx) > std::abs(dy);
+    const qreal delta = horizontal ? dx : dy;
+    if (std::abs(delta) < 0.5)
         return QObject::eventFilter(obj, event);
 
-    QWheelEvent scaled(we->position(),
-                       we->globalPosition(),
-                       scaledPixel,
-                       scaledAngle,
-                       we->buttons(),
-                       we->modifiers(),
-                       we->phase(),
-                       we->inverted(),
-                       we->source(),
-                       we->pointingDevice());
+    QQuickItem *flickable = findScrollableFlickable(win->contentItem(), we->position(), horizontal, delta);
+    if (!flickable)
+        return QObject::eventFilter(obj, event);
 
-    m_forwarding = true;
-    QCoreApplication::sendEvent(obj, &scaled);
-    m_forwarding = false;
-    we->setAccepted(scaled.isAccepted());
+    if (useDirectPixel)
+        directScroll(flickable, horizontal, delta);
+    else
+        animateScroll(flickable, horizontal, delta);
+
+    we->accept();
     return true;
 }

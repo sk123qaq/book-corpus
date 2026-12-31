@@ -1,26 +1,51 @@
 #pragma once
 
+#include <QHash>
 #include <QObject>
+#include <QPointer>
 
-// Global QQuickWindow wheel event filter that accelerates desktop mouse-wheel
-// and touchpad scrolling across all Flickable / ListView / GridView pages while
-// leaving Ctrl+Wheel zoom gestures untouched.
+class QQuickItem;
+class QVariantAnimation;
+
+// Global QQuickWindow wheel filter that replaces Qt Quick's mobile touch-flick
+// wheel inertia with standard web-browser (Chromium-like) smooth scrolling:
+//   - Discrete mouse wheel: linear 120 px per notch, 145 ms OutCubic VSync ease,
+//     smoothly retargeted on rapid notches, auto-cancels on external jumps.
+//   - Precision touchpad (pixelDelta): direct 1:1 pixel scrolling.
+//   - Ctrl+Wheel zoom and embedded WebEngineViews are passed through untouched.
 class WheelSpeedFilter : public QObject {
     Q_OBJECT
 
 public:
     explicit WheelSpeedFilter(QObject *parent = nullptr,
-                              qreal wheelScale = 2.5,
-                              qreal touchpadScale = 1.8);
+                              qreal pixelsPerNotch = 120.0,
+                              int durationMs = 145);
+    ~WheelSpeedFilter() override;
 
-    qreal wheelScale() const { return m_wheelScale; }
-    qreal touchpadScale() const { return m_touchpadScale; }
+    qreal pixelsPerNotch() const { return m_pixelsPerNotch; }
+    int durationMs() const { return m_durationMs; }
 
 protected:
     bool eventFilter(QObject *obj, QEvent *event) override;
 
 private:
-    qreal m_wheelScale = 2.5;
-    qreal m_touchpadScale = 1.8;
-    bool m_forwarding = false;
+    struct ScrollAnim {
+        QPointer<QQuickItem> item;
+        QPointer<QVariantAnimation> anim;
+        qreal target = 0.0;
+        qreal lastApplied = 0.0;
+        bool hasLastApplied = false;
+        bool horizontal = false;
+    };
+
+    QQuickItem *findScrollableFlickable(QQuickItem *root, const QPointF &scenePos,
+                                        bool horizontal, qreal delta) const;
+    void animateScroll(QQuickItem *flickable, bool horizontal, qreal delta);
+    void directScroll(QQuickItem *flickable, bool horizontal, qreal delta);
+    void stopAnim(QQuickItem *flickable, bool horizontal);
+
+    qreal m_pixelsPerNotch = 120.0;
+    int m_durationMs = 145;
+    QHash<QQuickItem *, ScrollAnim> m_vAnims;
+    QHash<QQuickItem *, ScrollAnim> m_hAnims;
 };
