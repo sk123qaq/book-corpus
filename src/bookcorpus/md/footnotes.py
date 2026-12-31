@@ -660,11 +660,14 @@ def _extract_sequential_bare_digit_refs(
     """当章内没有现成数字脚注引用时，识别标点后连续递增的裸数字注号（1, 2, 3…）。"""
     if not (has_note_chapters or any(k.isdigit() for k in candidates_by_key)):
         return []
+    existing_digit_count = 0
     for block in blocks:
         for _item_idx, refs in _iter_block_ref_lists(block):
             for ref in refs:
                 if str(ref.get("marker") or "").isdigit() or str(ref.get("_key") or "").isdigit():
-                    return []
+                    existing_digit_count += 1
+                    if existing_digit_count >= 2:
+                        return []
 
     raw_matches: list[tuple[int, int, int, str]] = []
     for idx, block in enumerate(blocks):
@@ -682,7 +685,7 @@ def _extract_sequential_bare_digit_refs(
             if raw_num.startswith("0"):
                 continue
             val = int(raw_num)
-            if not (1 <= val <= 299):
+            if not (1 <= val <= 999):
                 continue
             tail = text[match.end(1) :]
             if _SEQ_UNIT_RE.match(tail):
@@ -691,19 +694,39 @@ def _extract_sequential_bare_digit_refs(
                 continue
             raw_matches.append((idx, match.start(1), match.end(1), raw_num))
 
-    chain: list[tuple[int, int, int, str]] = []
-    expected = 1
-    for b_idx, d_start, d_end, raw_num in raw_matches:
-        val = int(raw_num)
-        if expected == 1:
-            if val == 1:
-                chain.append((b_idx, d_start, d_end, raw_num))
-                expected = 2
-        elif val == expected or val == expected + 1:
-            chain.append((b_idx, d_start, d_end, raw_num))
-            expected = val + 1
+    def _build_chain(start_idx: int) -> tuple[list[tuple[int, int, int, str]], int]:
+        first = raw_matches[start_idx]
+        cur_chain = [first]
+        expected = int(first[3]) + 1
+        exact_steps = 0
+        for cand in raw_matches[start_idx + 1 :]:
+            val = int(cand[3])
+            if val == expected:
+                cur_chain.append(cand)
+                exact_steps += 1
+                expected = val + 1
+            elif val == expected + 1:
+                cur_chain.append(cand)
+                expected = val + 1
+        return cur_chain, exact_steps
 
-    if len(chain) < 2:
+    # 优先匹配从 1 开始的章内顺序注号（≥2 条）；否则支持跨章连续编号（如第2章 12..40、第4章 74..76），
+    # 要求长度 ≥3 且至少包含 2 次严格 +1 递进，防止正文中零散数字误判。
+    best_one_chain: list[tuple[int, int, int, str]] = []
+    best_any_chain: list[tuple[int, int, int, str]] = []
+    for start_i, item in enumerate(raw_matches):
+        start_val = int(item[3])
+        if start_val == 1 and not best_one_chain:
+            cand_chain, _steps = _build_chain(start_i)
+            if len(cand_chain) >= 2:
+                best_one_chain = cand_chain
+                break
+        cand_chain, exact_steps = _build_chain(start_i)
+        if len(cand_chain) >= 3 and exact_steps >= 2 and len(cand_chain) > len(best_any_chain):
+            best_any_chain = cand_chain
+
+    chain = best_one_chain if best_one_chain else best_any_chain
+    if not chain:
         return []
 
     by_block: dict[int, list[tuple[int, int, str]]] = {}
@@ -1009,6 +1032,7 @@ def _find_footnote_match_in_chapter(
     marker: str,
     source_files: list[str] | tuple[str, ...] = (),
     source_title: str = "",
+    chapter_min_num: int | None = None,
 ) -> tuple[str, bool, str]:
     _, key = normalize_marker(marker)
     if not key or not target_blocks:
@@ -1080,11 +1104,13 @@ def _find_footnote_match_in_chapter(
         matches = matches_b
 
     if not matches and key.isdigit() and len(norm_src_title) >= 2:
-        # Pass C: 尾注章按章节标题分节的有序/无序列表（如 `### 第1堂課理想幻滅` 下的 11 条 bullet）
+        # Pass C: 尾注章按章节标题分节的有序/无序列表（如 `### 第1堂課理想幻滅` 下的 11 条 bullet，
+        # 支持每章从 1 重编与跨章连续编号如第2堂课 12..40）
         num = int(key)
         if num >= 1:
             matches_c: list[tuple[str, bool, bool, bool, str]] = []
             cur_heading = ""
+            prior_items = 0
             for block in target_blocks:
                 kind = block.get("kind")
                 if kind == "heading":
@@ -1092,12 +1118,23 @@ def _find_footnote_match_in_chapter(
                     continue
                 if kind != "list":
                     continue
-                if not cur_heading or not (norm_src_title in cur_heading or cur_heading in norm_src_title):
-                    continue
                 items = block.get("items") or []
-                if 1 <= num <= len(items):
-                    preview_text = str(items[num - 1] or "").strip()[:360]
-                    matches_c.append((str(block.get("id") or ""), False, True, True, preview_text))
+                is_cur_sec = bool(cur_heading and (norm_src_title in cur_heading or cur_heading in norm_src_title))
+                if is_cur_sec and items:
+                    local_idx: int | None = None
+                    if chapter_min_num is not None and chapter_min_num > 1:
+                        if prior_items > 0 and prior_items < num <= prior_items + len(items):
+                            local_idx = num - prior_items - 1
+                        elif 0 <= (num - chapter_min_num) < len(items):
+                            local_idx = num - chapter_min_num
+                    elif 1 <= num <= len(items):
+                        local_idx = num - 1
+                    elif prior_items > 0 and prior_items < num <= prior_items + len(items):
+                        local_idx = num - prior_items - 1
+                    if local_idx is not None:
+                        preview_text = str(items[local_idx] or "").strip()[:360]
+                        matches_c.append((str(block.get("id") or ""), False, True, True, preview_text))
+                prior_items += len(items)
             matches = matches_c
 
     if not matches:
@@ -1175,6 +1212,14 @@ def enrich_cross_file_footnotes(
     total_refs = 0
     unresolved_refs = 0
     local_defs = sum(1 for blk in (blocks or []) if blk.get("kind") == "footnote" and blk.get("marker"))
+    numeric_markers: list[int] = []
+    for block in blocks or []:
+        for _item_idx, refs in _iter_block_ref_lists(block):
+            for ref in refs:
+                m_str = str(ref.get("marker") or "").strip()
+                if m_str.isdigit():
+                    numeric_markers.append(int(m_str))
+    chapter_min_num = min(numeric_markers) if numeric_markers else None
 
     for block in blocks or []:
         for _item_idx, refs in _iter_block_ref_lists(block):
@@ -1206,6 +1251,7 @@ def enrich_cross_file_footnotes(
                             marker,
                             source_files=current_files,
                             source_title=source_title,
+                            chapter_min_num=chapter_min_num,
                         )
                         if bid:
                             ch_info["block_id"] = bid
@@ -1226,6 +1272,7 @@ def enrich_cross_file_footnotes(
                                 marker,
                                 source_files=current_files,
                                 source_title=source_title,
+                                chapter_min_num=chapter_min_num,
                             )
                             if not bid:
                                 continue

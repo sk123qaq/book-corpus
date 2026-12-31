@@ -91,6 +91,7 @@ Item {
         const blocks = (readingModel.zhHans && typeof readingModel.zhHans === "object") ? readingModel.zhHans.blocks : null
         return Boolean(blocks && typeof blocks === "object" && Object.keys(blocks).length > 0)
     }
+    property string _lastBookUid: ""
     property string _lastSelUid: ""
     property int _lastSelCh: 0
     property int _lastArrivalChKey: 0
@@ -122,6 +123,9 @@ Item {
     Connections {
         target: readingModel
         function onBookChanged() {
+            if (root._lastBookUid === readingModel.selectedUid)
+                return
+            root._lastBookUid = readingModel.selectedUid
             root.hideSelectionBar()
             readingModel.multiSelector.clearSelection()
             arrivalFocusTimer.stop()

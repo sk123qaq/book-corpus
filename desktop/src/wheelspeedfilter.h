@@ -21,8 +21,8 @@ class WheelSpeedFilter : public QObject {
 
 public:
     explicit WheelSpeedFilter(QObject *parent = nullptr,
-                              qreal pixelsPerNotch = 100.0,
-                              int durationMs = 210,
+                              qreal pixelsPerNotch = 115.0,
+                              int durationMs = 190,
                               qreal touchpadScale = 1.35);
     ~WheelSpeedFilter() override;
 

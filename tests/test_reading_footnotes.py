@@ -470,3 +470,59 @@ def test_real_corpus_b1958_ch03_footnotes():
     assert all(r["target_chapter"]["block_id"] == "B03" for r in refs)
     assert "小布希" in refs[0]["preview"]
     assert "歐巴馬" in refs[0]["preview"]
+
+    # 第2堂课（章4）跨章连续编号 12..39，且对应 29_參考資料.md 的第2节 B05（累计偏移 11 后对齐）
+    ch4 = svc.chapter("B1958", 4)
+    assert ch4 is not None
+    refs4 = [r for b in ch4["blocks"] for r in (b.get("fn_refs") or [])]
+    markers4 = [r["marker"] for r in refs4]
+    assert "21" in markers4
+    assert "22" in markers4
+    assert len(refs4) >= 25
+    assert all(r["target_chapter"]["block_id"] == "B05" for r in refs4)
+    assert all(bool(r.get("preview")) for r in refs4)
+
+
+def test_cross_chapter_continuous_bare_digits_and_cumulative_pass_c(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "books.toml").write_text("schema = 2\n", encoding="utf-8")
+
+    _write_test_book(
+        root,
+        "B9906",
+        "跨章连续尾注测试",
+        [
+            (
+                "01_第1堂課：開篇.md",
+                "# 第1堂課：開篇\n\n第一句。1\n\n第二句。2\n",
+            ),
+            (
+                "02_第2堂課：工作.md",
+                "# 第2堂課：工作\n\n甲句對你情緒的影響。3\n\n乙句產生某種輸出。4\n\n丙句進一步討論。5\n",
+            ),
+            (
+                "03_參考資料.md",
+                "# 參考資料\n\n"
+                "### 第1堂課開篇\n\n"
+                "- 第一章注一。\n"
+                "- 第一章注二。\n\n"
+                "### 第2堂課工作\n\n"
+                "- 第二章注三（情緒研究）。\n"
+                "- 第二章注四（音樂輸出）。\n"
+                "- 第二章注五（進一步討論）。\n",
+            ),
+        ],
+    )
+
+    svc = ReadingService(str(root), annotate=False)
+    ch2 = svc.chapter("B9906", 2)
+    assert ch2 is not None
+    refs = [r for b in ch2["blocks"] for r in (b.get("fn_refs") or [])]
+    assert [r["marker"] for r in refs] == ["3", "4", "5"]
+    assert [r["preview"] for r in refs] == [
+        "第二章注三（情緒研究）。",
+        "第二章注四（音樂輸出）。",
+        "第二章注五（進一步討論）。",
+    ]
+    assert all("。3" not in b["text"] and "。4" not in b["text"] for b in ch2["blocks"])
