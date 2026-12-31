@@ -2,6 +2,7 @@
 
 #include <QEasingCurve>
 #include <QEvent>
+#include <QInputDevice>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QVariantAnimation>
@@ -57,10 +58,17 @@ bool flickableBounds(const QQuickItem *flickable, bool horizontal, qreal &minPos
     return true;
 }
 
+qreal streakMultiplier(int streak) {
+    // Progressive wheel acceleration on rapid consecutive ticks (Chromium/Electron feel).
+    static constexpr qreal kTable[] = {1.0, 1.35, 1.75, 2.25, 2.6, 2.8};
+    const int idx = std::clamp(streak, 0, static_cast<int>(std::size(kTable)) - 1);
+    return kTable[idx];
+}
+
 } // namespace
 
-WheelSpeedFilter::WheelSpeedFilter(QObject *parent, qreal pixelsPerNotch, int durationMs)
-    : QObject(parent), m_pixelsPerNotch(pixelsPerNotch), m_durationMs(durationMs) {}
+WheelSpeedFilter::WheelSpeedFilter(QObject *parent, qreal pixelsPerNotch, int durationMs, qreal touchpadScale)
+    : QObject(parent), m_pixelsPerNotch(pixelsPerNotch), m_durationMs(durationMs), m_touchpadScale(touchpadScale) {}
 
 WheelSpeedFilter::~WheelSpeedFilter() {
     for (auto &st : m_vAnims) {
@@ -78,7 +86,7 @@ QQuickItem *WheelSpeedFilter::findScrollableFlickable(QQuickItem *root, const QP
     QQuickItem *cur = deepestItemAt(root, scenePos);
     QQuickItem *fallback = nullptr;
     while (cur) {
-        // Embedded Chromium WebEngine already implements native web smooth scroll.
+        // Embedded Chromium WebEngine already implements native Electron/Chromium smooth scroll.
         if (cur->inherits("QQuickWebEngineView"))
             return nullptr;
 
@@ -101,6 +109,8 @@ void WheelSpeedFilter::stopAnim(QQuickItem *flickable, bool horizontal) {
     if (it != map.end() && it->anim) {
         it->anim->stop();
         it->hasLastApplied = false;
+        it->streak = 0;
+        it->lastDir = 0;
     }
 }
 
@@ -114,7 +124,7 @@ void WheelSpeedFilter::directScroll(QQuickItem *flickable, bool horizontal, qrea
     flickable->setProperty(horizontal ? "contentX" : "contentY", next);
 }
 
-void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qreal delta) {
+void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qreal baseDelta) {
     qreal minP = 0.0, maxP = 0.0, curP = 0.0;
     if (!flickableBounds(flickable, horizontal, minP, maxP, curP))
         return;
@@ -128,7 +138,9 @@ void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qre
         st.item = flickable;
         st.horizontal = horizontal;
         st.anim = new QVariantAnimation(this);
-        st.anim->setEasingCurve(QEasingCurve::OutCubic);
+        // Chromium ImpulseCurve approximation: steep initial velocity (~76% in first 25% of duration),
+        // silky glide into target at 120-160Hz VSync.
+        st.anim->setEasingCurve(QEasingCurve::OutQuint);
         const char *propName = horizontal ? "contentX" : "contentY";
         QPointer<QQuickItem> guarded(flickable);
         connect(st.anim, &QVariantAnimation::valueChanged, this, [this, guarded, horizontal, propName](const QVariant &v) {
@@ -144,6 +156,7 @@ void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qre
             if (found->hasLastApplied && std::abs(live - found->lastApplied) > 2.5) {
                 found->anim->stop();
                 found->hasLastApplied = false;
+                found->streak = 0;
                 return;
             }
             qreal bMin = 0.0, bMax = 0.0, bCur = 0.0;
@@ -178,10 +191,23 @@ void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qre
     }
 
     ScrollAnim &st = it.value();
+    const int dir = baseDelta >= 0.0 ? 1 : -1;
+    const bool rapidSameDir = st.lastWheelTimer.isValid() && st.lastWheelTimer.elapsed() <= 165 && st.lastDir == dir;
+    if (rapidSameDir)
+        st.streak = std::min(st.streak + 1, 5);
+    else
+        st.streak = 0;
+    st.lastDir = dir;
+    st.lastWheelTimer.restart();
+
+    const qreal delta = baseDelta * streakMultiplier(st.streak);
+
     const bool running = st.anim && st.anim->state() == QAbstractAnimation::Running;
     // Detect if position jumped externally since our last tick.
     const bool externalJump = running && st.hasLastApplied && std::abs(curP - st.lastApplied) > 2.5;
-    const qreal base = (running && !externalJump) ? st.target : curP;
+    // On direction reversal mid-animation, pivot cleanly from current live position instead of old target.
+    const bool reversed = running && ((st.target - curP) * delta < 0.0);
+    const qreal base = (running && !externalJump && !reversed) ? st.target : curP;
     const qreal nextTarget = std::clamp(base + delta, minP, maxP);
 
     if (std::abs(nextTarget - curP) < 0.5) {
@@ -197,7 +223,9 @@ void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qre
     st.anim->stop();
     st.anim->setStartValue(curP);
     st.anim->setEndValue(nextTarget);
-    st.anim->setDuration(m_durationMs);
+    // Slightly extend duration when cruising fast so long jumps stay silky instead of jarring.
+    const int dur = st.streak >= 2 ? std::min(m_durationMs + 40, 260) : m_durationMs;
+    st.anim->setDuration(dur);
     st.anim->start();
 }
 
@@ -224,10 +252,10 @@ bool WheelSpeedFilter::eventFilter(QObject *obj, QEvent *event) {
     const bool useDirectPixel = isTouchpad && !px.isNull();
     const bool shiftHeld = we->modifiers().testFlag(Qt::ShiftModifier);
     qreal dx = useDirectPixel
-                   ? -static_cast<qreal>(px.x())
+                   ? -static_cast<qreal>(px.x()) * m_touchpadScale
                    : -(static_cast<qreal>(ang.x()) / 120.0) * m_pixelsPerNotch;
     qreal dy = useDirectPixel
-                   ? -static_cast<qreal>(px.y())
+                   ? -static_cast<qreal>(px.y()) * m_touchpadScale
                    : -(static_cast<qreal>(ang.y()) / 120.0) * m_pixelsPerNotch;
     if (shiftHeld && std::abs(dx) < 0.5 && std::abs(dy) >= 0.5) {
         dx = dy;

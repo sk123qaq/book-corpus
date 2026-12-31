@@ -3026,23 +3026,23 @@ private slots:
         QVERIFY(fl != nullptr);
         QTRY_VERIFY_WITH_TIMEOUT(fl->height() > 0.0 && fl->property("contentHeight").toReal() > fl->height(), 1000);
 
-        WheelSpeedFilter filter(nullptr, 120.0, 90);
+        WheelSpeedFilter filter(nullptr, 100.0, 90, 1.35);
         win->installEventFilter(&filter);
 
-        // 1. Two discrete mouse wheel notches accumulate linearly to 240px smoothly
+        // 1. Two rapid discrete mouse wheel notches accelerate smoothly: 100 + 135 = 235px
         QWheelEvent w1(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         QWheelEvent w2(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         QCoreApplication::sendEvent(win, &w1);
         QCoreApplication::sendEvent(win, &w2);
-        QTRY_VERIFY_WITH_TIMEOUT(std::abs(fl->property("contentY").toReal() - 240.0) < 1.5, 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(fl->property("contentY").toReal() - 235.0) < 1.5, 1000);
 
-        // 2. Precision touchpad pixelDelta scrolls 1:1 immediately
-        QWheelEvent touch(QPointF(100, 100), QPointF(100, 100), QPoint(0, -45), QPoint(0, -45),
+        // 2. Precision touchpad pixelDelta scrolls directly at 1.35x (40 * 1.35 = 54px -> 289px)
+        QWheelEvent touch(QPointF(100, 100), QPointF(100, 100), QPoint(0, -40), QPoint(0, -40),
                           Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
         QCoreApplication::sendEvent(win, &touch);
-        QVERIFY(std::abs(fl->property("contentY").toReal() - 285.0) < 1.5);
+        QVERIFY(std::abs(fl->property("contentY").toReal() - 289.0) < 1.5);
 
         // 3. External jump (e.g. chapter switch resetting contentY=0) aborts active scroll animation
         QWheelEvent w3(QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, -120),
