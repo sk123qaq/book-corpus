@@ -424,9 +424,13 @@
     const isLocal = Boolean(ref.target_block);
     const cls = 'fn-ref' + (isLocal ? '' : ' is-external');
     const ch = ref.target_chapter || null;
-    const title = isLocal
-      ? ('查看注释 [' + marker + ']')
-      : ('注释 [' + marker + '] 不在本章正文，点击查看提示');
+    const preview = String(ref.preview || (ch && ch.preview) || '').trim();
+    const shortPreview = preview.length > 120 ? (preview.slice(0, 120) + '…') : preview;
+    const title = shortPreview
+      ? ('注 [' + marker + ']：' + shortPreview)
+      : (isLocal
+          ? ('查看注释 [' + marker + ']')
+          : ('注释 [' + marker + '] 不在本章正文，点击查看提示'));
     return (
       '<sup class="fn-ref-wrap">' +
         '<button type="button" class="' + cls + '"' +
@@ -438,6 +442,7 @@
           (ref.target_file ? ' data-fn-target-file="' + RD.esc(ref.target_file) + '"' : '') +
           (ch ? ' data-fn-target-ch-n="' + RD.esc(ch.n) + '" data-fn-target-ch-title="' + RD.esc(ch.title || '') + '"' : '') +
           (ch && ch.block_id ? ' data-fn-target-block="' + RD.esc(ch.block_id) + '"' : '') +
+          (preview ? ' data-fn-preview="' + RD.esc(preview) + '"' : '') +
           ' title="' + RD.esc(title) + '"' +
           ' aria-label="注释 ' + RD.esc(marker) + '">' +
           RD.esc(marker) +
@@ -1784,12 +1789,16 @@
     const targetChN = refBtn.getAttribute('data-fn-target-ch-n') || '';
     const targetChTitle = refBtn.getAttribute('data-fn-target-ch-title') || '';
     const targetBlock = refBtn.getAttribute('data-fn-target-block') || '';
+    const preview = refBtn.getAttribute('data-fn-preview') || '';
     const noteChapters = (data && data.footnotes && data.footnotes.note_chapters) || [];
+    const previewHtml = preview
+      ? '<p class="fn-tip-preview">' + RD.esc(preview) + '</p>'
+      : '';
 
     let bodyHtml = '';
     let actionsHtml = '';
     if (status === 'external_chapter' && targetChN) {
-      bodyHtml = '<p>该条注释位于本书另一章节「第 ' + RD.esc(targetChN) + ' 章 · ' + RD.esc(targetChTitle || '注释') + '」。</p>';
+      bodyHtml = previewHtml + '<p>该条注释位于本书另一章节「第 ' + RD.esc(targetChN) + ' 章 · ' + RD.esc(targetChTitle || '注释') + '」。</p>';
       const href = buildExternalFootnoteHref(targetChN, targetBlock, marker);
       const label = targetBlock
         ? ('新标签直达注 [' + marker + '] ↗')
@@ -1797,14 +1806,14 @@
       actionsHtml = '<a class="fn-tip-link" href="' + href + '" target="_blank" rel="noopener">' + RD.esc(label) + '</a>';
     } else if (status === 'external_candidate' && (noteChapters.length || (targetChN && targetBlock))) {
       if (targetChN && targetBlock) {
-        bodyHtml = '<p>正文与注释分属不同文件，已在「第 ' + RD.esc(targetChN) + ' 章 · ' + RD.esc(targetChTitle || '注释') + '」中定位到对应注文：</p>';
+        bodyHtml = previewHtml + '<p>正文与注释分属不同文件，已在「第 ' + RD.esc(targetChN) + ' 章 · ' + RD.esc(targetChTitle || '注释') + '」中定位到对应注文：</p>';
         const href = buildExternalFootnoteHref(targetChN, targetBlock, marker);
         actionsHtml =
           '<a class="fn-tip-link" href="' + href + '" target="_blank" rel="noopener">' +
             RD.esc('新标签直达注 [' + marker + ']（第 ' + targetChN + ' 章）↗') +
           '</a>';
       } else {
-        bodyHtml = '<p>当前章节未包含该条注文，正文与注释可能分属两个文件。可在以下注释章节中查看：</p>';
+        bodyHtml = previewHtml + '<p>当前章节未包含该条注文，正文与注释可能分属两个文件。可在以下注释章节中查看：</p>';
         actionsHtml = noteChapters.slice(0, 3).map((ch) =>
           '<a class="fn-tip-link" href="' + RD.chapterHref(UID, ch.n) + '" target="_blank" rel="noopener">' +
             '查看第 ' + RD.esc(ch.n) + ' 章 · ' + RD.esc(ch.title) + ' ↗' +
@@ -1813,6 +1822,7 @@
       }
     } else {
       bodyHtml =
+        previewHtml +
         '<p>当前章节末尾未找到对应注释，正文与注释可能分属不同文件（例如汇总在后续小节末尾或全书注释页），或原书转档时未保留。</p>' +
         (targetFile ? '<p class="fn-tip-meta">原链接指向：<code>' + RD.esc(targetFile) + '</code></p>' : '');
       actionsHtml = '<button type="button" class="fn-tip-toc" data-fn-open-toc>查看全书目录</button>';

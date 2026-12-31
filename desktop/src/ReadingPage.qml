@@ -58,6 +58,7 @@ Item {
 
     property string hoveredTermKey: ""
     readonly property var hoveredTermInfo: hoveredTermKey.length > 0 ? findTermInfo(hoveredTermKey) : null
+    property var hoveredFnInfo: null
     property string lightboxImageUrl: ""
     property string lightboxCaption: ""
 
@@ -104,6 +105,7 @@ Item {
             root.activeQuoteText = ""
             root.activeFootnoteDefBlockId = ""
             root.footnoteReturn = null
+            root.hoveredFnInfo = null
             fnTipPopup.close()
         }
         function onChapterChanged() {
@@ -118,6 +120,7 @@ Item {
                 root.activeQuoteText = ""
                 root.activeFootnoteDefBlockId = ""
                 root.footnoteReturn = null
+                root.hoveredFnInfo = null
                 fnTipPopup.close()
                 if (readingModel.arrivalActive && root.arrBlockIds.length > 0)
                     arrivalFocusTimer.restart()
@@ -333,11 +336,37 @@ Item {
     }
 
     function setHoveredTerm(link) {
+        setHoveredLink(link, "", [])
+    }
+
+    function setHoveredLink(link, blkId, fnRefs) {
         const s = String(link || "")
-        if (s.indexOf("term:") === 0)
+        if (s.indexOf("term:") === 0) {
             hoveredTermKey = decodeURIComponent(s.slice(5))
-        else
-            hoveredTermKey = ""
+            hoveredFnInfo = null
+            return
+        }
+        hoveredTermKey = ""
+        if (s.indexOf("fn:") === 0) {
+            const idx = parseInt(s.slice(3), 10)
+            const refs = listOf(fnRefs)
+            if (idx >= 0 && idx < refs.length && refs[idx]) {
+                const ref = refs[idx]
+                const ch = (ref.target_chapter && typeof ref.target_chapter === "object") ? ref.target_chapter : null
+                const preview = String(ref.preview || (ch && ch.preview) || "").trim()
+                const chip = ref.target_block
+                             ? "本章注释"
+                             : (ch && ch.n ? ("第 " + ch.n + " 章 · " + (ch.title || "注释")) : "跨章注释")
+                hoveredFnInfo = {
+                    marker: String(ref.marker || (idx + 1)),
+                    chip: chip,
+                    preview: preview,
+                    isLocal: Boolean(ref.target_block)
+                }
+                return
+            }
+        }
+        hoveredFnInfo = null
     }
 
     function activateRichLink(link, blkId, fnRefs) {
@@ -346,6 +375,7 @@ Item {
             const key = decodeURIComponent(s.slice(5))
             const info = findTermInfo(key)
             hoveredTermKey = ""
+            hoveredFnInfo = null
             if (info && Number(info.noteIdx) >= 0) {
                 readingModel.companionPanelOpen = true
                 readingModel.clearToolResult()
@@ -360,6 +390,7 @@ Item {
             return
         }
         if (s.indexOf("fn:") === 0) {
+            hoveredFnInfo = null
             const idx = parseInt(s.slice(3), 10)
             const refs = listOf(fnRefs)
             if (idx >= 0 && idx < refs.length)
@@ -378,11 +409,14 @@ Item {
             focusBlock(tgt, "")
             return
         }
+        const ch = (ref.target_chapter && typeof ref.target_chapter === "object") ? ref.target_chapter : null
+        const preview = String(ref.preview || (ch && ch.preview) || "").trim()
         fnTipData = {
             marker: marker,
             status: String(ref.status || "unresolved"),
             targetFile: String(ref.target_file || ""),
-            targetChapter: (ref.target_chapter && typeof ref.target_chapter === "object") ? ref.target_chapter : null
+            targetChapter: ch,
+            preview: preview
         }
         fnTipPopup.open()
     }
@@ -476,8 +510,9 @@ Item {
             for (let i = 0; i < arr.length; i++) {
                 const entry = arr[i]
                 const marker = String(entry.ref.marker || (entry.idx + 1))
-                const col = entry.ref.target_block ? fnLocalCol : fnExtCol
-                s += '<a href="fn:' + entry.idx + '" style="color:' + col + ';text-decoration:none;"><sup>[' + escapeHtml(marker) + ']</sup></a>'
+                const hasTarget = Boolean(entry.ref.target_block || (entry.ref.target_chapter && entry.ref.target_chapter.block_id))
+                const col = hasTarget ? fnLocalCol : fnExtCol
+                s += '<a href="fn:' + entry.idx + '" style="color:' + col + ';text-decoration:none;font-weight:600;"><sup>[' + escapeHtml(marker) + ']</sup></a>'
             }
             return s
         }
@@ -1803,7 +1838,7 @@ Item {
                                                             if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                             else readingModel.multiSelector.unregisterEditor(this)
                                                         }
-                                                        onLinkHovered: function(link) { root.setHoveredTerm(link) }
+                                                        onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                         onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                         onSelectedTextChanged: {
                                                             if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
@@ -1840,7 +1875,7 @@ Item {
                                                             if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                             else readingModel.multiSelector.unregisterEditor(this)
                                                         }
-                                                        onLinkHovered: function(link) { root.setHoveredTerm(link) }
+                                                        onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                         onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                         onSelectedTextChanged: {
                                                             if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
@@ -1902,7 +1937,7 @@ Item {
                                                                     wrapMode: TextEdit.Wrap
                                                                     Component.onCompleted: readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100 + liRow.index)
                                                                     Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
-                                                                    onLinkHovered: function(link) { root.setHoveredTerm(link) }
+                                                                    onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, liRow.itemRefs) }
                                                                     onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, liRow.itemRefs) }
                                                                     onSelectedTextChanged: {
                                                                         if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
@@ -1967,7 +2002,7 @@ Item {
                                                                 if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                                 else readingModel.multiSelector.unregisterEditor(this)
                                                             }
-                                                            onLinkHovered: function(link) { root.setHoveredTerm(link) }
+                                                            onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                             onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                             onSelectedTextChanged: {
                                                                 if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
@@ -2133,6 +2168,7 @@ Item {
                                                                 if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
                                                                 else readingModel.multiSelector.unregisterEditor(this)
                                                             }
+                                                            onLinkHovered: function(link) { root.setHoveredLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                             onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                             onSelectedTextChanged: {
                                                                 if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
@@ -2141,6 +2177,9 @@ Item {
                                                                     root.pendingBlockIndex = blkItem.index
                                                                     selBarTimer.restart()
                                                                 }
+                                                            }
+                                                            HoverHandler {
+                                                                cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.IBeamCursor
                                                             }
                                                         }
 
@@ -2699,12 +2738,76 @@ Item {
                                 }
                             }
 
+                            // Floating footnote hover preview card inside paper stage
+                            Rectangle {
+                                id: fnHoverCard
+                                visible: root.hoveredFnInfo !== null && !root.selBarVisible && !fnTipPopup.opened
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: root.footnoteReturn !== null ? 64 : 18
+                                width: Math.min(parent.width - 48, 480)
+                                implicitHeight: fnHoverCol.implicitHeight + 24
+                                radius: 16
+                                z: 51
+                                color: root.paperPinBg
+                                border.width: 1
+                                border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.34)
+
+                                ColumnLayout {
+                                    id: fnHoverCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 12
+                                    spacing: 6
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Label {
+                                            text: "注 [" + (root.hoveredFnInfo ? root.hoveredFnInfo.marker : "") + "]"
+                                            font.family: backend.readerFontFamily
+                                            font.pixelSize: Math.max(14, backend.readerFontSize - 1)
+                                            font.weight: Font.Bold
+                                            color: root.paperFg
+                                        }
+                                        GlassChip {
+                                            text: (root.hoveredFnInfo && root.hoveredFnInfo.chip) ? String(root.hoveredFnInfo.chip) : "跨章注释"
+                                            variant: "accent"
+                                            chipHeight: 20
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: (root.hoveredFnInfo && root.hoveredFnInfo.preview)
+                                              ? String(root.hoveredFnInfo.preview)
+                                              : "点击查看注释详情"
+                                        font.family: backend.readerFontFamily
+                                        font.pixelSize: Math.max(13, backend.readerFontSize - 2)
+                                        lineHeight: 1.55
+                                        color: root.paperFg
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 4
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: "点击跳转到注释 / 查看完整内容 →"
+                                        font.pixelSize: Math.max(11, theme.fontSize - 2)
+                                        color: root.paperAccent
+                                    }
+                                }
+                            }
+
                             // External / unresolved footnote popover
                             Popup {
                                 id: fnTipPopup
                                 parent: paperStage
                                 anchors.centerIn: parent
-                                width: Math.min(paperStage.width - 40, 380)
+                                width: Math.min(paperStage.width - 40, 460)
                                 padding: 14
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -2720,12 +2823,13 @@ Item {
                                     spacing: 10
                                     readonly property var d: root.fnTipData || ({})
                                     readonly property var targetCh: d.targetChapter || null
+                                    readonly property string previewText: String(d.preview || (targetCh && targetCh.preview) || "").trim()
                                     readonly property var noteChs: root.listOf((readingModel.chapterFootnotes && readingModel.chapterFootnotes.note_chapters) || [])
 
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Label {
-                                            text: "注 [" + (fnTipCol.d.marker || "") + "] 不在本章中"
+                                            text: "注 [" + (fnTipCol.d.marker || "") + "] " + (fnTipCol.previewText.length > 0 ? "（跨章注释）" : "不在本章中")
                                             font.pixelSize: Math.max(12, theme.fontSize)
                                             font.weight: Font.Bold
                                             color: root.paperFg
@@ -2738,6 +2842,41 @@ Item {
                                             horizontalPadding: 8
                                             variant: "ghost"
                                             onClicked: fnTipPopup.close()
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: fnTipCol.previewText.length > 0
+                                        Layout.fillWidth: true
+                                        implicitHeight: Math.min(200, fnTipPreviewEdit.implicitHeight + 16)
+                                        radius: 10
+                                        color: root.paperPinBg
+                                        border.width: 1
+                                        border.color: root.paperLineCol
+
+                                        Flickable {
+                                            anchors.fill: parent
+                                            anchors.margins: 8
+                                            contentWidth: width
+                                            contentHeight: fnTipPreviewEdit.implicitHeight
+                                            clip: true
+                                            boundsBehavior: Flickable.StopAtBounds
+
+                                            TextEdit {
+                                                id: fnTipPreviewEdit
+                                                width: parent.width
+                                                text: fnTipCol.previewText
+                                                textFormat: TextEdit.PlainText
+                                                readOnly: true
+                                                selectByMouse: true
+                                                selectByKeyboard: true
+                                                wrapMode: TextEdit.Wrap
+                                                font.family: backend.readerFontFamily
+                                                font.pixelSize: Math.max(13, backend.readerFontSize - 2)
+                                                color: root.paperFg
+                                                selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                selectedTextColor: root.paperFg
+                                            }
                                         }
                                     }
 
@@ -2768,7 +2907,7 @@ Item {
                                         PillButton {
                                             visible: Boolean(fnTipCol.targetCh && fnTipCol.targetCh.n)
                                             text: (fnTipCol.targetCh && fnTipCol.targetCh.block_id)
-                                                  ? ("直达注 [" + (fnTipCol.d.marker || "") + "]（第 " + fnTipCol.targetCh.n + " 章）↗")
+                                                  ? ("打开第 " + fnTipCol.targetCh.n + " 章 · " + (fnTipCol.targetCh.title || "注释") + " ↗")
                                                   : ("打开第 " + ((fnTipCol.targetCh && fnTipCol.targetCh.n) || "") + " 章 ↗")
                                             compact: true
                                             variant: "primary"

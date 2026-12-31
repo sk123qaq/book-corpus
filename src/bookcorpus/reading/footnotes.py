@@ -39,6 +39,9 @@ from bookcorpus.md.footnotes import (
     find_footnote_block_in_chapter as find_footnote_block_in_chapter,
 )
 from bookcorpus.md.footnotes import (
+    is_cross_file_note_title as is_cross_file_note_title,
+)
+from bookcorpus.md.footnotes import (
     normalize_marker as normalize_marker,
 )
 from bookcorpus.md.footnotes import (
@@ -61,6 +64,7 @@ __all__ = [
     "enrich_cross_file_footnotes",
     "extract_inline_footnotes",
     "find_footnote_block_in_chapter",
+    "is_cross_file_note_title",
     "normalize_marker",
     "parse_explicit_footnote_def",
     "resolve_chapter_footnotes",

@@ -1603,6 +1603,15 @@ body.chapter-desk .right-marginalia .drawer-body {
 .fn-tip-close { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; color: var(--ink-3); }
 .fn-tip-close:hover { background: var(--surface-subtle); color: var(--ink); }
 .fn-tip-body p { margin: 0 0 6px; color: var(--ink-2); }
+.fn-tip-preview {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--ink) !important;
+  max-height: 180px;
+  overflow-y: auto;
+  word-break: break-word;
+}
 .fn-tip-meta { font-size: 11.5px; color: var(--ink-3); }
 .fn-tip-meta code { font-family: var(--mono); background: var(--surface-subtle); padding: 1px 4px; border-radius: 4px; }
 .fn-tip-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

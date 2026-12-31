@@ -53,6 +53,25 @@ NOTE_CHAPTER_TITLE_RE = re.compile(
     re.I,
 )
 
+_CROSS_FILE_REF_TITLE_RE = re.compile(
+    r"^\s*(?:第\s*[0-9一二三四五六七八九十百千]+\s*[章节回部分]\s*[:：·.\s]*|"
+    r"chapter\s*\d+\s*[:：·.\s]*|"
+    r"附录\s*[0-9A-Za-z一二三四五六七八九十]*\s*[:：·.\s]*|"
+    r"appendix\s*[0-9A-Za-z]*\s*[:：·.\s]*)?"
+    r"(?:參考資料|参考资料|参考文献|參考文獻|references)"
+    r"(?:\s*[（(][^）)]*[）)])?\s*$",
+    re.I,
+)
+
+
+def is_cross_file_note_title(title: str) -> bool:
+    """判断章节标题是否可作为跨文件注释/参考资料章。"""
+    t = (title or "").strip()
+    if not t:
+        return False
+    return bool(NOTE_CHAPTER_TITLE_RE.match(t) or _CROSS_FILE_REF_TITLE_RE.match(t))
+
+
 _CORE_NUM = r"\d{1,4}(?:[.-]\d{1,3}|[a-zA-Z])?"
 _ZHU_CORE = r"(?:卢梭|编者|译|原)?[注註]释?\s*[0-9一二三四五六七八九十*]*"
 _CORE_LABEL = rf"(?:{_CORE_NUM}|[a-zA-Z]|[{_CIRCLED_CHARS}]|[*†‡]+|{_ZHU_CORE})"
@@ -109,6 +128,14 @@ _BARE_REF_RE = re.compile(
     rf"|【(?P<lenticular>[0-9]{{1,4}})】"
     rf"|(?P<circled>[{_CIRCLED_CHARS}]))"
 )
+
+_SEQ_BARE_DIGIT_RE = re.compile(r"[。！？；）」』”’](\d{1,3})(?![0-9.%‰℃A-Za-z])")
+_SEQ_UNIT_RE = re.compile(
+    r"^(?:年|月|日|號|号|世紀|世纪|年代|個|个|萬|万|億|亿|千|百|十|元|塊|块|"
+    r"美|英|歐|欧|倍|次|歲|岁|米|公|克|噸|吨|小|分|秒|天|週|周|章|節|节|課|课|"
+    r"堂|部|卷|頁|页|行|條|条|項|项|人|名|位|家|國|国|種|种|類|类|層|层|級|级|步|點|点)"
+)
+_SEQ_TAIL_OK_RE = re.compile(r"^(?:$|\s|[\u4e00-\u9fff]|[，。！？；：「」『』（）()—…])")
 
 _ALT_ZHU_NUM_RE = re.compile(r"^(?:卢梭|编者|译|原)?[注註]释?\s*(\d+|[*†‡]+)$")
 
@@ -394,6 +421,7 @@ def _reset_resolution_state(blocks: list[dict[str, Any]]) -> None:
                 ref["target_block"] = ""
                 ref.pop("status", None)
                 ref.pop("target_chapter", None)
+                ref.pop("preview", None)
 
 
 def _promote_note_paragraph(block: dict[str, Any], info: tuple[str, str, str, int, str]) -> None:
@@ -623,6 +651,107 @@ def _extract_bare_refs(
     return added
 
 
+def _extract_sequential_bare_digit_refs(
+    blocks: list[dict[str, Any]],
+    candidates_by_key: dict[str, list[Any]],
+    notes_start_idx: int | None,
+    has_note_chapters: bool,
+) -> list[tuple[int, dict[str, Any], dict[str, Any]]]:
+    """当章内没有现成数字脚注引用时，识别标点后连续递增的裸数字注号（1, 2, 3…）。"""
+    if not (has_note_chapters or any(k.isdigit() for k in candidates_by_key)):
+        return []
+    for block in blocks:
+        for _item_idx, refs in _iter_block_ref_lists(block):
+            for ref in refs:
+                if str(ref.get("marker") or "").isdigit() or str(ref.get("_key") or "").isdigit():
+                    return []
+
+    raw_matches: list[tuple[int, int, int, str]] = []
+    for idx, block in enumerate(blocks):
+        if notes_start_idx is not None and idx >= notes_start_idx:
+            break
+        if block.get("kind") not in ("paragraph", "quote"):
+            continue
+        text = str(block.get("text") or "")
+        if not text:
+            continue
+        for match in _SEQ_BARE_DIGIT_RE.finditer(text):
+            if match.start() > 0 and text[match.start() - 1] == "^":
+                continue
+            raw_num = match.group(1)
+            if raw_num.startswith("0"):
+                continue
+            val = int(raw_num)
+            if not (1 <= val <= 299):
+                continue
+            tail = text[match.end(1) :]
+            if _SEQ_UNIT_RE.match(tail):
+                continue
+            if not _SEQ_TAIL_OK_RE.match(tail):
+                continue
+            raw_matches.append((idx, match.start(1), match.end(1), raw_num))
+
+    chain: list[tuple[int, int, int, str]] = []
+    expected = 1
+    for b_idx, d_start, d_end, raw_num in raw_matches:
+        val = int(raw_num)
+        if expected == 1:
+            if val == 1:
+                chain.append((b_idx, d_start, d_end, raw_num))
+                expected = 2
+        elif val == expected or val == expected + 1:
+            chain.append((b_idx, d_start, d_end, raw_num))
+            expected = val + 1
+
+    if len(chain) < 2:
+        return []
+
+    by_block: dict[int, list[tuple[int, int, str]]] = {}
+    for b_idx, d_start, d_end, raw_num in chain:
+        by_block.setdefault(b_idx, []).append((d_start, d_end, raw_num))
+
+    added: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for b_idx, items in by_block.items():
+        block = blocks[b_idx]
+        text = str(block.get("text") or "")
+        spans = [(s, e) for s, e, _r in items]
+        _shift_ref_positions(block.get("fn_refs") or [], spans)
+        pieces: list[str] = []
+        cursor = 0
+        out_len = 0
+        new_refs: list[dict[str, Any]] = []
+        for d_start, d_end, raw_num in items:
+            piece = text[cursor:d_start]
+            pieces.append(piece)
+            out_len += len(piece)
+            new_refs.append(
+                {
+                    "marker": raw_num,
+                    "_key": raw_num,
+                    "_style": "plain",
+                    "target_file": "",
+                    "pos": out_len,
+                }
+            )
+            cursor = d_end
+        pieces.append(text[cursor:])
+        updated = "".join(pieces)
+        block["text"] = updated
+        block["clean_text"] = updated
+        block["chars"] = _han_count(updated)
+        existing = block.get("fn_refs")
+        if not isinstance(existing, list):
+            existing = []
+            block["fn_refs"] = existing
+        base = len(existing)
+        bid = str(block.get("id") or f"B{b_idx + 1:02d}")
+        for offset, ref in enumerate(new_refs):
+            ref["id"] = f"fnref-{bid}-{base + offset}"
+            existing.append(ref)
+            added.append((b_idx, block, ref))
+    return added
+
+
 def _attach_orphan_footnotes(blocks: list[dict[str, Any]]) -> None:
     """把正文末尾的注释列表回填到空的 footnote 块。
 
@@ -773,6 +902,9 @@ def resolve_chapter_footnotes(
             candidates_by_key.setdefault(alt, []).append((idx, block, 2, info))
 
     all_refs.extend(_extract_bare_refs(blocks, candidates_by_key, notes_start_idx, bool(note_chapters)))
+    all_refs.extend(
+        _extract_sequential_bare_digit_refs(blocks, candidates_by_key, notes_start_idx, bool(note_chapters))
+    )
 
     # 执行引用到定义的就近配对
     promoted_indices: set[int] = set()
@@ -877,17 +1009,17 @@ def _find_footnote_match_in_chapter(
     marker: str,
     source_files: list[str] | tuple[str, ...] = (),
     source_title: str = "",
-) -> tuple[str, bool]:
+) -> tuple[str, bool, str]:
     _, key = normalize_marker(marker)
     if not key or not target_blocks:
-        return "", False
+        return "", False, ""
     alt_keys = _marker_alt_keys(key)
     own_sources = {posixpath.basename(f) for f in (source_files or ()) if f}
     norm_src_title = _norm_title(source_title)
 
     # Pass A: 已识别为 footnote 定义的块
-    # entry: (block_id, back_match, heading_match, exact_key)
-    matches_a: list[tuple[str, bool, bool, bool]] = []
+    # entry: (block_id, back_match, heading_match, exact_key, preview_text)
+    matches_a: list[tuple[str, bool, bool, bool, str]] = []
     cur_heading = ""
     for block in target_blocks:
         kind = block.get("kind")
@@ -909,12 +1041,13 @@ def _find_footnote_match_in_chapter(
             and cur_heading
             and (norm_src_title in cur_heading or cur_heading in norm_src_title)
         )
-        matches_a.append((str(block.get("id") or ""), back_match, heading_match, def_key == key))
+        preview_text = str(block.get("text") or "").strip()[:360]
+        matches_a.append((str(block.get("id") or ""), back_match, heading_match, def_key == key, preview_text))
 
     matches = matches_a
     if not matches:
         # Pass B: 无回链且未标成 footnote 的纯文本尾注行（如 `[1] ...`、`1 Ann Gibbons...`）
-        matches_b: list[tuple[str, bool, bool, bool]] = []
+        matches_b: list[tuple[str, bool, bool, bool, str]] = []
         cur_heading = ""
         for block in target_blocks:
             kind = block.get("kind")
@@ -942,22 +1075,44 @@ def _find_footnote_match_in_chapter(
                 and cur_heading
                 and (norm_src_title in cur_heading or cur_heading in norm_src_title)
             )
-            matches_b.append((str(block.get("id") or ""), False, heading_match, def_key == key))
+            preview_text = raw_txt.strip()[:360]
+            matches_b.append((str(block.get("id") or ""), False, heading_match, def_key == key, preview_text))
         matches = matches_b
 
+    if not matches and key.isdigit() and len(norm_src_title) >= 2:
+        # Pass C: 尾注章按章节标题分节的有序/无序列表（如 `### 第1堂課理想幻滅` 下的 11 条 bullet）
+        num = int(key)
+        if num >= 1:
+            matches_c: list[tuple[str, bool, bool, bool, str]] = []
+            cur_heading = ""
+            for block in target_blocks:
+                kind = block.get("kind")
+                if kind == "heading":
+                    cur_heading = _norm_title(str(block.get("text") or ""))
+                    continue
+                if kind != "list":
+                    continue
+                if not cur_heading or not (norm_src_title in cur_heading or cur_heading in norm_src_title):
+                    continue
+                items = block.get("items") or []
+                if 1 <= num <= len(items):
+                    preview_text = str(items[num - 1] or "").strip()[:360]
+                    matches_c.append((str(block.get("id") or ""), False, True, True, preview_text))
+            matches = matches_c
+
     if not matches:
-        return "", False
+        return "", False, ""
     back_hits = [m for m in matches if m[1]]
     if back_hits:
         best = max(back_hits, key=lambda m: m[3])
-        return best[0], True
+        return best[0], True, best[4]
     head_hits = [m for m in matches if m[2]]
     if head_hits:
         best = max(head_hits, key=lambda m: m[3])
-        return best[0], False
+        return best[0], False, best[4]
     if len(matches) == 1:
-        return matches[0][0], False
-    return "", False
+        return matches[0][0], False, matches[0][4]
+    return "", False, ""
 
 
 def find_footnote_block_in_chapter(
@@ -967,7 +1122,7 @@ def find_footnote_block_in_chapter(
     source_title: str = "",
 ) -> str:
     """在目标注释章的块列表里精确查找对应注文的 ``block_id``；有歧义返回空串。"""
-    bid, _ = _find_footnote_match_in_chapter(
+    bid, _, _ = _find_footnote_match_in_chapter(
         target_blocks,
         marker,
         source_files=source_files,
@@ -996,7 +1151,7 @@ def enrich_cross_file_footnotes(
             if base:
                 by_file[base] = ch
         title = (ch.get("title") or "").strip()
-        if ch_n != int(current_n) and NOTE_CHAPTER_TITLE_RE.match(title):
+        if ch_n != int(current_n) and is_cross_file_note_title(title):
             note_chapters.append(
                 {
                     "n": f"{ch_n:02d}",
@@ -1007,6 +1162,7 @@ def enrich_cross_file_footnotes(
 
     own_files = {posixpath.basename(f) for f in (current_files or ()) if f}
     target_blocks_cache: dict[int, list[dict[str, Any]]] = {}
+    blocks_by_id = {str(blk.get("id") or ""): blk for blk in (blocks or []) if blk.get("id")}
 
     def _read_target_blocks(ch_n: int) -> list[dict[str, Any]]:
         if chapter_reader is None:
@@ -1026,6 +1182,11 @@ def enrich_cross_file_footnotes(
                 total_refs += 1
                 if ref.get("target_block"):
                     ref["status"] = "local"
+                    tgt_blk = blocks_by_id.get(str(ref["target_block"]))
+                    if tgt_blk is not None:
+                        preview = str(tgt_blk.get("text") or "").strip()[:360]
+                        if preview:
+                            ref["preview"] = preview
                     continue
                 unresolved_refs += 1
                 tfile = posixpath.basename(str(ref.get("target_file") or ""))
@@ -1040,7 +1201,7 @@ def enrich_cross_file_footnotes(
                         "file": str(target_ch.get("file") or tfile),
                     }
                     if chapter_reader is not None:
-                        bid = find_footnote_block_in_chapter(
+                        bid, _back_matched, preview = _find_footnote_match_in_chapter(
                             _read_target_blocks(target_n),
                             marker,
                             source_files=current_files,
@@ -1048,6 +1209,9 @@ def enrich_cross_file_footnotes(
                         )
                         if bid:
                             ch_info["block_id"] = bid
+                            if preview:
+                                ch_info["preview"] = preview
+                                ref["preview"] = preview
                     ref["target_chapter"] = ch_info
                 elif tfile and tfile not in own_files:
                     ref["status"] = "external_unknown"
@@ -1057,7 +1221,7 @@ def enrich_cross_file_footnotes(
                         fallback_hit: dict[str, str] | None = None
                         for cand in note_chapters[:6]:
                             cand_n = int(cand["n"])
-                            bid, back_matched = _find_footnote_match_in_chapter(
+                            bid, back_matched, preview = _find_footnote_match_in_chapter(
                                 _read_target_blocks(cand_n),
                                 marker,
                                 source_files=current_files,
@@ -1065,12 +1229,14 @@ def enrich_cross_file_footnotes(
                             )
                             if not bid:
                                 continue
-                            hit_info = {
+                            hit_info: dict[str, str] = {
                                 "n": cand["n"],
                                 "title": cand["title"],
                                 "file": cand["file"],
                                 "block_id": bid,
                             }
+                            if preview:
+                                hit_info["preview"] = preview
                             if back_matched:
                                 fallback_hit = hit_info
                                 break
@@ -1078,6 +1244,8 @@ def enrich_cross_file_footnotes(
                                 fallback_hit = hit_info
                         if fallback_hit is not None:
                             ref["target_chapter"] = fallback_hit
+                            if fallback_hit.get("preview"):
+                                ref["preview"] = fallback_hit["preview"]
                 else:
                     ref["status"] = "unresolved"
 
