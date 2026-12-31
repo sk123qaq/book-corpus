@@ -113,6 +113,7 @@ public:
     Q_INVOKABLE void openExternal(const QString &rawUrl);
     Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void showToast(const QString &message, bool isError = false);
+    Q_INVOKABLE void notifyLibraryDataChanged();
     Q_INVOKABLE void shutdown();
 
     // Shared app gateway helpers for domain controllers (Ops/Reading/Search).
@@ -144,6 +145,8 @@ signals:
     void directoryPicked(const QString &purpose, const QString &path);
     void modelProbeFinished(bool ok, const QString &summary);
     void toastRaised(const QString &message, bool isError);
+    void booksImportedToInbox(int acceptedCount);
+    void libraryDataChanged();
     void readerPrefsChanged();
 
 private slots:

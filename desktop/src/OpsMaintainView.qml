@@ -9,8 +9,6 @@ Item {
     property bool reconcileDoc: false
     property bool issuesOpen: false
     property bool advOpen: false
-    property bool stepsOpen: false
-    property var selectedSteps: ({ db: true, index: true, awards: true, audit: true, verify: true, catalog: true, doc: false })
     property string pendingAdvOp: ""
     property string pendingAdvLabel: ""
     property string pendingAdvNote: ""
@@ -127,16 +125,6 @@ Item {
         return out
     }
 
-    readonly property var stepDefs: [
-        { key: "index", title: "更新检索索引" },
-        { key: "awards", title: "刷新奖项入口" },
-        { key: "audit", title: "体检" },
-        { key: "verify", title: "结构验收" },
-        { key: "catalog", title: "更新书目总表" },
-        { key: "db", title: "重建书目数据库" },
-        { key: "doc", title: "重出阅读版页面" }
-    ]
-
     function fmtTime(raw) {
         if (!raw) return ""
         const s = String(raw).replace("T", " ").replace(/\.\d+/, "").replace(/[+-]\d{2}:\d{2}$/, "").replace(/Z$/, "")
@@ -223,21 +211,6 @@ Item {
         pendingAdvLabel = label
         pendingAdvNote = note
         advConfirmDialog.open()
-    }
-
-    function toggleStep(key, checked) {
-        const copy = Object.assign({}, selectedSteps)
-        copy[key] = checked
-        selectedSteps = copy
-    }
-
-    function runSelectedSteps() {
-        const out = []
-        for (let i = 0; i < stepDefs.length; i++) {
-            const k = stepDefs[i].key
-            if (selectedSteps[k]) out.push(k)
-        }
-        opsModel.runMaintainSteps(out)
     }
 
     Flickable {
@@ -533,6 +506,27 @@ Item {
                             onToggled: function(v) { opsModel.saveSetting("auto_embed", v) }
                         }
                     }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.07 : 0.12)
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label {
+                            text: "PDF 入库后自动免费预检"
+                            font.weight: Font.DemiBold
+                            color: theme.foreground
+                            Layout.fillWidth: true
+                        }
+                        SoftSwitch {
+                            checked: opsModel.settings.auto_pdf_probe !== false
+                            onToggled: function(v) { opsModel.saveSetting("auto_pdf_probe", v) }
+                        }
+                    }
                 }
             }
 
@@ -626,13 +620,6 @@ Item {
                                 variant: "soft"
                                 compact: true
                                 onClicked: opsModel.openExportFile("build/书目总表.csv")
-                            }
-                            PillButton {
-                                text: "待分类新书清单"
-                                variant: "ghost"
-                                compact: true
-                                enabled: Boolean(root.st && root.st.prefill_ready)
-                                onClicked: opsModel.openExportFile("tables/分类预填.csv")
                             }
                         }
                     }
@@ -754,61 +741,6 @@ Item {
                                 text: "清理旧记录"
                                 variant: "ghost"; compact: true
                                 onClicked: opsModel.cleanJobs()
-                            }
-                        }
-
-                        // Nested collapsible traditional single-step checkboxes
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: stCol.implicitHeight + 16
-                            radius: 13
-                            color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.035 : 0.07)
-                            border.width: 1
-                            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.07 : 0.12)
-
-                            ColumnLayout {
-                                id: stCol
-                                anchors.left: parent.left; anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                anchors.leftMargin: 12; anchors.rightMargin: 12
-                                spacing: 8
-
-                                Item {
-                                    Layout.fillWidth: true
-                                    implicitHeight: stHeaderRow.implicitHeight
-                                    RowLayout {
-                                        id: stHeaderRow
-                                        anchors.fill: parent; spacing: 8
-                                        AppIcon { name: root.stepsOpen ? "chevronDown" : "chevronRight"; iconSize: 14; iconColor: theme.muted }
-                                        Label { text: "传统单步维护勾选"; font.weight: Font.DemiBold; color: theme.foreground; Layout.fillWidth: true }
-                                    }
-                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.stepsOpen = !root.stepsOpen }
-                                }
-
-                                ColumnLayout {
-                                    visible: root.stepsOpen
-                                    Layout.fillWidth: true
-                                    spacing: 4
-
-                                    Repeater {
-                                        model: root.stepDefs
-                                        delegate: GlassCheckBox {
-                                            required property var modelData
-                                            checked: Boolean(root.selectedSteps[modelData.key])
-                                            text: modelData.title
-                                            onToggled: function(c) { root.toggleStep(modelData.key, c) }
-                                        }
-                                    }
-
-                                    RowLayout {
-                                        Layout.topMargin: 4
-                                        PillButton {
-                                            text: "跑选中的步骤"
-                                            variant: "teal"; compact: true; enabled: !opsModel.busy
-                                            onClicked: root.runSelectedSteps()
-                                        }
-                                    }
-                                }
                             }
                         }
                     }

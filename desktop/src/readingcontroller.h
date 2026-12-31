@@ -177,6 +177,8 @@ private:
     QString m_baseUrl;
     QString m_viewMode = QStringLiteral("shelf");
     bool m_busy = false;
+    bool m_shelfDirty = false;
+    bool m_catalogDirty = false;
     bool m_chapterPanelOpen = true;
     bool m_companionPanelOpen = false;
 

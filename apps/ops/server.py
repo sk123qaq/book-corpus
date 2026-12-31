@@ -1485,6 +1485,7 @@ class Runner:
                         )
             chained_docs = self._chain_docs(job_id)
             chained_split = self._chain_split(job_id)
+            self._chain_pdf_probe(job_id)
             if not chained_docs and not chained_split and app_ref is not None:
                 app_ref.schedule_audit_refresh()
         elif job["kind"] in ("split.run", "docs.run", "pdf.run", "manual.rescan") and state in (
@@ -1723,6 +1724,58 @@ class Runner:
                 "batches": [item["batch"] for item in submitted],
             },
         )
+        return True
+
+    def _chain_pdf_probe(self, job_id):
+        """导入入库成功后自动接力免费本地 PDF 预检（--no-model）。pdf-probe-seed.json 已在就不重发（幂等）。"""
+        base = self.env.job_dir(job_id)
+        seed = os.path.join(base, "pdf-probe-seed.json")
+        if os.path.exists(seed):
+            prev = read_json(seed, {}) or {}
+            self._log(job_id, "\n[pdf-probe] 已派过 PDF 本地预检（%s），不重复提交\n" % prev.get("pdf_probe_job"))
+            return False
+        settings = read_json(self.env.settings)
+        auto_pdf_probe = True if not isinstance(settings, dict) else bool(settings.get("auto_pdf_probe", True))
+        if not auto_pdf_probe:
+            self._log(job_id, "\n[pdf-probe] 自动 PDF 预检已关闭（auto_pdf_probe=false），跳过本地预检接力\n")
+            return False
+        applied = read_json(os.path.join(base, "applied.json"))
+        rows = applied.get("applied") if isinstance(applied, dict) else None
+        uids = []
+        for r in rows or []:
+            if not isinstance(r, dict):
+                continue
+            action = str(r.get("action") or "")
+            fmt = str(r.get("format") or "").lower()
+            uid = str(r.get("uid") or "").strip()
+            if action in ("add", "replace") and fmt == "pdf" and re.match(r"^B\d{4}$", uid) and uid not in uids:
+                uids.append(uid)
+        if not uids:
+            return False
+        if not self._script_supports("ops_pdf_triage.py", "--no-model"):
+            self._log(job_id, "\n[pdf-probe] ops_pdf_triage.py 不支持 --no-model 或缺失，跳过本地预检接力\n")
+            return False
+
+        def build(jid):
+            job_rel = self.env.rel(self.env.job_dir(jid))
+            return [
+                make_cmd(
+                    self.env,
+                    "probe " + uid,
+                    "ops_pdf_triage.py",
+                    ["--uid", uid, "--out", os.path.join(job_rel, uid), "--no-model"],
+                    accepts_root=True,
+                )
+                for uid in uids
+            ]
+
+        try:
+            new_id = self.submit("pdf.triage", "PDF 本地预检 %d 本" % len(uids), build)
+        except Exception as exc:
+            self._log(job_id, "\n[pdf-probe] PDF 本地预检提交失败：%s: %s\n" % (type(exc).__name__, exc))
+            return False
+        write_json_atomic(seed, {"pdf_probe_job": new_id, "uids": uids})
+        self._log(job_id, "\n[pdf-probe] %d 本 PDF 自动接力本地预检：job %s\n" % (len(uids), new_id))
         return True
 
     def _script_supports(self, script_name, flag):
@@ -3395,7 +3448,8 @@ class App:
         raw = read_json(self.env.settings)
         auto_embed = True if not isinstance(raw, dict) else bool(raw.get("auto_embed", True))
         auto_split = True if not isinstance(raw, dict) else bool(raw.get("auto_split", True))
-        return {"auto_embed": auto_embed, "auto_split": auto_split}
+        auto_pdf_probe = True if not isinstance(raw, dict) else bool(raw.get("auto_pdf_probe", True))
+        return {"auto_embed": auto_embed, "auto_split": auto_split, "auto_pdf_probe": auto_pdf_probe}
 
     def save_settings(self, payload):
         cur = self.get_settings()
@@ -3403,9 +3457,407 @@ class App:
             cur["auto_embed"] = bool(payload["auto_embed"])
         if "auto_split" in payload:
             cur["auto_split"] = bool(payload["auto_split"])
+        if "auto_pdf_probe" in payload:
+            cur["auto_pdf_probe"] = bool(payload["auto_pdf_probe"])
         write_json_atomic(self.env.settings, cur)
         self.invalidate_status()
         return {"ok": True, **cur}
+
+    @staticmethod
+    def _log_reason(row):
+        if not isinstance(row, dict):
+            return ""
+        for key in ("error", "reason", "detail", "summary", "note"):
+            val = row.get(key)
+            if val:
+                return str(val).strip()
+        return ""
+
+    @staticmethod
+    def _log_updated_at(row, path):
+        if isinstance(row, dict):
+            for key in ("updated_at", "at", "ts"):
+                val = row.get(key)
+                if val:
+                    return str(val).strip()
+        try:
+            st = os.stat(path)
+            return datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")
+        except OSError:
+            return ""
+
+    def _library_landed_and_titles(self):
+        landed, titles, formats = set(), {}, {}
+        try:
+            for r in self.db_rows("SELECT uid FROM derived WHERE kind='md' AND status='done'"):
+                landed.add(r["uid"])
+        except (FileNotFoundError, sqlite3.Error):
+            pass
+        try:
+            for r in self.db_rows("SELECT uid, title, format FROM book"):
+                uid = r.get("uid")
+                if not uid:
+                    continue
+                if r.get("title"):
+                    titles[uid] = str(r["title"])
+                if r.get("format"):
+                    formats[uid] = str(r["format"]).lower()
+        except (FileNotFoundError, sqlite3.Error):
+            pass
+        return landed, titles, formats
+
+    def staged_books(self):
+        landed, titles, _formats = self._library_landed_and_titles()
+        split_wanted = set(SPLIT_STAGED_STATUSES | SPLIT_FAIL_STATUSES)
+        pdf_wanted = set(PDF_STAGED_STATUSES | PDF_FAIL_STATUSES | {"staged"})
+        split_out, pdf_out = [], []
+
+        def scan_batches(batch_items, kind, wanted, ok_statuses, out_list):
+            seen = set()
+            for batch_name, batch_dir in batch_items:
+                logs_dir = os.path.join(batch_dir, "logs")
+                if not os.path.isdir(logs_dir):
+                    continue
+                try:
+                    files = sorted(fn for fn in os.listdir(logs_dir) if fn.endswith(".json"))
+                except OSError:
+                    continue
+                for fn in files:
+                    fpath = os.path.join(logs_dir, fn)
+                    row = read_json(fpath)
+                    if not isinstance(row, dict):
+                        continue
+                    uid = str(row.get("uid") or fn[:-5]).strip()
+                    if not uid or uid in landed or uid in seen:
+                        continue
+                    status = str(row.get("status") or "").strip()
+                    if status in ok_statuses:
+                        seen.add(uid)
+                        continue
+                    if status not in wanted:
+                        continue
+                    seen.add(uid)
+                    out_list.append(
+                        {
+                            "uid": uid,
+                            "title": str(row.get("title") or titles.get(uid) or "").strip(),
+                            "batch": batch_name,
+                            "status": status,
+                            "reason": self._log_reason(row),
+                            "updated_at": self._log_updated_at(row, fpath),
+                            "kind": kind,
+                        }
+                    )
+
+        split_batches = []
+        if os.path.isdir(self.env.batches):
+            try:
+                names = os.listdir(self.env.batches)
+            except OSError:
+                names = []
+            for name in names:
+                if not name.startswith(("split-ops-", "resplit-ops-")):
+                    continue
+                full = os.path.join(self.env.batches, name)
+                if not os.path.isdir(full):
+                    continue
+                try:
+                    mtime_ns = os.stat(full).st_mtime_ns
+                except OSError:
+                    mtime_ns = 0
+                stamp_key = re.sub(r"^(?:re)?split-ops-", "", name)
+                split_batches.append(((stamp_key, mtime_ns, name), name, full))
+            split_batches.sort(key=lambda item: item[0], reverse=True)
+        scan_batches(
+            [(name, full) for _k, name, full in split_batches[:30]],
+            "split",
+            split_wanted,
+            SPLIT_OK_STATUSES,
+            split_out,
+        )
+
+        pdf_batch_items = [
+            (os.path.basename(rel.rstrip("/")), os.path.join(self.env.root, rel))
+            for rel in list(reversed(self.pdf_batches()))[:30]
+        ]
+        scan_batches(pdf_batch_items, "pdf", pdf_wanted, PDF_OK_STATUSES, pdf_out)
+        return {"split": split_out, "pdf": pdf_out}
+
+    def _job_target_uids(self, job, seed_uids_by_job):
+        jid = job["id"]
+        uids = set(seed_uids_by_job.get(jid) or ())
+        for argv in self.job_argvs(jid):
+            for seq, part in enumerate(argv):
+                if part in ("--uids", "--only", "--uid") and seq + 1 < len(argv):
+                    uids.update(u.strip() for u in str(argv[seq + 1]).split(",") if re.match(r"^B\d{4}$", u.strip()))
+        if not uids and job.get("title"):
+            uids.update(re.findall(r"\bB\d{4}\b", str(job["title"])))
+        if not uids and job.get("batch_dir"):
+            bdir = safe_batch_dir(self.env, os.path.basename(str(job["batch_dir"]).rstrip("/")))
+            if bdir:
+                logs_dir = os.path.join(bdir, "logs")
+                if os.path.isdir(logs_dir):
+                    with suppress(OSError):
+                        for fn in os.listdir(logs_dir):
+                            if re.match(r"^B\d{4}\.json$", fn):
+                                uids.add(fn[:-5])
+        return uids
+
+    def pipeline_recent(self, limit=30):
+        try:
+            limit = max(1, min(100, int(limit)))
+        except (TypeError, ValueError):
+            limit = 30
+
+        def job_key(job):
+            return (str(job.get("created") or ""), int(job.get("seq") or 0))
+
+        all_jobs = self.store.list(limit=200)
+        import_jobs = [j for j in all_jobs[:100] if j.get("kind") == "import.apply"]
+        import_jobs.sort(key=job_key, reverse=True)
+        import_jobs = import_jobs[:12]
+
+        recent_entries = []
+        seen_uids = set()
+        seed_uids_by_job = {}
+        doc_formats = lib_common_module().DOC_FORMATS
+        ebook_formats = lib_common_module().EBOOK_FORMATS
+
+        for ijob in import_jobs:
+            jdir = self.env.job_dir(ijob["id"])
+            applied = read_json(os.path.join(jdir, "applied.json"))
+            rows = applied.get("applied") if isinstance(applied, dict) else None
+            rows = [r for r in (rows or []) if isinstance(r, dict) and str(r.get("action") or "") in ("add", "replace")]
+
+            # 顺带记录 seed 映射，供下游任务定位对应 uid
+            docs_seed = read_json(os.path.join(jdir, "docs-seed.json"))
+            if isinstance(docs_seed, dict) and docs_seed.get("docs_job"):
+                d_uids = {
+                    str(r.get("uid") or "").strip() for r in rows if str(r.get("format") or "").lower() in doc_formats
+                }
+                seed_uids_by_job.setdefault(docs_seed["docs_job"], set()).update(u for u in d_uids if u)
+            split_seed = read_json(os.path.join(jdir, "split-seed.json"))
+            if isinstance(split_seed, dict):
+                s_uids = {
+                    str(r.get("uid") or "").strip() for r in rows if str(r.get("format") or "").lower() in ebook_formats
+                }
+                s_jobs = list(split_seed.get("split_jobs") or [])
+                if split_seed.get("split_job") and split_seed["split_job"] not in s_jobs:
+                    s_jobs.append(split_seed["split_job"])
+                for sjid in s_jobs:
+                    seed_uids_by_job.setdefault(sjid, set()).update(u for u in s_uids if u)
+            probe_seed = read_json(os.path.join(jdir, "pdf-probe-seed.json"))
+            if isinstance(probe_seed, dict) and probe_seed.get("pdf_probe_job"):
+                seed_uids_by_job.setdefault(probe_seed["pdf_probe_job"], set()).update(
+                    str(u).strip() for u in (probe_seed.get("uids") or []) if str(u).strip()
+                )
+
+            if len(recent_entries) >= limit:
+                continue
+            for r in rows:
+                uid = str(r.get("uid") or "").strip()
+                if not uid or uid in seen_uids:
+                    continue
+                seen_uids.add(uid)
+                recent_entries.append((uid, r, ijob))
+                if len(recent_entries) >= limit:
+                    break
+
+        if not recent_entries:
+            return []
+
+        landed, db_titles, db_formats = self._library_landed_and_titles()
+        staged = self.staged_books()
+        staged_split = {it["uid"]: it for it in staged.get("split") or []}
+        staged_pdf = {it["uid"]: it for it in staged.get("pdf") or []}
+
+        has_pdf = any(
+            str(r.get("format") or db_formats.get(uid) or "").lower() == "pdf" for uid, r, _ij in recent_entries
+        )
+        pdf_index = self.pdf_books_index() if has_pdf else {}
+
+        recent_uids = {uid for uid, _r, _ij in recent_entries}
+        active_conv = {}
+        failed_conv = {}
+        latest_triage = {}
+        active_sync = None
+        conv_kinds = {"split.run", "docs.run", "pdf.run", "pdf.triage"}
+
+        for job in sorted(all_jobs, key=job_key, reverse=True):
+            kind = job.get("kind") or ""
+            state = job.get("state") or ""
+            if kind in ("sync.fts", "sync.embed") and state in ("queued", "running"):
+                if active_sync is None or (kind == "sync.fts" and active_sync.get("kind") != "sync.fts"):
+                    active_sync = job
+                continue
+            if kind not in conv_kinds:
+                continue
+            if state not in ("queued", "running", "failed") and kind != "pdf.triage":
+                continue
+            target_uids = self._job_target_uids(job, seed_uids_by_job) & recent_uids
+            if not target_uids:
+                continue
+            for uid in target_uids:
+                if kind == "pdf.triage" and uid not in latest_triage:
+                    latest_triage[uid] = job
+                if state in ("queued", "running"):
+                    prev = active_conv.get(uid)
+                    if prev is None or (prev.get("kind") == "pdf.triage" and kind != "pdf.triage"):
+                        active_conv[uid] = job
+                elif state == "failed" and uid not in failed_conv:
+                    failed_conv[uid] = job
+
+        def pick_time(*candidates):
+            for c in candidates:
+                if c:
+                    return str(c)
+            return ""
+
+        items = []
+        for uid, row, ijob in recent_entries:
+            fmt = str(row.get("format") or db_formats.get(uid) or "").lower()
+            action = str(row.get("action") or "add")
+            title = str(
+                db_titles.get(uid) or row.get("title") or os.path.splitext(str(row.get("file") or ""))[0] or uid
+            )
+            md_done = uid in landed
+            import_state = str(ijob.get("state") or "")
+            staged_hit = staged_pdf.get(uid) if fmt == "pdf" else staged_split.get(uid)
+            pdf_info = pdf_index.get(uid) if fmt == "pdf" else None
+            a_job = active_conv.get(uid)
+            f_job = failed_conv.get(uid)
+            if f_job is not None and job_key(f_job) < job_key(ijob):
+                f_job = None
+            t_job = latest_triage.get(uid)
+
+            has_replace_work = bool(a_job or f_job or staged_hit)
+            readable = bool(md_done and not (action == "replace" and has_replace_work))
+
+            stage = "ready"
+            decision_kind = ""
+            status_text = "已可阅读"
+            batch = ""
+            job_id = ijob["id"]
+            updated_at = pick_time(ijob.get("ended"), ijob.get("created"))
+
+            if import_state in ("queued", "running"):
+                stage = "importing"
+                status_text = "正在入库"
+                readable = False
+                updated_at = pick_time(ijob.get("started"), ijob.get("created"))
+            elif fmt == "pdf" and pdf_info and pdf_info.get("disposition") in ("gallery", "ja"):
+                stage = "archived"
+                status_text = (
+                    "存档·图册（不转不删）" if pdf_info["disposition"] == "gallery" else "存档·非中英文（不转不删）"
+                )
+                readable = md_done
+            elif a_job is not None and (not md_done or action == "replace"):
+                stage = "converting"
+                job_id = a_job["id"]
+                updated_at = pick_time(a_job.get("started"), a_job.get("created"), updated_at)
+                if a_job.get("kind") == "pdf.triage":
+                    t_title = str(a_job.get("title") or "")
+                    status_text = "正在预检 PDF" if "预检" in t_title else "正在分诊 PDF"
+                elif a_job.get("kind") == "pdf.run":
+                    status_text = "正在识别 PDF"
+                elif a_job.get("kind") == "docs.run":
+                    status_text = "正在转正文"
+                else:
+                    status_text = "正在拆章"
+                readable = False if action == "replace" else md_done
+            elif staged_hit is not None and (not md_done or action == "replace"):
+                batch = staged_hit.get("batch") or ""
+                updated_at = pick_time(staged_hit.get("updated_at"), updated_at)
+                st_val = staged_hit.get("status") or ""
+                if fmt == "pdf":
+                    if st_val in PDF_FAIL_STATUSES:
+                        stage = "failed"
+                        decision_kind = "failed"
+                        status_text = "PDF 转换失败，需处理"
+                        if f_job:
+                            job_id = f_job["id"]
+                    else:
+                        stage = "needs_decision"
+                        decision_kind = "pdf_staged"
+                        status_text = "PDF 产物待确认"
+                else:
+                    if st_val in SPLIT_FAIL_STATUSES:
+                        stage = "failed"
+                        decision_kind = "failed"
+                        status_text = "拆章失败，需处理"
+                        if f_job:
+                            job_id = f_job["id"]
+                    else:
+                        stage = "needs_decision"
+                        decision_kind = "split_staged"
+                        status_text = "拆章结果待复核"
+                readable = False
+            elif f_job is not None and (not md_done or action == "replace"):
+                stage = "failed"
+                decision_kind = "failed"
+                job_id = f_job["id"]
+                updated_at = pick_time(f_job.get("ended"), f_job.get("created"), updated_at)
+                f_kind = f_job.get("kind")
+                if f_kind == "pdf.triage":
+                    status_text = "PDF 预检失败"
+                elif f_kind == "pdf.run":
+                    status_text = "PDF 转换失败"
+                elif f_kind == "docs.run":
+                    status_text = "文档转正文失败"
+                else:
+                    status_text = "拆章失败"
+                readable = False
+            elif md_done:
+                if active_sync is not None:
+                    stage = "syncing"
+                    status_text = "正在更新检索索引"
+                    job_id = active_sync["id"]
+                    updated_at = pick_time(active_sync.get("started"), active_sync.get("created"), updated_at)
+                else:
+                    stage = "ready"
+                    status_text = "已可阅读"
+                readable = True
+            elif fmt == "pdf":
+                if pdf_info and pdf_info.get("disposition") == "convert":
+                    if pdf_info.get("progress") == "failed":
+                        stage = "failed"
+                        decision_kind = "failed"
+                        status_text = "PDF 转换失败"
+                    else:
+                        stage = "needs_decision"
+                        decision_kind = "pdf_triage"
+                        status_text = "PDF 待开始转换"
+                else:
+                    stage = "needs_decision"
+                    decision_kind = "pdf_triage"
+                    status_text = "PDF 待确认处置方式"
+                if t_job is not None:
+                    job_id = t_job["id"]
+                    updated_at = pick_time(t_job.get("ended"), t_job.get("created"), updated_at)
+                readable = False
+            else:
+                stage = "needs_decision"
+                decision_kind = "manual_format"
+                status_text = "待手动触发转换" if fmt in (ebook_formats | doc_formats) else "需手动处理"
+                readable = False
+
+            items.append(
+                {
+                    "uid": uid,
+                    "title": title,
+                    "format": fmt,
+                    "action": action,
+                    "import_job_id": ijob["id"],
+                    "updated_at": updated_at,
+                    "readable": readable,
+                    "stage": stage,
+                    "decision_kind": decision_kind,
+                    "status_text": status_text,
+                    "batch": batch,
+                    "job_id": job_id,
+                }
+            )
+        return items
 
     def _cold_tsvs(self):
         """退库台账清单：最新批次在前。"""
@@ -4236,6 +4688,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.api_import_latest()
             elif route == "/api/pending":
                 self.send_json(200, {"ok": True, "items": self.app.pending()})
+            elif route == "/api/staged":
+                self.send_json(200, {"ok": True, **self.app.staged_books()})
+            elif route == "/api/pipeline/recent":
+                limit_raw = (query.get("limit") or ["30"])[0]
+                self.send_json(200, {"ok": True, "items": self.app.pipeline_recent(limit=limit_raw)})
             elif route == "/api/split/books":
                 batch = (query.get("batch") or [""])[0]
                 self.send_json(200, {"ok": True, "batch": batch, "books": self.app.split_books(batch)})

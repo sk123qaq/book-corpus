@@ -170,16 +170,6 @@ Item {
                                     root.clearPicks()
                                 }
                             }
-                            PillButton {
-                                visible: root.selectedCount > 0
-                                compact: true
-                                text: "删除记录 (" + root.selectedCount + ")"
-                                variant: "danger"
-                                onClicked: {
-                                    opsModel.deleteLedgerRows(root.pickedList())
-                                    root.clearPicks()
-                                }
-                            }
 
                             PillButton {
                                 iconName: "chevronLeft"

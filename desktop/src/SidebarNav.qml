@@ -103,7 +103,8 @@ Rectangle {
                 { key: "search", icon: "search", label: "找一段", hint: "Ctrl+2" },
                 { key: "reading", icon: "book", label: "翻开书", hint: "Ctrl+3" },
                 { key: "daily", icon: "clock", label: "往期日课", hint: "Ctrl+4" },
-                { key: "ops", icon: "sliders", label: "操作台", hint: "Ctrl+5" }
+                { key: "ops", icon: "sliders", label: "操作台", hint: "Ctrl+5" },
+                { key: "mobile", icon: "phone", label: "手机同步", hint: "Ctrl+6" }
             ]
 
             delegate: Rectangle {
@@ -301,14 +302,14 @@ Rectangle {
                 }
                 Label {
                     visible: !root.collapsed
-                    text: "设置与体检"
+                    text: "设置与环境检查"
                     font.pixelSize: Math.max(11, theme.fontSize - 1)
                     color: theme.muted
                     Layout.fillWidth: true
                 }
             }
             ToolTip.visible: root.collapsed && settingsMa.containsMouse
-            ToolTip.text: "设置与体检 (Ctrl+,)"
+            ToolTip.text: "设置与环境检查 (Ctrl+,)"
             MouseArea {
                 id: settingsMa
                 anchors.fill: parent
