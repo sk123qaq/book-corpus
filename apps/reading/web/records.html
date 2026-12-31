@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" id="meta-theme-color" content="#F4F1E8">
 <script>(function(){try{var r=document.documentElement,sp=new URLSearchParams(location.search),q=sp.get("theme"),n=localStorage.getItem("reading-night")==="1",t=localStorage.getItem("reading-theme");if(q==="cold"||q==="warm"){t=q;n=false;}if(n){r.setAttribute("data-theme","night");r.dataset.bootNight="1";}else if(t==="cold"){r.classList.add("cold");r.setAttribute("data-theme","cold");}else{r.setAttribute("data-theme","warm");}}catch(e){}})();</script>
-<title>伴读 · 操作日志</title>
+<title>伴读 · 阅读历程与日志</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/assets/tokens.css">
 <link rel="stylesheet" href="/assets/app.css">
@@ -39,32 +39,55 @@
 
 <main class="page" id="main-content">
   <div class="page-head">
-    <div class="eyebrow mono">append-only · 工作区/阅读/ops_log.jsonl</div>
-    <h1>章节伴读操作日志</h1>
-    <p class="lede">记录你在各章使用三态伴读、说透这句、词义/译注、拆解前提、问这段、他书对照与旁批钉住的每次操作，点击即可跳回对应正文段落。</p>
-    <div class="stats" id="stats"></div>
+    <div class="page-head-row">
+      <div>
+        <div class="eyebrow mono" id="page-eyebrow">reading progress · 工作区/阅读/reading_progress.json</div>
+        <h1 id="page-title">阅读历程</h1>
+      </div>
+      <div class="view-toggle" id="subview-toggle" role="group" aria-label="日志子视图">
+        <button type="button" data-subview="history" aria-pressed="true">阅读历程</button>
+        <button type="button" data-subview="ops" aria-pressed="false">AI 操作日志</button>
+      </div>
+    </div>
+    <p class="lede" id="page-lede">记录你读过与正在读的每一本书、已读章节进度与读完日期；随时可续读、重读或切换阅读状态。</p>
+    <div class="stats" id="history-stats"></div>
+    <div class="stats" id="stats" hidden></div>
   </div>
 
-  <section class="recs">
-    <div class="section-head">
-      <div><div class="eyebrow">按章汇总</div><h2>有伴读足迹的章节</h2></div>
-      <span class="count" id="chapter-count"></span>
+  <section class="history-sec" id="history-panel">
+    <div class="history-toolbar">
+      <div class="history-filters" id="history-filters" role="group" aria-label="按阅读状态筛选"></div>
+      <div class="history-search-row">
+        <input class="ops-search" id="history-q" type="search" placeholder="按书名、作者、分类或章名过滤…" aria-label="过滤阅读历程">
+        <button type="button" class="wb-btn" id="btn-history-refresh">刷新</button>
+        <span class="wb-sub" id="history-shown"></span>
+      </div>
     </div>
-    <div id="chapters"><div class="empty">正在读取日志…</div></div>
+    <div class="history-list" id="history-list"><div class="empty">正在读取阅读历程…</div></div>
   </section>
 
-  <section class="recs">
-    <div class="section-head">
-      <div><div class="eyebrow">操作流水</div><h2>近期功能记录</h2></div>
-      <div class="rec-tabs" id="tabs"></div>
-    </div>
-    <div class="ops-toolbar">
-      <input class="ops-search" id="ops-q" type="search" placeholder="按书名、章名、UID 或摘要过滤…" aria-label="过滤操作日志">
-      <button type="button" class="wb-btn" id="btn-refresh">刷新</button>
-      <span class="wb-sub" id="shown"></span>
-    </div>
-    <div id="records"><div class="empty">正在读取日志…</div></div>
-  </section>
+  <div id="ops-panel" hidden>
+    <section class="recs">
+      <div class="section-head">
+        <div><div class="eyebrow">按章汇总</div><h2>有伴读足迹的章节</h2></div>
+        <span class="count" id="chapter-count"></span>
+      </div>
+      <div id="chapters"><div class="empty">正在读取日志…</div></div>
+    </section>
+
+    <section class="recs">
+      <div class="section-head">
+        <div><div class="eyebrow">操作流水</div><h2>近期功能记录</h2></div>
+        <div class="rec-tabs" id="tabs"></div>
+      </div>
+      <div class="ops-toolbar">
+        <input class="ops-search" id="ops-q" type="search" placeholder="按书名、章名、UID 或摘要过滤…" aria-label="过滤操作日志">
+        <button type="button" class="wb-btn" id="btn-refresh">刷新</button>
+        <span class="wb-sub" id="shown"></span>
+      </div>
+      <div id="records"><div class="empty">正在读取日志…</div></div>
+    </section>
+  </div>
 </main>
 
 <script src="/assets/app.js"></script>
@@ -78,26 +101,196 @@ const TABS = [
   { key: 'pin', name: '旁批变更', match: (x) => ['pin', 'unpin'].includes(x.action) },
   { key: 'error', name: '失败', match: (x) => x.status === 'error' },
 ];
+const HISTORY_FILTERS = [
+  { key: 'all', name: '全部' },
+  { key: 'finished', name: '已读完' },
+  { key: 'reading', name: '在读' },
+];
 let data = { logs: [], chapters: [], summary: {} };
+let historyData = { items: [], summary: {} };
 let filter = 'all';
+let historyFilter = 'all';
+let subView = 'history';
 
 RD.ready(async () => {
   RD.night();
-  const initialUid = new URLSearchParams(location.search).get('uid') || '';
+  const params = new URLSearchParams(location.search);
+  const initialUid = params.get('uid') || '';
+  const initialView = params.get('view') || '';
   if (initialUid && RD.mount('ops-q')) RD.mount('ops-q').value = initialUid;
-  await load();
+  subView = (initialView === 'ops' || initialUid) ? 'ops' : 'history';
+  applySubView();
+
+  RD.mount('subview-toggle').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-subview]');
+    if (!btn) return;
+    subView = btn.dataset.subview || 'history';
+    applySubView();
+  });
+
   RD.mount('ops-q').addEventListener('input', renderAll);
   RD.mount('btn-refresh').addEventListener('click', load);
+  RD.mount('history-q').addEventListener('input', renderHistoryList);
+  RD.mount('btn-history-refresh').addEventListener('click', load);
+  RD.mount('history-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-toggle-uid]');
+    if (!btn || btn.disabled) return;
+    const uid = btn.dataset.toggleUid;
+    const curStatus = btn.dataset.curStatus;
+    const nextStatus = curStatus === 'finished' ? 'reading' : 'finished';
+    const item = (historyData.items || []).find((x) => x.uid === uid);
+    const payload = { action: 'status', status: nextStatus };
+    if (nextStatus === 'finished') {
+      payload.chapter = Number((item && (item.last_chapter || item.chapters)) || 1);
+    }
+    btn.disabled = true;
+    try {
+      await RD.api('/api/reading-progress/' + encodeURIComponent(uid), {
+        method: 'POST',
+        body: payload,
+      });
+      await loadHistoryOnly();
+      RD.toast(nextStatus === 'finished' ? '已标为已读完' : '已改回在读');
+    } catch (err) {
+      btn.disabled = false;
+      RD.toast((err && err.message) || '更新阅读状态失败', true);
+    }
+  });
+
+  await load();
 });
 
-async function load() {
+function applySubView() {
+  const isHistory = subView === 'history';
+  document.querySelectorAll('#subview-toggle button[data-subview]').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.subview === subView));
+  });
+  RD.mount('history-panel').hidden = !isHistory;
+  RD.mount('ops-panel').hidden = isHistory;
+  RD.mount('history-stats').hidden = !isHistory;
+  RD.mount('stats').hidden = isHistory;
+  if (isHistory) {
+    RD.mount('page-eyebrow').textContent = 'reading progress · 工作区/阅读/reading_progress.json';
+    RD.mount('page-title').textContent = '阅读历程';
+    RD.mount('page-lede').textContent = '记录你读过与正在读的每一本书、已读章节进度与读完日期；随时可续读、重读或切换阅读状态。';
+  } else {
+    RD.mount('page-eyebrow').textContent = 'append-only · 工作区/阅读/ops_log.jsonl';
+    RD.mount('page-title').textContent = '章节伴读操作日志';
+    RD.mount('page-lede').textContent = '记录你在各章使用三态伴读、说透这句、词义/译注、拆解前提、问这段、他书对照与旁批钉住的每次操作，点击即可跳回对应正文段落。';
+  }
+}
+
+async function loadHistoryOnly() {
   try {
-    data = await RD.api('/api/records');
+    historyData = await RD.api('/api/reading-history');
+    renderHistory();
   } catch (err) {
-    RD.fail(RD.mount('records'), err.message);
+    RD.fail(RD.mount('history-list'), err.message);
+  }
+}
+
+async function load() {
+  const [histRes, opsRes] = await Promise.allSettled([
+    RD.api('/api/reading-history'),
+    RD.api('/api/records'),
+  ]);
+  if (histRes.status === 'fulfilled') {
+    historyData = histRes.value || { items: [], summary: {} };
+    renderHistory();
+  } else {
+    RD.fail(RD.mount('history-list'), (histRes.reason && histRes.reason.message) || '读取阅读历程失败');
+  }
+  if (opsRes.status === 'fulfilled') {
+    data = opsRes.value || { logs: [], chapters: [], summary: {} };
+    renderAll();
+  } else {
+    RD.fail(RD.mount('records'), (opsRes.reason && opsRes.reason.message) || '读取操作日志失败');
+  }
+}
+
+function formatDateYmd(ts) {
+  if (!ts) return '—';
+  return String(ts).slice(0, 10);
+}
+
+function renderHistory() {
+  const s = historyData.summary || {};
+  RD.mount('history-stats').innerHTML =
+    '<span><b>' + RD.fmt(s.finished_books || 0) + '</b>已读完</span>' +
+    '<span><b>' + RD.fmt(s.reading_books || 0) + '</b>在读</span>' +
+    '<span><b>' + RD.fmt(s.total_read_chapters || 0) + '</b>累计读过章</span>' +
+    '<span><b>' + RD.fmt(s.finished_this_month || 0) + '</b>本月已读</span>';
+  renderHistoryFilters();
+  renderHistoryList();
+}
+
+function renderHistoryFilters() {
+  const items = historyData.items || [];
+  RD.mount('history-filters').innerHTML = HISTORY_FILTERS.map((f) => {
+    const cnt = f.key === 'all' ? items.length : items.filter((x) => x.status === f.key).length;
+    return '<button type="button" data-h-filter="' + f.key + '" aria-pressed="' + (historyFilter === f.key) + '">' +
+      RD.esc(f.name) + ' <span class="mono">' + RD.fmt(cnt) + '</span></button>';
+  }).join('');
+  RD.mount('history-filters').onclick = (e) => {
+    const btn = e.target.closest('button[data-h-filter]');
+    if (!btn) return;
+    historyFilter = btn.dataset.hFilter || 'all';
+    renderHistoryFilters();
+    renderHistoryList();
+  };
+}
+
+function renderHistoryList() {
+  const q = ((RD.mount('history-q') && RD.mount('history-q').value) || '').trim().toLowerCase();
+  const rows = (historyData.items || []).filter((item) => {
+    if (historyFilter !== 'all' && item.status !== historyFilter) return false;
+    if (!q) return true;
+    const hay = [item.uid, item.title, item.zh_title, item.author, item.subject, item.last_chapter_title].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  RD.mount('history-shown').textContent = '显示 ' + RD.fmt(rows.length) + ' 本';
+  const mount = RD.mount('history-list');
+  if (!rows.length) {
+    const emptyMsg = historyFilter === 'finished'
+      ? '还没有标为已读完的书。'
+      : (historyFilter === 'reading' ? '还没有正在读的书。' : '还没有阅读历程记录。');
+    mount.innerHTML = '<div class="empty"><b>' + RD.esc(emptyMsg) + '</b><p>从<a href="/">书架</a>翻开一章，进度会自动记录在这里。</p></div>';
     return;
   }
-  renderAll();
+  mount.innerHTML = rows.map((item) => {
+    const isFinished = item.status === 'finished';
+    const dateStr = formatDateYmd(isFinished ? (item.finished_at || item.last_read_at) : item.last_read_at);
+    const displayTitle = item.zh_title || item.title || item.uid;
+    const readCnt = Number(item.read_chapters_count || 0);
+    const totalCh = Number(item.chapters || 0);
+    const pct = totalCh > 0 ? Math.min(100, Math.max(readCnt > 0 ? 4 : 0, Math.round((readCnt / totalCh) * 100))) : (isFinished ? 100 : 0);
+    const chTarget = Number(item.last_chapter || 1);
+    const goHref = RD.chapterHref(item.uid, chTarget, item.last_block_id || '');
+    const goLabel = isFinished ? '重读 →' : '继续读 →';
+    return '<article class="history-card' + (isFinished ? ' is-finished' : '') + '">' +
+      '<div class="history-date-col">' +
+        '<span class="history-date">' + RD.esc(dateStr) + '</span>' +
+        '<span class="badge ' + (isFinished ? 'finished' : 'reading') + '">' + (isFinished ? '已读完' : '在读') + '</span>' +
+      '</div>' +
+      '<div class="history-main">' +
+        '<div class="history-title-row">' +
+          '<a class="history-title" href="' + RD.bookHref(item.uid) + '">' + RD.esc(displayTitle) + '</a>' +
+          '<span class="history-author">' + RD.esc(item.author || '作者待校') + (item.subject ? ' · ' + RD.esc(item.subject) : '') + '</span>' +
+        '</div>' +
+        '<div class="history-prog-row">' +
+          '<span>已读 ' + RD.fmt(readCnt) + (totalCh > 0 ? ' / ' + RD.fmt(totalCh) : '') + ' 章</span>' +
+          '<span class="history-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></span>' +
+          (item.last_chapter_title ? '<span class="history-last-ch">停在：' + RD.esc(item.last_chapter_title) + '</span>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="history-actions">' +
+        '<button type="button" class="wb-btn" data-toggle-uid="' + RD.esc(item.uid) + '" data-cur-status="' + RD.esc(item.status) + '">' +
+          (isFinished ? '改回在读' : '标为已读') +
+        '</button>' +
+        '<a class="btn btn-primary btn-sm" href="' + goHref + '">' + goLabel + '</a>' +
+      '</div>' +
+    '</article>';
+  }).join('');
 }
 
 function formatTs(ts) {

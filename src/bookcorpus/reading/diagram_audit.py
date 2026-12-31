@@ -7,6 +7,8 @@ import math
 import re
 from typing import Any
 
+from ..llm.lang import ZH_HANS_JSON_RULE, ZH_HANS_PLAIN_RULE
+
 NODE_LABEL_LIMIT = 18
 EDGE_LABEL_LIMIT = 6
 SPATIAL_EDGE_LABEL_LIMIT = 14
@@ -845,6 +847,7 @@ def prompt_for_diagram(
         f"3. 每个节点主标题严格控制在 16 字以内，详细解释放到 detail；边标签控制在 {edge_limit_hint}{node_cap_hint}。\n"
         '4. 每个节点或要点都必须填写来源于本段实际编号的 blocks 数组（例如 ["B02"]），'
         '并注明 source（"原文" 或 "补充"）；source 为 "补充" 时正文开头勿写"补充："，summary 勿复读 reading_note。\n'
+        f"5. {ZH_HANS_PLAIN_RULE}\n"
         f"请按以下 JSON 槽位输出：{{{schema_hint}}}"
     )
     book_title = (book or {}).get("title") or ""
@@ -901,6 +904,7 @@ def prompt_for_extension(
         f"{scope_hint}\n"
         f"{spoiler_rule}"
         f"{guidance_block}"
+        f"{ZH_HANS_JSON_RULE}\n"
         '严格区分 [原文] 与 [补充]（source 为 "补充" 时 body 开头禁止写"补充对照："或"补充："），'
         "严禁输出坐标或样式，只输出一个严格 JSON 对象（不要围栏）：\n"
         f"{spec['instruction']}"

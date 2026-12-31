@@ -105,11 +105,31 @@ def no_key_server(reading_root):
 
 
 def test_pages_and_retired_routes(server):
+    page_markers = {
+        "/": ("shelf-status-filters", "shelf-inspector-status"),
+        "/catalog": ("'reading'", "'finished'"),
+        "/book/B0001": ("btn-book-status", "reading_progress"),
+        "/chapter/B0001/01": ("/assets/chapter.js",),
+        "/records": ("subview-toggle", "history-panel", "ops-panel", "/api/reading-history"),
+    }
     for page in ("/", "/catalog", "/book/B0001", "/chapter/B0001/01", "/records"):
         status, body, headers = _request(server, page)
         assert status == 200
         assert "text/html" in headers.get("Content-Type", "")
         assert "工单" not in body or page == "/"  # 页面已清除工单系统
+        for marker in page_markers[page]:
+            assert marker in body, f"{page} missing {marker}"
+
+    status, ch_js, _ = _request(server, "/assets/chapter.js")
+    assert status == 200
+    for marker in (
+        "chapter-pager",
+        "btn-spine-status",
+        "btn-ch-finish",
+        "recordChapterProgress",
+        "/api/reading-progress/",
+    ):
+        assert marker in ch_js, f"chapter.js missing {marker}"
 
     for gone in (
         "/reader/B0001/01",

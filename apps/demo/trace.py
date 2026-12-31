@@ -52,6 +52,8 @@ import vec_search
 from thinking import DEFAULT as DEFAULT_THINKING
 from thinking import normalize as normalize_thinking
 
+from bookcorpus.llm.lang import ZH_HANS_PLAIN_RULE
+
 _PATHS = demo_context.build_paths()
 ROOT = str(_PATHS.root)
 
@@ -191,6 +193,9 @@ def _prompt(question):
         "- 一个 term 只表达一个概念，严禁把“朝代/人物 + 主题”拼成长词或短语（如「宋朝金融史」「宋代货币」「交子纸币」「某人挨打」「挨打原因」）。\n"
         "- 先放锚点词（朝代/人物/书名/地点），再放主题词（制度/领域），再放具体物件或机制词（如 交子、飞钱、柜坊）；同义词要参与首轮检索必须直接放进 terms，不要只放在 groups。\n"
         "- 不要输出单字词（除非不可替代的专名），也不要输出 介绍、影响、发展、问题、关系、情况、原因、过程、哪些、怎么、为什么 等空泛词或疑问词。\n"
+        "- terms 和 groups 优先输出简体中文检索词（同时允许为外文/繁体专名保留必要的同义变体）。"
+        + ZH_HANS_PLAIN_RULE
+        + "\n"
         "- groups 用于后续章节与段落重排：覆盖人物、事件、制度、同义近义表达；每组 2 到 6 个说法。\n"
         "示例：\n"
         '- 问「介绍下宋朝的金融史」：不要输出 ["宋朝金融史","宋代金融","交子纸币"]，应输出 {"terms":["宋朝","宋代","金融","货币","交子","纸币"],"groups":[{"name":"朝代","variants":["宋朝","宋代","北宋","南宋"]},{"name":"货币制度","variants":["交子","会子","纸币","铜钱","金融"]}]}\n'

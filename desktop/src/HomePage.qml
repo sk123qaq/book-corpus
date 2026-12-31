@@ -62,6 +62,9 @@ Item {
         contentWidth: width
         contentHeight: mainCol.implicitHeight + 48
         clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        maximumFlickVelocity: 6000
+        flickDeceleration: 2400
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
         ColumnLayout {

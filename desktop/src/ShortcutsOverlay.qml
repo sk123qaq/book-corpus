@@ -29,6 +29,10 @@ GlassDialog {
                 { key: "Ctrl+O", desc: "导入电子书到收件箱" },
                 { key: "Ctrl+,", desc: "设置与运行环境检查" },
                 { key: "Ctrl+B", desc: "展开 / 收起左侧栏" },
+                { key: "[", desc: "展开 / 收起左侧书脊" },
+                { key: "]", desc: "展开 / 收起右侧伴读" },
+                { key: "F", desc: "专注阅读模式" },
+                { key: "Ctrl+=/−/0", desc: "调整或重置正文字号" },
                 { key: "F1 / Ctrl+?", desc: "显示快捷键面板" },
                 { key: "Ctrl+Q", desc: "安全退出应用" }
             ]

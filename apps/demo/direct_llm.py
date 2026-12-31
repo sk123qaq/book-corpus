@@ -36,11 +36,13 @@ import runlog
 
 from bookcorpus.llm import anthropic_adapter, openai_adapter
 from bookcorpus.llm import client as llm_client
+from bookcorpus.llm.lang import ZH_HANS_JSON_RULE
 from bookcorpus.llm.types import ANTHROPIC_API, LLMConfig, LLMError, StreamEvent, normalize_api
 
 SYSTEM_PROMPT = (
     "你是书库原文问答助手，只根据给出的书库候选原文与只读工具（book_grep、read）作答。\n"
     "严禁编造原文中不存在的事实、人物、数字或引文；所有结论都要有原文支撑。\n"
+    f"{ZH_HANS_JSON_RULE}\n"
     "严格按用户要求输出单个合法 JSON 对象，不要代码块、不要额外说明文字。"
 )
 

@@ -34,16 +34,23 @@ ORIGIN_RE = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$")
 ROUTES = [
     (re.compile(r"^/api/shelf$"), "shelf"),
     (re.compile(r"^/api/catalog$"), "catalog"),
+    (re.compile(r"^/api/book/([A-Za-z0-9_-]+)/zh-hans/estimate$"), "book_zh_hans_estimate"),
+    (re.compile(r"^/api/book/([A-Za-z0-9_-]+)/zh-hans/status$"), "book_zh_hans_status"),
+    (re.compile(r"^/api/book/([A-Za-z0-9_-]+)/zh-hans$"), "book_zh_hans"),
     (re.compile(r"^/api/book/([A-Za-z0-9_-]+)$"), "book"),
+    (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)/zh-hans$"), "chapter_zh_hans"),
     (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)/cached-tools$"), "chapter_cached_tools"),
     (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)/companion$"), "chapter_companion"),
     (re.compile(r"^/api/chapter/([A-Za-z0-9_-]+)/(\d+)$"), "chapter"),
+    (re.compile(r"^/api/zh-hans/text$"), "zh_hans_text"),
     (re.compile(r"^/api/assist$"), "assist"),
     (re.compile(r"^/api/assist/pin$"), "assist_pin"),
     (re.compile(r"^/api/assist/pin/([A-Za-z0-9_-]+)/(\d+)/([A-Za-z0-9_-]+)$"), "assist_unpin_full"),
     (re.compile(r"^/api/assist/pin/([A-Za-z0-9_-]+)$"), "assist_unpin"),
     (re.compile(r"^/api/chapter-map/([A-Za-z0-9_-]+)/(\d+)$"), "chapter_map"),
     (re.compile(r"^/api/chapter-companion/([A-Za-z0-9_-]+)/(\d+)$"), "chapter_companion_gen"),
+    (re.compile(r"^/api/reading-history$"), "reading_history"),
+    (re.compile(r"^/api/reading-progress/([A-Za-z0-9_-]+)$"), "reading_progress"),
     (re.compile(r"^/api/records$"), "records"),
     (re.compile(r"^/api/asset$"), "asset"),
 ]
@@ -178,6 +185,18 @@ class Handler(BaseHTTPRequestHandler):
                 if name == "chapter_companion_gen":
                     self._post_chapter_companion(match.group(1), int(match.group(2)))
                     return
+                if name == "chapter_zh_hans":
+                    self._post_chapter_zh_hans(match.group(1), int(match.group(2)))
+                    return
+                if name == "book_zh_hans":
+                    self._post_book_zh_hans(match.group(1))
+                    return
+                if name == "zh_hans_text":
+                    self._post_zh_hans_text()
+                    return
+                if name == "reading_progress":
+                    self._post_reading_progress(match.group(1))
+                    return
                 self._json(405, {"error": "该路由不支持 POST"})
                 return
             self._error(404, "没有这个接口")
@@ -210,6 +229,15 @@ class Handler(BaseHTTPRequestHandler):
                         self._json(400, {"error": "请提供 uid 与章号 n"})
                         return
                     self._delete_assist_pin(uid, int(n_raw), match.group(1))
+                    return
+                if name == "chapter_zh_hans":
+                    clear_raw = (query.get("clear") or [""])[0].strip().lower()
+                    self._delete_chapter_zh_hans(
+                        match.group(1), int(match.group(2)), clear=clear_raw in ("1", "true", "yes")
+                    )
+                    return
+                if name == "book_zh_hans":
+                    self._delete_book_zh_hans(match.group(1))
                     return
                 self._json(405, {"error": "该路由不支持 DELETE"})
                 return
@@ -284,6 +312,20 @@ class Handler(BaseHTTPRequestHandler):
                 q = (query.get("q") or [""])[0]
                 subject = (query.get("subject") or [""])[0]
                 self._json(200, self.service.catalog(q, subject), head)
+            elif name == "book_zh_hans_estimate":
+                try:
+                    data = self.service.estimate_book_zh_hans(match.group(1))
+                except FileNotFoundError:
+                    self._json(404, {"error": "没有这本书"}, head)
+                else:
+                    self._json(200, data, head)
+            elif name == "book_zh_hans_status":
+                try:
+                    data = self.service.book_zh_hans_status(match.group(1))
+                except FileNotFoundError:
+                    self._json(404, {"error": "没有这本书"}, head)
+                else:
+                    self._json(200, data, head)
             elif name == "book":
                 data = self.service.book(match.group(1))
                 if data is None:
@@ -308,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "没有这一章"}, head)
                 else:
                     self._json(200, data, head)
+            elif name == "reading_history":
+                self._json(200, self.service.reading_history(), head)
             elif name == "records":
                 uid = (query.get("uid") or [None])[0] or None
                 action = (query.get("action") or [None])[0] or None
@@ -533,6 +577,165 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": str(exc)})
         except Exception as exc:
             self._json(502, {"error": str(exc)})
+        else:
+            self._json(200, result)
+
+    def _post_chapter_zh_hans(self, uid, n):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            data = self._body(required=False)
+            mode = str(data.get("mode") or "auto").strip().lower()
+            if mode not in ("auto", "opencc", "llm"):
+                raise ValueError("mode 必须是 auto、opencc 或 llm")
+            force = data.get("force", False)
+            if not isinstance(force, bool):
+                raise ValueError("force 必须是布尔值")
+            stream = data.get("stream", False)
+            if not isinstance(stream, bool):
+                raise ValueError("stream 必须是布尔值")
+            model = str(data.get("model") or "").strip() or None
+            if model and len(model) > 80:
+                raise ValueError("模型名非法")
+            effort_raw = str(data.get("effort") or "").strip().lower()
+            if effort_raw and effort_raw not in EFFORTS:
+                raise ValueError("reasoning_effort 只能是 %s" % "/".join(EFFORTS))
+            effort = effort_raw or None
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+            return
+
+        if not stream:
+            try:
+                result = self.service.convert_chapter_zh_hans(
+                    uid, n, mode=mode, force=force, model=model, effort=effort
+                )
+            except FileNotFoundError:
+                self._json(404, {"error": "找不到章节"})
+            except MissingConfigError as exc:
+                payload = exc.as_payload()
+                if "fix" not in payload and payload.get("missing"):
+                    payload["fix"] = payload["missing"][0].get("fix", "")
+                self._json(400, payload)
+            except (TypeError, ValueError) as exc:
+                self._json(400, {"error": str(exc)})
+            except Exception as exc:
+                self._json(502, {"error": str(exc)})
+            else:
+                self._json(200, result)
+            return
+
+        self._sse_start()
+
+        def emit_event(event_name, payload):
+            with contextlib.suppress(OSError):
+                self._sse_event(event_name, payload)
+
+        try:
+            result = self.service.convert_chapter_zh_hans(
+                uid, n, mode=mode, force=force, model=model, effort=effort, on_event=emit_event
+            )
+        except MissingConfigError as exc:
+            emit_event("error", exc.as_payload())
+            return
+        except Exception as exc:
+            emit_event("error", {"error": str(exc)})
+            return
+        emit_event("done", result)
+
+    def _delete_chapter_zh_hans(self, uid, n, *, clear=False):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            result = self.service.cancel_chapter_zh_hans(uid, n, clear=clear)
+        except FileNotFoundError:
+            self._json(404, {"error": "找不到章节"})
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+        else:
+            self._json(200, result)
+
+    def _post_book_zh_hans(self, uid):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            data = self._body(required=False)
+            mode = str(data.get("mode") or "auto").strip().lower()
+            if mode not in ("auto", "opencc", "llm"):
+                raise ValueError("mode 必须是 auto、opencc 或 llm")
+            force = data.get("force", False)
+            if not isinstance(force, bool):
+                raise ValueError("force 必须是布尔值")
+            model = str(data.get("model") or "").strip() or None
+            if model and len(model) > 80:
+                raise ValueError("模型名非法")
+            effort_raw = str(data.get("effort") or "").strip().lower()
+            if effort_raw and effort_raw not in EFFORTS:
+                raise ValueError("reasoning_effort 只能是 %s" % "/".join(EFFORTS))
+            effort = effort_raw or None
+            result = self.service.start_book_zh_hans(uid, mode=mode, force=force, model=model, effort=effort)
+        except FileNotFoundError:
+            self._json(404, {"error": "找不到书籍"})
+        except MissingConfigError as exc:
+            payload = exc.as_payload()
+            if "fix" not in payload and payload.get("missing"):
+                payload["fix"] = payload["missing"][0].get("fix", "")
+            self._json(400, payload)
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+        except Exception as exc:
+            self._json(502, {"error": str(exc)})
+        else:
+            status = 202 if result.get("async") else 200
+            self._json(status, result)
+
+    def _delete_book_zh_hans(self, uid):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            result = self.service.cancel_book_zh_hans(uid)
+        except FileNotFoundError:
+            self._json(404, {"error": "找不到书籍"})
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+        else:
+            self._json(200, result)
+
+    def _post_zh_hans_text(self):
+        try:
+            data = self._body(required=False)
+            text = str(data.get("text") or "")
+            converted = self.service.convert_short_text_zh_hans(text)
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
+        else:
+            self._json(200, {"text": converted})
+
+    def _post_reading_progress(self, uid):
+        try:
+            if not UID_RE.match(uid or ""):
+                raise ValueError("uid 非法")
+            data = self._body()
+            action = str(data.get("action") or "touch").strip().lower()
+            status = str(data.get("status") or "").strip().lower()
+            raw_ch = data.get("chapter") if data.get("chapter") is not None else data.get("n")
+            chapter_n = None
+            if raw_ch is not None and str(raw_ch).strip() != "":
+                if isinstance(raw_ch, bool):
+                    raise ValueError("章号必须是整数")
+                chapter_n = int(raw_ch)
+            block_id = str(data.get("block_id") or "")
+            result = self.service.update_reading_progress(
+                uid,
+                action=action,
+                chapter_n=chapter_n,
+                block_id=block_id,
+                status=status,
+            )
+        except FileNotFoundError as exc:
+            self._json(404, {"error": str(exc)})
+        except (TypeError, ValueError) as exc:
+            self._json(400, {"error": str(exc)})
         else:
             self._json(200, result)
 

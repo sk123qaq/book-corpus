@@ -9,6 +9,7 @@ import json
 import time
 from pathlib import Path
 
+from ..llm.lang import ZH_HANS_JSON_RULE
 from . import events
 from .map_schema import PROMPT_VERSION, ChapterModelError, validate_chapter_model
 from .mdparse import BLOCK_VERSION
@@ -66,6 +67,7 @@ SYSTEM_PROMPT = "\n".join(
         "装饰图不得进入 unit 或 figure；不得声称图或图注里没有的数字。",
         "14. 宁可少而连贯，不要一句一个 unit；不要编造 section 标题、引文、数字或合并单元格归属。"
         "hard_info 必须是布尔值；hard_info_note 只放逐字原文短语。",
+        f"15. {ZH_HANS_JSON_RULE}（quotes[].text、terms[].quote、hard_info_note 仍必须与输入原文逐字一致。）",
         "",
         "输出只包含 JSON，不要 markdown 围栏，不要解释。",
     ]

@@ -12,6 +12,8 @@
     <file alias="OpsMobileView.qml">OpsMobileView.qml</file>
     <file alias="OpsLogsView.qml">OpsLogsView.qml</file>
     <file alias="ReadingPage.qml">ReadingPage.qml</file>
+    <file alias="ReadingSpine.qml">ReadingSpine.qml</file>
+    <file alias="ReadingRecordsView.qml">ReadingRecordsView.qml</file>
     <file alias="ReadingCompanionDock.qml">ReadingCompanionDock.qml</file>
     <file alias="DiagramWebView.qml">DiagramWebView.qml</file>
     <file alias="TypographyPopover.qml">TypographyPopover.qml</file>

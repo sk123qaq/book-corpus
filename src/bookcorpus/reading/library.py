@@ -13,7 +13,7 @@ from ..md.roles import load_manifest_chapter_roles, resolve_chapter_role
 from ..scripts.layout import Layout, find_root
 from ..scripts.lib_common import DOWNLOAD_SITE_TOKEN_RE
 from .chapters import merge_title_pages
-from .footnotes import NOTE_CHAPTER_TITLE_RE, resolve_chapter_footnotes
+from .footnotes import is_cross_file_note_title, resolve_chapter_footnotes
 from .mdparse import non_space_count, parse_markdown
 from .shelf_index import ShelfIndex
 
@@ -273,7 +273,7 @@ class Library:
         note_titles = [
             str(item.get("title") or "")
             for item in self.chapters(uid)
-            if NOTE_CHAPTER_TITLE_RE.match(str(item.get("title") or "").strip())
+            if is_cross_file_note_title(str(item.get("title") or "").strip())
         ]
         parsed = parse_markdown(
             raw,

@@ -1,6 +1,6 @@
 # 书库术语表（GLOSSARY）
 
-状态：living · 2026-11-25
+状态：living · 2026-12-31
 失效源：.agents/skills/verify-book-corpus/features/*.md src/bookcorpus/reading/book_types.py apps/reading/server.py apps/ops/server.py apps/demo/server.py
 
 本表定义 `book-corpus` 五个本地应用与阅读/检索/运维链路的现行术语，口径以 `.agents/skills/verify-book-corpus/features/*.md` 为准。书库目录与账本词（`uid`、人账、机账、批次、拆章、存档、冷宫）另见 `AGENTS.md`「文件地图」。
@@ -17,7 +17,9 @@
 
 - **正文工作台**：章页打开即 0 秒直出 100% 原文，不设阻塞阅读的工单或审批。正文经 `mdparse` 切分为带稳定编号 `B%02d`（DOM `#blk-B01`）与原文件行号（`start_line`/`end_line`）的块。
 - **块版本（`BLOCK_VERSION`）**：`src/bookcorpus/reading/mdparse.py` 的解析器块号契约，当前为 `2`。知识地图缓存键、`assist_notes` / `chapter_map` / `chapter_tool` 的有效性都带这个版本；解析规则改变块号时旧缓存自动失效，不会带着错位 `Bxx` 静默命中。
-- **脚注跳转与跨文件直达**：`mdparse` 与 `src/bookcorpus/reading/footnotes.py` 解析 EPUB/PDF 转档残留的各类行内注标与注释定义，在 `/api/chapter` 返回块内 `fn_refs` / `item_fn_refs` 与章级 `footnotes`。行内 `note*.png` 等小图标折进句子并按顺序与数字尾注配对，裸 `注N` / `[N]` / `①` 只在有本地定义或独立注释章时启用；整块 HTML 表格解析为 `kind="table"`。章内注点击上标滚至对应注文（`.reader-footnote-item`），经底部浮条（`#fn-return-bar`）或注段内「↩ 返回正文」回到原注释点；正文与注释分属不同文件时弹出 `#fn-tip-popover`，可定位具体注释块时经 `?from=footnote&fn=...&src_n=...#blk-<id>` 新标签直达目标块并显示「来自正文注释」来源条。
+- **脚注跳转与跨文件直达**：`mdparse` 与 `src/bookcorpus/reading/footnotes.py` 解析 EPUB/PDF 转档残留的各类行内注标与注释定义，在 `/api/chapter` 返回块内 `fn_refs` / `item_fn_refs` 与章级 `footnotes`。行内 `note*.png` 等小图标折进句子并按顺序与数字尾注配对，裸 `注N` / `[N]` / `①` 与行尾裸顺序注号（匹配文末「參考資料/参考文献」或跨章顺序尾注）在有对应定义时自动提取；整块 HTML 表格解析为 `kind="table"`。鼠标悬停上标可预览注文摘要；章内注点击上标滚至对应注文（`.reader-footnote-item`），经底部浮条（`#fn-return-bar`）或注段内「↩ 返回正文」回到原注释点；正文与注释分属不同文件时弹出 `#fn-tip-popover`，可定位具体注释块时经 `?from=footnote&fn=...#blk-<id>` 新标签直达目标块并显示「来自正文注释」来源条。
+- **简体转换与对照阅读（`zh_hans`）**：不改写原书 `books/<uid>/md/`，派生层按块 1:1 落 `工作区/阅读/<uid>/ch/<nn>/zh_hans.json`（含重算后的 `fn_offsets` / `fn_previews`）与书级 `zh_hans_meta.json` / `zh_hans_glossary.json`。繁体书走本机 OpenCC `tw2sp` 秒级整书转换，外语书走 LLM 按块流式分块翻译（SSE `chunk_done` 逐块落盘、断点续译、支持取消与全书后台队列）。已有简体层时默认以「简体」视图打开，支持「简体 / 对照 / 原文」三态切换与简体模式下单段「原」展开；伴读、导图、问答与日课模型输出默认使用中国大陆简体中文。
+- **阅读进度与阅读历程（`reading_progress`）**：持久化于 `工作区/阅读/reading_progress.json`（桌面端与网页端共享，冷启动无副作用回填历史 `ops_log.jsonl`）。打开章节自动记录「在读」、滚动停顿静默同步段落锚点与已读章节集合，续读自动回到上次章与段落；支持在书脊、末章底栏、书页、书架右键/检视条与历程页手动标为「已读完」或改回「在读」（重访已读完书籍不会误降回在读）。接口为 `POST /api/reading-progress/<uid>` 与 `GET /api/reading-history`。
 - **阅读视角（`reading_profile`）**：由 `src/bookcorpus/reading/book_types.py` 按人账学科（`book.json` 的 `subjects`）即时推导出的 7 类阅读策略：`practical`（实用型书）、`literature`（想象文学，含 `fiction/drama/poetry` 子类）、`history`（历史书）、`science`（科学与数学）、`philosophy`（哲学书）、`social`（社会科学，兼兜底）、`visual`（图册与视觉）。读者可在章页 `#profile-select` 临时切换（存浏览器 `localStorage`，不写回 `tables/ledger.db`）。
 - **结构蓝图（Blueprint）**：跨 7 类阅读视角共 19 种强类型图表骨架（DAG / 矩阵 / 临界相变分段轴与真实参数曲线 / 二维空间与舞台画布），走五步防重叠流水线（蓝图 Schema 约束 → 模型填纯语义 JSON → `diagram_audit.py` 审计与超长分流 → `diagram_renderer.js` 离屏测量、正交避障或二维推斥渲染 → 实时几何碰撞质检）。其中科学视角 `derivation_dag` 支持公理演绎与实验推理双范式，`sensitivity_chart` 支持 `regime_threshold` / `numeric_curve` / `not_applicable` 三模式，`system_flow` 专画物理/演化机制并支持 `not_applicable`。所有节点带 `Bxx` 原文锚点，点击可回跳正文；支持 `#zoom-modal` 宽屏全览。全章缓存落 `工作区/阅读/<uid>/ch/<nn>/chapter_tools/`。
 - **社会科学五工具（`social` 视角）**：`causal_loop` / `concept_matrix` / `metric_chart` 三张蓝图加 `method_audit` / `actor_incentives` 两个扩展动作。`causal_loop` 的节点只用 `driver`（核心驱动）/ `policy`（制度干预）/ `mechanism`（传导机制）/ `outcome`（宏观结果）/ `lockin`（锁定/风险）五种社科角色，边带 `polarity`（`+` 增强 / `-` 抑制）与可选 `delay`，`data.loops` 标主反馈环；混入方法论或测量误区的节点会被审计剔除。`metric_chart` 只画原文真实数字，`data.mode` 为 `series`（时间序列）/ `comparison`（前后或分组对比）/ `not_applicable`（纯定性章节，带 `reason` 与带块号的 `highlights`），不再有 `tension` 式的 0–100 伪指数，数值也不做 0–100 钳制。`concept_matrix` 抽学派或政策立场的口径对立，行内块号最多 3 个；`method_audit` 固定三分区（研究方法与证据来源 / 因果识别与样本局限 / 后续演进与反例边界）；`actor_incentives` 按行动者拆 `role_tag` / `incentive` / `constraint` / `strategy`。窄抽屉下 `causal_loop` 与 `concept_matrix` 改为卡片流，宽屏全览仍用图谱与大表。
@@ -27,7 +29,7 @@
 - **划词伴读（Assist）**：`POST /api/assist`，支持 `selection` / `chapter` 两种作用域、5 个基础动作（`explain` / `translate` / `diagram` / `critique` / `ask`）与 13 个视角扩展动作；默认 SSE 流式返回（`delta` / `diagram` / `done` / `error`）。划词条另附「跨书找相关 ↗」直达 8765 的 `mode=related`。
 - **旁批与钉住（Pins）**：经 `POST /api/assist/pin` 将伴读结果锚定到段落末尾，持久化在 `工作区/阅读/<uid>/ch/<nn>/assist_notes.json`；删除走 `DELETE /api/assist/pin/<uid>/<n>/<id>`。
 - **跨页定位（`/open`）**：从 8765 找一段或 8772 往期日课携带 `uid`、`path`、`line`、`q`、`from` 跳转到对应章页，渲染顶部来源条 `#arrival-banner` 并高亮命中块（`.reader-block.hit`、`mark.hl-hit`）。
-- **操作日志（Records）**：追加写入 `工作区/阅读/ops_log.jsonl`，在 `/records` 按全部、知识地图、划词伴读、旁批变更、失败五个页签检索，支持「定位 →」回跳段落。
+- **操作日志与阅读历程（Records）**：`/records` 顶部支持「阅读历程」（默认，调 `GET /api/reading-history`，展示已读完/在读统计、筛选与时间线进度）与「AI 操作日志」（调 `GET /api/records`，追加写入 `工作区/阅读/ops_log.jsonl`，按全部、知识地图、划词伴读、旁批变更、失败五个页签检索并支持「定位 →」回跳段落）两个子视图。
 
 ## 检索与同步
 

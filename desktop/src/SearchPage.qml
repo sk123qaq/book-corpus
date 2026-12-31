@@ -1458,6 +1458,47 @@ Item {
                 }
             }
 
+            // Book scope chip when launched from ReadingSpine
+            RowLayout {
+                visible: searchModel.scopedBookUid.length > 0
+                Layout.fillWidth: true
+                spacing: 8
+
+                Rectangle {
+                    implicitWidth: scopeRow.implicitWidth + 18
+                    implicitHeight: 26
+                    radius: 13
+                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.22)
+                    border.width: 1
+                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.36)
+
+                    RowLayout {
+                        id: scopeRow
+                        anchors.centerIn: parent
+                        spacing: 6
+                        Label {
+                            text: "限定本书：《" + (searchModel.scopedBookTitle || searchModel.scopedBookUid) + "》"
+                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                            font.weight: Font.DemiBold
+                            color: theme.light ? Qt.darker(theme.accent, 1.32) : theme.accent
+                        }
+                        Label {
+                            text: "×"
+                            font.pixelSize: Math.max(11, theme.fontSize - 1)
+                            font.weight: Font.Bold
+                            color: theme.light ? Qt.darker(theme.accent, 1.32) : theme.accent
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: searchModel.clearBookScope()
+                    }
+                }
+                Item { Layout.fillWidth: true }
+            }
+
             // Floating glass composer bar
             GlassCard {
                 Layout.fillWidth: true

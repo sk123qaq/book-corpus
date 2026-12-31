@@ -49,6 +49,8 @@ import defpass
 import lib_fts_cjk as cjk
 import qsearch
 
+from bookcorpus.llm.lang import ZH_HANS_PLAIN_RULE
+
 DB = book_score.DB
 LIBDB = book_score.LIBDB
 CACHE = os.path.join(PATHS.index_dir, "expand_cache")
@@ -355,7 +357,7 @@ def prompt_for(question, book, packet, extra=""):
         '或 {"need_more": true, "reason": "...", "request": {"type": "full"}}\n'
         "约束：evidence_lines 必须是上面给出的行号；queries 恰好 3 条，每条至少两个原文没出现的词。\n"
         '检索式正例（原文没有「次贷」「衍生品」）："房贷风险是怎么转手的"、"评级机构为什么不可信"。\n'
-        "不要照抄本章的专名和术语。"
+        "不要照抄本章的专名和术语。\n" + ZH_HANS_PLAIN_RULE
     )
     return head + extra + body + rules
 

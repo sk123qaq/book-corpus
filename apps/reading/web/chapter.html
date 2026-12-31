@@ -36,6 +36,7 @@
       <a class="nav-tab" href="/catalog">书目</a>
       <a class="nav-tab" href="/records">日志</a>
     </nav>
+    <div class="zh-top-ctrl" id="zh-top-ctrl" hidden></div>
     <div class="popover-wrap desk-popover-wrap" id="typo-wrap">
       <button type="button" class="icon-btn desk-icon-btn desk-typo-btn" id="btn-typo" popovertarget="typo-popover" aria-expanded="false" aria-label="排版设置" title="字号、版宽与专注模式"><span style="font-family:var(--serif);font-weight:700">Aa</span></button>
       <div class="popover-card desk-popover" id="typo-popover" popover="auto" aria-label="排版设置">
@@ -58,6 +59,11 @@
         <div class="pop-foot desk-pop-foot">
           <button type="button" class="pop-action desk-pop-action" id="btn-focus-mode" aria-pressed="false">专注阅读（隐藏左右栏）</button>
         </div>
+        <div class="pop-foot desk-pop-foot zh-pop-section" id="typo-zh-section">
+          <span class="pop-lbl desk-pop-lbl">语言转换</span>
+          <button type="button" class="pop-action desk-pop-action" id="btn-manual-opencc">繁转简（OpenCC）</button>
+          <button type="button" class="pop-action desk-pop-action" id="btn-manual-llm">AI 译为简体（本章）</button>
+        </div>
       </div>
     </div>
     <div class="theme-seg" role="group" aria-label="纸色主题">
@@ -79,6 +85,30 @@
 <div class="selection-bar" id="selection-bar" role="toolbar" aria-label="划词伴读工具"></div>
 <div class="fn-return-bar" id="fn-return-bar" hidden role="region" aria-label="注释返回条"></div>
 <div class="fn-tip-popover" id="fn-tip-popover" popover="auto" aria-label="注释提示"></div>
+<div class="zh-menu-pop popover-card desk-popover" id="zh-foreign-menu" popover="auto" aria-label="译为简体选项">
+  <button type="button" class="zh-menu-item" id="btn-zh-translate-chapter">
+    <strong>译本章</strong>
+    <small>AI 流式分块翻译当前章，边翻边读</small>
+  </button>
+  <button type="button" class="zh-menu-item" id="btn-zh-translate-book">
+    <strong>译全书</strong>
+    <small>先估算待译章数与字数，确认后后台队列执行</small>
+  </button>
+</div>
+<div class="zh-menu-pop popover-card desk-popover" id="zh-more-menu" popover="auto" aria-label="简体更多操作"></div>
+<dialog class="zh-confirm-dialog" id="zh-book-dialog" aria-labelledby="zh-book-dialog-title">
+  <div class="zh-dialog-head">
+    <h3 id="zh-book-dialog-title">译全书为简体</h3>
+    <button type="button" class="desk-icon-btn sm" id="btn-zh-dialog-close" aria-label="关闭">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="zh-dialog-body" id="zh-book-dialog-body"></div>
+  <div class="zh-dialog-foot">
+    <button type="button" class="desk-ghost-btn" id="btn-zh-dialog-cancel">取消</button>
+    <button type="button" class="desk-primary-btn" id="btn-zh-dialog-confirm">开始后台翻译</button>
+  </div>
+</dialog>
 <button type="button" class="drawer-fab" id="btn-drawer-fab" hidden aria-label="打开伴读面板" title="打开伴读（快捷键 ]）"><span class="drawer-fab-dot" aria-hidden="true"></span><span>伴读</span></button>
 
 <script src="/assets/app.js"></script>

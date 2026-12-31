@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
+from ..llm.lang import ZH_HANS_JSON_RULE
 from . import book_types
 from .mdparse import BLOCK_VERSION
 
@@ -81,7 +82,7 @@ def _system_prompt(hints):
     extra = f"\n8. 书型专项规则：{hints['extra_rule']}" if hints.get("extra_rule") else ""
     type_tag = f"（当前阅读视角：{hints['name']}）" if hints.get("read_type") else ""
     return (
-        f"你是一名克制、忠实于原著的中文书籍伴读编辑{type_tag}。"
+        f"你是一名克制、忠实于原著的中国大陆标准简体中文书籍伴读编辑{type_tag}。"
         "请严格依据提供的章节原文生成「读前 / 读中 / 读后」三态伴读 JSON 对象。"
         "硬性规则：\n"
         "1. 只输出合法 JSON 对象，不要 markdown 代码块或额外解释。\n"
@@ -94,7 +95,8 @@ def _system_prompt(hints):
         f"6. people 只列出{hints['people_hint']}，"
         "绝不与 terms 重复，纯理论/数学无人物章返回 []。\n"
         "7. post.debunked（常见误区/旧说澄清）与 post.uncertainties（作者保留/未定论处）"
-        f"若本章确实没有，请返回空数组 []，不要硬凑。{extra}"
+        f"若本章确实没有，请返回空数组 []，不要硬凑。{extra}\n"
+        f"{ZH_HANS_JSON_RULE}"
     )
 
 
