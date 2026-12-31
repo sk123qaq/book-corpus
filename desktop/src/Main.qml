@@ -21,13 +21,15 @@ ApplicationWindow {
     readonly property int pageIndex: backend.activeTab === "home" ? 0
                                    : (backend.activeTab === "search" ? 1
                                    : (backend.activeTab === "reading" ? 2
-                                   : (backend.activeTab === "daily" ? 3 : 4)))
+                                   : (backend.activeTab === "daily" ? 3
+                                   : (backend.activeTab === "ops" ? 4 : 5))))
     readonly property string pageTitle: {
         if (backend.activeTab === "home") return "今日概览"
         if (backend.activeTab === "search") return "找一段"
         if (backend.activeTab === "reading") return "翻开书"
         if (backend.activeTab === "daily") return "往期日课"
-        if (backend.activeTab === "ops") return "统一操作台"
+        if (backend.activeTab === "ops") return "操作台"
+        if (backend.activeTab === "mobile") return "手机同步"
         return "书库"
     }
     readonly property bool dialogOpen: wizardDialog.opened || settingsDialog.opened
@@ -37,6 +39,8 @@ ApplicationWindow {
         backend.refreshAll()
         if (backend.activeTab === "ops") {
             opsModel.refreshAll()
+        } else if (backend.activeTab === "mobile") {
+            opsModel.refreshMobile(true)
         } else if (backend.activeTab === "search") {
             searchModel.refreshSessions()
         } else if (backend.activeTab === "reading") {
@@ -54,6 +58,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+3"; onActivated: backend.switchTab("reading") }
     Shortcut { sequence: "Ctrl+4"; onActivated: backend.switchTab("daily") }
     Shortcut { sequence: "Ctrl+5"; onActivated: backend.switchTab("ops") }
+    Shortcut { sequence: "Ctrl+6"; onActivated: backend.switchTab("mobile") }
     Shortcut { sequence: "Ctrl+K"; onActivated: commandPalette.open() }
     Shortcut { sequence: "Ctrl+O"; onActivated: backend.pickAndImportBooks() }
     Shortcut { sequence: "Ctrl+,"; onActivated: settingsDialog.open() }
@@ -317,7 +322,7 @@ ApplicationWindow {
                 }
             }
 
-            // Main content stack (5 native soft-glass views)
+            // Main content stack (6 native soft-glass views)
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -335,6 +340,16 @@ ApplicationWindow {
                 DailyPage {}
 
                 OpsPage {}
+
+                Item {
+                    OpsMobileView {
+                        anchors.fill: parent
+                        anchors.leftMargin: 24
+                        anchors.rightMargin: 22
+                        anchors.topMargin: 12
+                        anchors.bottomMargin: 14
+                    }
+                }
             }
 
             // Slim frosted bottom status bar
@@ -368,6 +383,54 @@ ApplicationWindow {
                         font.pixelSize: Math.max(10, theme.fontSize - 3)
                         color: theme.muted
                     }
+
+                    // Active background job pill
+                    Rectangle {
+                        visible: opsModel.activeJobCount > 0 && opsModel.activeJobSummary.length > 0
+                        implicitWidth: actJobRow.implicitWidth + 18
+                        implicitHeight: 19
+                        radius: 10
+                        color: actJobMa.containsMouse
+                               ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.18 : 0.28)
+                               : Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, theme.light ? 0.14 : 0.22)
+                        border.width: 1
+                        border.color: actJobMa.containsMouse
+                                      ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.36)
+                                      : Qt.rgba(theme.warning.r, theme.warning.g, theme.warning.b, 0.32)
+
+                        RowLayout {
+                            id: actJobRow
+                            anchors.centerIn: parent
+                            spacing: 6
+                            Rectangle {
+                                Layout.preferredWidth: 6
+                                Layout.preferredHeight: 6
+                                radius: 3
+                                color: theme.warning
+                            }
+                            Label {
+                                text: opsModel.activeJobSummary
+                                font.pixelSize: Math.max(9, theme.fontSize - 4)
+                                font.weight: Font.DemiBold
+                                color: theme.foreground
+                            }
+                        }
+
+                        ToolTip.visible: actJobMa.containsMouse
+                        ToolTip.text: "查看后台任务与日志"
+
+                        MouseArea {
+                            id: actJobMa
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                backend.switchTab("ops")
+                                opsModel.openSection("logs")
+                            }
+                        }
+                    }
+
                     Item { Layout.fillWidth: true }
                     Label {
                         text: theme.source === "omarchy" ? "Omarchy 主题"

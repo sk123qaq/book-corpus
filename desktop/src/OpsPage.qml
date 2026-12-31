@@ -29,7 +29,7 @@ Item {
         anchors.bottomMargin: 14
         spacing: 12
 
-        // Frosted 7-tab bar matching web Ops console (no web fallback, no duplicate refresh button)
+        // Frosted 4-tab bar for Drop-and-Read ops console
         GlassCard {
             Layout.fillWidth: true
             Layout.preferredHeight: 48
@@ -43,13 +43,10 @@ Item {
                 SegmentedBar {
                     currentKey: opsModel.subTab
                     items: [
-                        { key: "overview", label: "总览" },
-                        { key: "import", label: "新书入库" },
-                        { key: "ledger", label: "书目与分类" },
-                        { key: "split", label: "正文生产" },
-                        { key: "maintain", label: "同步与维护" },
-                        { key: "mobile", label: "移动互联" },
-                        { key: "logs", label: "任务与日志" }
+                        { key: "pipeline", label: "导入与处理" + (opsModel.actionNeededCount > 0 ? (" (" + opsModel.actionNeededCount + ")") : "") },
+                        { key: "ledger", label: "书目与治理" },
+                        { key: "maintain", label: "索引与维护" },
+                        { key: "logs", label: "任务与日志" + (opsModel.activeJobCount > 0 ? (" (" + opsModel.activeJobCount + ")") : "") }
                     ]
                     onSelected: function(key) { opsModel.openSection(key) }
                 }
@@ -66,23 +63,17 @@ Item {
             }
         }
 
-        // Content stack: 7 modular native soft-glass views
+        // Content stack: 4 modular native soft-glass views
         StackLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: opsModel.subTab === "overview" ? 0
-                        : (opsModel.subTab === "import" ? 1
-                        : (opsModel.subTab === "ledger" ? 2
-                        : (opsModel.subTab === "split" ? 3
-                        : (opsModel.subTab === "maintain" ? 4
-                        : (opsModel.subTab === "mobile" ? 5 : 6)))))
+            currentIndex: opsModel.subTab === "pipeline" ? 0
+                        : (opsModel.subTab === "ledger" ? 1
+                        : (opsModel.subTab === "maintain" ? 2 : 3))
 
-            OpsOverviewView {}
-            OpsImportView {}
+            OpsPipelineView {}
             OpsLedgerView {}
-            OpsContentView {}
             OpsMaintainView {}
-            OpsMobileView {}
             OpsLogsView {}
         }
     }

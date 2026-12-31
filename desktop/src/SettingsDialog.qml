@@ -7,7 +7,7 @@ GlassDialog {
     objectName: "settingsDialog"
     width: 680
     height: 560
-    dialogTitle: "设置与系统体检"
+    dialogTitle: "设置与运行环境检查"
 
     property string currentTab: "workspace"
     property string probeStatus: ""
@@ -58,7 +58,7 @@ GlassDialog {
                 items: [
                     { key: "workspace", label: "工作区" },
                     { key: "ai", label: "AI 端点" },
-                    { key: "doctor", label: "系统体检" }
+                    { key: "doctor", label: "运行环境检查" }
                 ]
                 onSelected: function(key) { dlg.currentTab = key }
             }
@@ -295,7 +295,7 @@ GlassDialog {
                             Layout.fillWidth: true
                         }
                         PillButton {
-                            text: "重新体检"
+                            text: "重新检查"
                             variant: "soft"
                             compact: true
                             onClicked: backend.refreshDoctor()

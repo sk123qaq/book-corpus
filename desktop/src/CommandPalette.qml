@@ -17,9 +17,10 @@ GlassDialog {
         { id: "tab:search", title: "找一段", desc: "全文检索与原文引证问答", kbd: "Ctrl+2" },
         { id: "tab:reading", title: "翻开书", desc: "书架、书目与正文伴读", kbd: "Ctrl+3" },
         { id: "tab:daily", title: "往期日课", desc: "浏览每日一章归档", kbd: "Ctrl+4" },
-        { id: "tab:ops", title: "操作台", desc: "新书入库、书目分类与维护", kbd: "Ctrl+5" },
+        { id: "tab:ops", title: "操作台", desc: "导入处理、书目治理与索引维护", kbd: "Ctrl+5" },
+        { id: "tab:mobile", title: "手机同步", desc: "扫码配对、推送书目与接收伴读资料", kbd: "Ctrl+6" },
         { id: "act:import", title: "导入电子书到收件箱", desc: "调用系统文件选择器", kbd: "Ctrl+O" },
-        { id: "act:settings", title: "设置与系统体检", desc: "工作区与 AI 端点", kbd: "Ctrl+," },
+        { id: "act:settings", title: "设置与运行环境检查", desc: "工作区与 AI 端点", kbd: "Ctrl+," },
         { id: "act:sidebar", title: "展开 / 收起侧栏", desc: "切换导航栏宽度", kbd: "Ctrl+B" },
         { id: "act:refresh", title: "刷新概览与日课", desc: "重新读取当前工作区数据", kbd: "" },
         { id: "act:shortcuts", title: "查看键盘快捷键", desc: "显示全部快捷键", kbd: "F1" }

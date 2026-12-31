@@ -12,6 +12,17 @@ ReadingController::ReadingController(Backend *backend, QObject *parent) : QObjec
     loadDefaultToolbar();
     connect(m_backend, &Backend::workspaceChanged, this, &ReadingController::resetState);
     connect(m_backend, &Backend::openBookRequested, this, &ReadingController::openBook);
+    connect(m_backend, &Backend::libraryDataChanged, this, [this] {
+        m_shelfDirty = true;
+        m_catalogDirty = true;
+        if (m_backend->activeTab() == QLatin1String("reading") && m_backend->gatewayReady()
+            && m_backend->hasValidWorkspace()) {
+            if (m_viewMode == QLatin1String("catalog"))
+                refreshCatalog();
+            else
+                refreshShelf();
+        }
+    });
 }
 
 void ReadingController::loadDefaultSwitches() {
@@ -48,6 +59,8 @@ void ReadingController::openCompanionIfNeeded() {
 void ReadingController::resetState() {
     m_baseUrl.clear();
     m_viewMode = QStringLiteral("shelf");
+    m_shelfDirty = false;
+    m_catalogDirty = false;
     m_shelfBooks.clear();
     m_shelfRecent.clear();
     m_filteredShelf.clear();
@@ -101,9 +114,9 @@ void ReadingController::setViewMode(const QString &mode) {
         return;
     m_viewMode = mode;
     emit stateChanged();
-    if (mode == QLatin1String("shelf") && m_shelfBooks.isEmpty())
+    if (mode == QLatin1String("shelf") && (m_shelfBooks.isEmpty() || m_shelfDirty))
         refreshShelf();
-    else if (mode == QLatin1String("catalog") && m_catalogBooks.isEmpty())
+    else if (mode == QLatin1String("catalog") && (m_catalogBooks.isEmpty() || m_catalogDirty))
         refreshCatalog();
     else if (mode == QLatin1String("records"))
         refreshRecords();
@@ -214,9 +227,9 @@ void ReadingController::withBase(std::function<void(const QString &)> fn) {
 
 void ReadingController::activate() {
     withBase([this](const QString &) {
-        if (m_shelfBooks.isEmpty())
+        if (m_shelfBooks.isEmpty() || m_shelfDirty)
             refreshShelf();
-        if (m_viewMode == QLatin1String("catalog") && m_catalogBooks.isEmpty())
+        if (m_viewMode == QLatin1String("catalog") && (m_catalogBooks.isEmpty() || m_catalogDirty))
             refreshCatalog();
         if (m_viewMode == QLatin1String("records"))
             refreshRecords();
@@ -238,6 +251,7 @@ void ReadingController::refreshShelf() {
                                 m_shelfBooks = data.value(QStringLiteral("books")).toList();
                                 m_shelfStats = data.value(QStringLiteral("stats")).toMap();
                                 m_shelfRecent = data.value(QStringLiteral("recent")).toList();
+                                m_shelfDirty = false;
                                 rebuildFilteredShelf();
                                 emit stateChanged();
                             });
@@ -288,6 +302,7 @@ void ReadingController::refreshCatalog() {
                                 }
                                 if (!subs.isEmpty())
                                     m_subjects = subs;
+                                m_catalogDirty = false;
                                 emit catalogChanged();
                             });
     });

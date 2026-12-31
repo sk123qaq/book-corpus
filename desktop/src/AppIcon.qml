@@ -68,6 +68,8 @@ Item {
             return '<path d="m6 9 6 6 6-6"/>'
         case "export":
             return '<path d="M12 3v12M8 11l4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>'
+        case "phone":
+            return '<rect x="6.5" y="3" width="11" height="18" rx="2.2"/><path d="M11 17.5h2"/>'
         default:
             return ""
         }

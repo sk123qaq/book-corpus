@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -30,6 +32,13 @@ class OpsController : public QObject {
     Q_PROPERTY(QVariantList alerts READ alerts NOTIFY statusChanged)
     Q_PROPERTY(QVariantMap summaryMetrics READ summaryMetrics NOTIFY statusChanged)
     Q_PROPERTY(QString lastActionMessage READ lastActionMessage NOTIFY stateChanged)
+
+    // Pipeline & exception inbox
+    Q_PROPERTY(QVariantList pipelineRecent READ pipelineRecent NOTIFY pipelineChanged)
+    Q_PROPERTY(QVariantList stagedSplit READ stagedSplit NOTIFY pipelineChanged)
+    Q_PROPERTY(QVariantList stagedPdf READ stagedPdf NOTIFY pipelineChanged)
+    Q_PROPERTY(int actionNeededCount READ actionNeededCount NOTIFY pipelineChanged)
+    Q_PROPERTY(bool pdfSectionExpanded READ pdfSectionExpanded WRITE setPdfSectionExpanded NOTIFY pdfChanged)
 
     // Import & Inbox
     Q_PROPERTY(QVariantList inboxItems READ inboxItems NOTIFY inboxChanged)
@@ -92,6 +101,10 @@ class OpsController : public QObject {
     Q_PROPERTY(QVariantMap selectedJobDetail READ selectedJobDetail NOTIFY jobsChanged)
     Q_PROPERTY(QVariantList selectedJobSteps READ selectedJobSteps NOTIFY jobsChanged)
     Q_PROPERTY(QString selectedJobLog READ selectedJobLog NOTIFY jobsChanged)
+    Q_PROPERTY(int activeJobCount READ activeJobCount NOTIFY jobsChanged)
+    Q_PROPERTY(QString activeJobSummary READ activeJobSummary NOTIFY jobsChanged)
+    Q_PROPERTY(bool scanningInbox READ scanningInbox NOTIFY jobsChanged)
+    Q_PROPERTY(bool importingBooks READ importingBooks NOTIFY jobsChanged)
 
 public:
     explicit OpsController(Backend *backend, QObject *parent = nullptr);
@@ -107,6 +120,12 @@ public:
     QVariantList alerts() const { return m_alerts; }
     QVariantMap summaryMetrics() const { return m_summaryMetrics; }
     QString lastActionMessage() const { return m_lastActionMessage; }
+
+    QVariantList pipelineRecent() const { return m_pipelineRecent; }
+    QVariantList stagedSplit() const { return m_stagedSplit; }
+    QVariantList stagedPdf() const { return m_stagedPdf; }
+    int actionNeededCount() const { return m_actionNeededCount; }
+    bool pdfSectionExpanded() const { return m_pdfSectionExpanded; }
 
     QVariantList inboxItems() const { return m_inboxItems; }
     QVariantList inboxIgnored() const { return m_inboxIgnored; }
@@ -163,10 +182,15 @@ public:
     QVariantMap selectedJobDetail() const { return m_selectedJobDetail; }
     QVariantList selectedJobSteps() const { return m_selectedJobSteps; }
     QString selectedJobLog() const { return m_selectedJobLog; }
+    int activeJobCount() const { return m_activeJobCount; }
+    QString activeJobSummary() const { return m_activeJobSummary; }
+    bool scanningInbox() const { return m_scanningInbox; }
+    bool importingBooks() const { return m_importingBooks; }
 
     void setSubTab(const QString &tab);
     void setLedgerSubTab(const QString &sub);
     void setContentSubTab(const QString &sub);
+    void setPdfSectionExpanded(bool expanded);
     void setLedgerQuery(const QString &query);
     void setLedgerPendingOnly(bool pendingOnly);
     void setLedgerPage(int page);
@@ -183,6 +207,8 @@ public:
     Q_INVOKABLE void activate();
     Q_INVOKABLE void refreshAll();
     Q_INVOKABLE void refreshStatus(bool force = false);
+    Q_INVOKABLE void refreshPipeline();
+    Q_INVOKABLE void refreshStaged();
     Q_INVOKABLE void refreshInbox();
     Q_INVOKABLE void refreshLedger();
     Q_INVOKABLE void refreshRetire();
@@ -200,13 +226,15 @@ public:
     // Import & plan
     Q_INVOKABLE void scanInbox();
     Q_INVOKABLE void saveImportPlan(const QString &jobId, const QVariantList &items);
+    Q_INVOKABLE void applyImportDraft(const QString &jobId, const QVariantList &items);
     Q_INVOKABLE void applyLatestImport();
     Q_INVOKABLE void applyImportPlan(const QString &planPath);
 
     // Ledger / Retire / Cold
+    Q_INVOKABLE void ensureLedgerLoaded();
+    Q_INVOKABLE QVariantList searchBooksForReplace(const QString &query) const;
     Q_INVOKABLE void saveLedgerRow(const QVariantMap &row);
     Q_INVOKABLE void confirmLedgerRows(const QStringList &uids);
-    Q_INVOKABLE void deleteLedgerRows(const QStringList &uids);
     Q_INVOKABLE void searchRetire(const QString &query);
     Q_INVOKABLE void runDeleteDry(const QString &uid, const QString &reason = QStringLiteral("移出流程"));
     Q_INVOKABLE void runDeleteApply(const QString &uid, const QString &reason, const QString &planHash,
@@ -225,6 +253,7 @@ public:
     Q_INVOKABLE void triagePdf(const QString &uid);
     Q_INVOKABLE void triagePdfBatch(const QStringList &uids = {});
     Q_INVOKABLE void settlePdf(const QVariantList &items);
+    Q_INVOKABLE void settleAndRunPdf(const QString &uid, const QString &route);
     Q_INVOKABLE void confirmPdf(const QString &uid, const QString &route, const QString &reason);
     Q_INVOKABLE void runPdf(const QStringList &uids, bool force = false, bool replace = false);
     Q_INVOKABLE void acceptPdf(const QString &batch, const QString &uid, const QString &reason);
@@ -239,6 +268,7 @@ public:
     Q_INVOKABLE void runMaintainAdvanced(const QString &action);
     Q_INVOKABLE void runDocsCheck();
     Q_INVOKABLE void openExportFile(const QString &relpath);
+    Q_INVOKABLE QString apiFileUrl(const QString &relpath) const;
 
     // Mobile gateway
     Q_INVOKABLE void mobileAction(const QString &action);
@@ -267,10 +297,15 @@ public:
     static QVariantMap partitionPendingBooks(const QVariantList &pending);
     static QVariantList filterPdfList(const QVariantList &books, const QString &tag, const QString &progress,
                                       const QString &query, const QString &sortKey);
+    static int computeActionNeededCount(const QVariantList &stagedSplit, const QVariantList &stagedPdf,
+                                        const QVariantMap &pdfCounts, const QVariantList &pendingManual);
+
+    friend class DesktopTests;
 
 signals:
     void stateChanged();
     void statusChanged();
+    void pipelineChanged();
     void inboxChanged();
     void ledgerChanged();
     void retireChanged();
@@ -290,6 +325,11 @@ private:
     void rebuildPendingPartitions();
     void rebuildFilteredPdf();
     void rebuildFilteredJobs();
+    void recomputeActionNeeded();
+    void updateJobDerivedState();
+    void ensurePolling(int graceTicks = 0);
+    void onPollTick();
+    void processJobsSnapshot(const QVariantList &jobsList, bool fromPoller);
     void pollDeleteDryJob(const QString &jobId, int attemptsLeft);
 
     Backend *m_backend = nullptr;
@@ -298,13 +338,32 @@ private:
     QList<std::function<void(const QString &baseUrl)>> m_baseWaiters;
     QElapsedTimer m_statusFetchedAt;
     QElapsedTimer m_mobileFetchedAt;
-    QString m_subTab = QStringLiteral("overview");
+    QString m_subTab = QStringLiteral("pipeline");
     QString m_ledgerSubTab = QStringLiteral("ledger");
     QString m_contentSubTab = QStringLiteral("pdf");
+    bool m_pdfSectionExpanded = false;
     bool m_busy = false;
     bool m_statusLoading = false;
     bool m_coldBusy = false;
     QString m_lastActionMessage;
+
+    QVariantList m_pipelineRecent;
+    QVariantList m_stagedSplit;
+    QVariantList m_stagedPdf;
+    int m_actionNeededCount = 0;
+
+    QTimer m_pollTimer;
+    bool m_pollInFlight = false;
+    int m_pollGraceTicks = 0;
+    bool m_hasJobSnapshot = false;
+    QHash<QString, QString> m_knownJobStates;
+    QString m_pendingAutoRunPdfJobId;
+    QString m_pendingAutoRunPdfUid;
+
+    int m_activeJobCount = 0;
+    QString m_activeJobSummary;
+    bool m_scanningInbox = false;
+    bool m_importingBooks = false;
 
     QVariantMap m_statusData;
     QVariantList m_pipelineStages;

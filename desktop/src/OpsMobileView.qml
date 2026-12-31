@@ -13,6 +13,21 @@ Item {
     property bool logOpen: false
     property var pickedUids: ({})
     property string selectedHost: ""
+    property bool _wasMobileActive: false
+
+    function syncMobileActive() {
+        const active = backend.activeTab === "mobile" && backend.gatewayReady && backend.hasValidWorkspace
+        if (active && !_wasMobileActive)
+            opsModel.refreshMobile(false)
+        _wasMobileActive = active
+    }
+
+    Component.onCompleted: syncMobileActive()
+
+    Connections {
+        target: backend
+        function onStateChanged() { syncMobileActive() }
+    }
 
     readonly property var st: opsModel.mobileStatus || ({})
     readonly property bool isRunning: Boolean(st.running)
@@ -202,18 +217,6 @@ Item {
                                 text: "重置连接码"
                                 variant: "ghost"; compact: true
                                 onClicked: rotateDialog.open()
-                            }
-                            PillButton {
-                                visible: Boolean(root.st.port) && !Boolean(root.st.search_running)
-                                text: "一键启动检索服务"
-                                variant: "teal"; compact: true
-                                onClicked: opsModel.mobileStartSearch()
-                            }
-                            GlassChip {
-                                visible: Boolean(root.st.search_running)
-                                text: "跨书检索已就绪"
-                                variant: "ok"
-                                chipHeight: 26
                             }
                         }
 

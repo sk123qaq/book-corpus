@@ -182,6 +182,12 @@ void Backend::showToast(const QString &message, bool isError) {
     emitToast(message, isError);
 }
 
+void Backend::notifyLibraryDataChanged() {
+    emit libraryDataChanged();
+    if (m_gatewayReady && hasValidWorkspace())
+        refreshOverview();
+}
+
 void Backend::setWebEngineAvailable(bool available) {
     s_webEngineAvailable = available;
 }
@@ -696,7 +702,7 @@ void Backend::switchTab(const QString &tab, const QString &relPath) {
         return;
     }
     if (cleanTab == QLatin1String("search") || cleanTab == QLatin1String("reading")
-        || cleanTab == QLatin1String("ops")) {
+        || cleanTab == QLatin1String("ops") || cleanTab == QLatin1String("mobile")) {
         if (!isValidWorkspace(m_currentWorkspace))
             return;
         if (!m_gatewayReady) {
@@ -924,11 +930,19 @@ void Backend::importFiles(const QStringList &paths) {
                     }
                     const int accepted = data.value(QStringLiteral("accepted")).toList().size();
                     const int rejected = data.value(QStringLiteral("rejected")).toList().size();
-                    emitToast(rejected > 0
-                                  ? QStringLiteral("已导入 %1 本到收件箱（跳过 %2 个）").arg(accepted).arg(rejected)
-                                  : QStringLiteral("已导入 %1 本到收件箱，可在操作台执行入库拆章").arg(accepted),
-                              accepted == 0);
-                    emit stateChanged();
+                    if (accepted > 0) {
+                        emitToast(rejected > 0
+                                      ? QStringLiteral("已投递 %1 本并开始自动识别（跳过 %2 个）").arg(accepted).arg(rejected)
+                                      : QStringLiteral("已投递 %1 本，正在自动识别书名与分类…").arg(accepted));
+                        switchTab(QStringLiteral("ops"));
+                        emit booksImportedToInbox(accepted);
+                    } else {
+                        emitToast(rejected > 0
+                                      ? QStringLiteral("未导入新文件（跳过 %1 个）").arg(rejected)
+                                      : QStringLiteral("未导入新文件"),
+                                  true);
+                        emit stateChanged();
+                    }
                 });
 }
 

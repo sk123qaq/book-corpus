@@ -6,10 +6,8 @@
     <file alias="HomePage.qml">HomePage.qml</file>
     <file alias="DailyPage.qml">DailyPage.qml</file>
     <file alias="OpsPage.qml">OpsPage.qml</file>
-    <file alias="OpsOverviewView.qml">OpsOverviewView.qml</file>
-    <file alias="OpsImportView.qml">OpsImportView.qml</file>
+    <file alias="OpsPipelineView.qml">OpsPipelineView.qml</file>
     <file alias="OpsLedgerView.qml">OpsLedgerView.qml</file>
-    <file alias="OpsContentView.qml">OpsContentView.qml</file>
     <file alias="OpsMaintainView.qml">OpsMaintainView.qml</file>
     <file alias="OpsMobileView.qml">OpsMobileView.qml</file>
     <file alias="OpsLogsView.qml">OpsLogsView.qml</file>

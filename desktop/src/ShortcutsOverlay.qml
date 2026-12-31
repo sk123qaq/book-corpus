@@ -24,9 +24,10 @@ GlassDialog {
                 { key: "Ctrl+2", desc: "找一段（检索与问答）" },
                 { key: "Ctrl+3", desc: "翻开书（书架与伴读）" },
                 { key: "Ctrl+4", desc: "往期日课" },
-                { key: "Ctrl+5", desc: "统一操作台" },
+                { key: "Ctrl+5", desc: "操作台" },
+                { key: "Ctrl+6", desc: "手机同步" },
                 { key: "Ctrl+O", desc: "导入电子书到收件箱" },
-                { key: "Ctrl+,", desc: "设置与系统体检" },
+                { key: "Ctrl+,", desc: "设置与运行环境检查" },
                 { key: "Ctrl+B", desc: "展开 / 收起左侧栏" },
                 { key: "F1 / Ctrl+?", desc: "显示快捷键面板" },
                 { key: "Ctrl+Q", desc: "安全退出应用" }
