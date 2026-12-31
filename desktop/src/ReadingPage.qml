@@ -95,6 +95,19 @@ Item {
     property int _lastSelCh: 0
     property int _lastArrivalChKey: 0
     property string _lastArrivalUidKey: ""
+    property bool _resetScrollOnBlocks: false
+    property bool _suppressProgressSync: false
+
+    function resetReaderScrollToTop() {
+        root._suppressProgressSync = true
+        progressSyncTimer.stop()
+        scrollSyncTimer.stop()
+        readerFlickable.cancelFlick()
+        readerFlickable.contentY = 0
+        Qt.callLater(function() {
+            root._suppressProgressSync = false
+        })
+    }
 
     Component.onCompleted: if (backend.gatewayReady && backend.hasValidWorkspace) readingModel.activate()
 
@@ -111,6 +124,10 @@ Item {
         function onBookChanged() {
             root.hideSelectionBar()
             readingModel.multiSelector.clearSelection()
+            arrivalFocusTimer.stop()
+            resumeBlockTimer.stop()
+            root._resetScrollOnBlocks = true
+            root.resetReaderScrollToTop()
             root.expandedNoteIds = ({})
             root.expandedOrigBlocks = ({})
             root.activeBlockId = ""
@@ -129,6 +146,10 @@ Item {
                 root._lastSelCh = readingModel.selectedChapterNum
                 root.hideSelectionBar()
                 readingModel.multiSelector.clearSelection()
+                arrivalFocusTimer.stop()
+                resumeBlockTimer.stop()
+                root._resetScrollOnBlocks = true
+                root.resetReaderScrollToTop()
                 root.expandedNoteIds = ({})
                 root.expandedOrigBlocks = ({})
                 root.activeBlockId = ""
@@ -141,10 +162,28 @@ Item {
                 root.hoveredFnInfo = null
                 fnTipPopup.close()
                 root.maybeAutoExpandArrivalOrig()
-                if (readingModel.arrivalActive && root.arrBlockIds.length > 0)
+                if (readingModel.chapterBlocks.length > 0) {
+                    root._resetScrollOnBlocks = false
+                    if (readingModel.arrivalActive && root.arrBlockIds.length > 0)
+                        arrivalFocusTimer.restart()
+                    else if (readingModel.pendingResumeBlockId.length > 0)
+                        resumeBlockTimer.restart()
+                    else
+                        Qt.callLater(root.resetReaderScrollToTop)
+                }
+            } else if (readingModel.chapterBlocks.length > 0 && root._resetScrollOnBlocks) {
+                root._resetScrollOnBlocks = false
+                root.maybeAutoExpandArrivalOrig()
+                if (readingModel.arrivalActive && root.arrBlockIds.length > 0) {
+                    root._lastArrivalUidKey = readingModel.selectedUid
+                    root._lastArrivalChKey = readingModel.selectedChapterNum
                     arrivalFocusTimer.restart()
-                else if (readingModel.pendingResumeBlockId.length > 0 && readingModel.chapterBlocks.length > 0)
+                } else if (readingModel.pendingResumeBlockId.length > 0) {
                     resumeBlockTimer.restart()
+                } else {
+                    root.resetReaderScrollToTop()
+                    Qt.callLater(root.resetReaderScrollToTop)
+                }
             } else if (readingModel.arrivalActive && root.arrBlockIds.length > 0
                        && readingModel.chapterBlocks.length > 0
                        && (root._lastArrivalUidKey !== readingModel.selectedUid || root._lastArrivalChKey !== readingModel.selectedChapterNum)) {
@@ -970,9 +1009,13 @@ Item {
         if (idx < 0) return
         const item = blocksRepeater.itemAt(idx)
         if (item) {
+            root._suppressProgressSync = true
             const pt = item.mapToItem(blocksCol, 0, 0)
             const maxY = Math.max(0, readerFlickable.contentHeight - readerFlickable.height)
             readerFlickable.contentY = Math.max(0, Math.min(maxY, pt.y - Math.max(40, readerFlickable.height * 0.28)))
+            Qt.callLater(function() {
+                root._suppressProgressSync = false
+            })
         }
     }
 
@@ -1006,7 +1049,9 @@ Item {
         if (!curBid) return
         if (curBid !== root.activeBlockId) {
             root.activeBlockId = curBid
-            if (readingModel.selectedUid.length > 0 && readingModel.selectedChapterNum > 0)
+            if (!root._suppressProgressSync
+                    && readingModel.selectedUid.length > 0
+                    && readingModel.selectedChapterNum > 0)
                 progressSyncTimer.restart()
         }
         const cmap = (readingModel.chapterMap && typeof readingModel.chapterMap === "object")
@@ -2484,6 +2529,7 @@ Item {
                                 // Scrollable paper body
                                 Flickable {
                                     id: readerFlickable
+                                    objectName: "readerFlickable"
                                     Layout.fillWidth: true
                                     Layout.fillHeight: true
                                     contentWidth: width

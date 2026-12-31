@@ -2542,9 +2542,11 @@ private slots:
                                 {QStringLiteral("terms"), QJsonArray{QJsonObject{{QStringLiteral("term"), QStringLiteral("经筵")}, {QStringLiteral("definition"), QStringLiteral("御前讲学")}}}},
                             }},
                         }).toJson(QJsonDocument::Compact);
-                    } else if (path == "/api/chapter/B0001/1/companion") {
+                    } else if (path == "/api/chapter/B0001/2") {
+                        respJson = R"({"chapter":{"n":2,"title":"第二章"},"blocks":[{"id":"P2_1","kind":"paragraph","text":"第二章第一段正文。"},{"id":"P2_2","kind":"paragraph","text":"第二章第二段正文。"},{"id":"P2_3","kind":"paragraph","text":"第二章第三段正文。"}]})";
+                    } else if (path.endsWith("/companion")) {
                         respJson = R"({"companion":{}})";
-                    } else if (path == "/api/chapter/B0001/1/cached-tools") {
+                    } else if (path.endsWith("/cached-tools")) {
                         respJson = R"({"cached_tools":[]})";
                     } else if (path == "/api/records") {
                         respJson = R"({"logs":[],"summary":{}})";
@@ -2684,6 +2686,23 @@ private slots:
             QMetaObject::invokeMethod(estDlg, "close");
             QCoreApplication::processEvents();
         }
+        // Verify switching chapters resets readerFlickable scroll position to top (0)
+        if (QObject *rf = win->findChild<QObject *>(QStringLiteral("readerFlickable"))) {
+            rf->setProperty("contentY", 260.0);
+            QCoreApplication::processEvents();
+            QVERIFY(rf->property("contentY").toDouble() > 0.0);
+            readingModel.selectChapter(2);
+            QTRY_VERIFY_WITH_TIMEOUT(readingModel.selectedChapterNum() == 2 && readingModel.chapterBlocks().size() == 3, 2000);
+            QCoreApplication::processEvents();
+            QTest::qWait(40);
+            QCOMPARE(rf->property("contentY").toDouble(), 0.0);
+            readingModel.selectChapter(1);
+            QTRY_VERIFY_WITH_TIMEOUT(readingModel.selectedChapterNum() == 1 && readingModel.chapterBlocks().size() == 10, 2000);
+            QCoreApplication::processEvents();
+        } else {
+            QFAIL("readerFlickable not found");
+        }
+
         readingModel.setViewMode(QStringLiteral("shelf"));
         readingModel.refreshShelf();
         QTRY_VERIFY_WITH_TIMEOUT(readingModel.shelfBooks().size() == 2, 2000);
