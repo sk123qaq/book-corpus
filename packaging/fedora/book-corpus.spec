@@ -1,5 +1,5 @@
 Name:           book-corpus-desktop
-Version:        0.3.0
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Local personal book corpus, reader, and citation Q&A desktop app
 
@@ -75,6 +75,13 @@ find %{buildroot}%{_prefix}/lib/book-corpus -type f \( -name '*.pyc' -o -name '*
 %{_prefix}/lib/book-corpus/
 
 %changelog
+* Thu Dec 31 2026 book-corpus contributors - 0.4.0-1
+- Bring desktop Reading page to full parity with web workbench plus multi-block drag selection
+- Add bare sequential footnote detection, reference-list endnotes, and hover/popup previews
+- Add Traditional-to-Simplified (OpenCC tw2sp) and LLM streaming translation with bilingual view and Simplified Chinese LLM defaults
+- Optimize desktop shelf scrolling with C++ ShelfListModel and pooled flat delegates
+- Add reading progress persistence, shelf status filters, multi-book recent strip, mark-as-finished, and reading history timeline across desktop and web
+
 * Thu Dec 31 2026 book-corpus contributors - 0.3.0-1
 - Redesign desktop ops console into Drop-and-Read pipeline and unified exception inbox
 - Promote mobile sync to top-level sidebar tab (Ctrl+6)

@@ -81,18 +81,21 @@ class _MockLLMClient:
 
 
 def _start_inproc_server(service: ReadingService):
-    import sys
+    import importlib.util
 
-    apps_reading = str(Path(__file__).resolve().parents[1] / "apps" / "reading")
-    if apps_reading not in sys.path:
-        sys.path.insert(0, apps_reading)
-    import server as reading_server
+    server_py = Path(__file__).resolve().parents[1] / "apps" / "reading" / "server.py"
+    spec = importlib.util.spec_from_file_location("_test_reading_zh_hans_server", server_py)
+    assert spec is not None
+    assert spec.loader is not None
+    reading_server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reading_server)
 
-    old_service = reading_server.Handler.service
-    old_quiet = reading_server.Handler.quiet
-    reading_server.Handler.service = service
-    reading_server.Handler.quiet = True
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), reading_server.Handler)
+    class _LocalHandler(reading_server.Handler):
+        pass
+
+    _LocalHandler.service = service
+    _LocalHandler.quiet = True
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _LocalHandler)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()
@@ -101,8 +104,6 @@ def _start_inproc_server(service: ReadingService):
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=3)
-        reading_server.Handler.service = old_service
-        reading_server.Handler.quiet = old_quiet
 
     return f"http://127.0.0.1:{port}", _cleanup
 

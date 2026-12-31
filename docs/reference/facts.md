@@ -4,7 +4,7 @@
 
 
 <!-- facts:start -->
-- `book-corpus` 版本：`0.3.0`
+- `book-corpus` 版本：`0.4.0`
 - Python：`>=3.11`
 - 本块由 `book-corpus docs write` 生成，`docs check` 对账；不要手改。
 
