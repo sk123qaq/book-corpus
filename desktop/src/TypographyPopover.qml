@@ -203,6 +203,56 @@ Item {
                     onSelected: function(key) { backend.readerLineHeightMode = key }
                 }
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+            }
+
+            // Row 4: 阅读版宽
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 7
+
+                Label {
+                    text: "阅读版宽"
+                    font.pixelSize: Math.max(11, theme.fontSize - 1)
+                    font.weight: Font.DemiBold
+                    color: theme.foreground
+                }
+
+                SegmentedBar {
+                    Layout.fillWidth: true
+                    stretch: true
+                    itemHeight: 30
+                    currentKey: String(backend.readerMeasure)
+                    items: [
+                        { key: "600", label: "窄" },
+                        { key: "680", label: "适中" },
+                        { key: "780", label: "宽" }
+                    ]
+                    onSelected: function(key) { backend.readerMeasure = Number(key) }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+            }
+
+            PillButton {
+                Layout.fillWidth: true
+                compact: true
+                implicitHeight: 32
+                variant: readingModel.focusMode ? "teal" : "soft"
+                text: readingModel.focusMode ? "退出专注模式" : "专注阅读（隐藏左右栏）"
+                onClicked: {
+                    readingModel.toggleFocusMode()
+                    pop.close()
+                }
+            }
         }
     }
 }

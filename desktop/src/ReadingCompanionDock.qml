@@ -10,11 +10,52 @@ GlassCard {
     property int duringNoteIdx: 0
     property var revealedHints: ({})
     property bool scopeExpanded: false
+    property bool quiet: false
+    property bool followScroll: true
+    property string focusedTerm: ""
 
-    signal focusBlockRequested(string blockId)
+    signal focusBlockRequested(string blockId, string quoteText)
 
     function focusAskInput() {
         askInput.forceActiveFocus()
+    }
+
+    function setAskText(txt) {
+        askInput.text = String(txt || "")
+    }
+
+    function onActiveBlock(bid) {
+        if (stage !== "during" || !followScroll || !bid) return
+        const idx = readingModel.noteIndexForBlock(String(bid))
+        if (idx >= 0 && idx < duringNotes.length && idx !== duringNoteIdx)
+            duringNoteIdx = idx
+    }
+
+    function jumpToStation(idx) {
+        if (idx < 0 || idx >= duringNotes.length) return
+        followScroll = false
+        followResumeTimer.restart()
+        duringNoteIdx = idx
+        const n = duringNotes[idx]
+        const bids = listOf(n && n.block_ids)
+        if (bids.length > 0)
+            focusBlockRequested(String(bids[0]), "")
+    }
+
+    function toolMetaLine() {
+        const parts = []
+        if (dock.toolRes.cached) parts.push("命中全章缓存")
+        if (dock.toolRes.model) parts.push(String(dock.toolRes.model))
+        if (Number(dock.toolRes.tokens || 0) > 0) parts.push(Number(dock.toolRes.tokens) + " tokens")
+        if (Number(dock.toolRes.elapsed_ms || 0) > 0) parts.push((Number(dock.toolRes.elapsed_ms) / 1000).toFixed(1) + "s")
+        return parts.join(" · ")
+    }
+
+    Timer {
+        id: followResumeTimer
+        interval: 1200
+        repeat: false
+        onTriggered: dock.followScroll = true
     }
 
     function escapeHtml(t) {
@@ -110,9 +151,12 @@ GlassCard {
     readonly property real bodyLineHeight: Math.max(1.60, backend.readerLineHeight - 0.15)
     readonly property color subTextColor: theme.light ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.88)
                                                       : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.90)
-    readonly property var doc: readingModel.companionDoc || ({})
-    readonly property var prof: readingModel.readingProfile || ({})
-    readonly property bool hasCompanion: Object.keys(doc).length > 0 && !doc.stale
+    readonly property var doc: (readingModel.effectiveCompanionDoc && typeof readingModel.effectiveCompanionDoc === "object")
+                               ? readingModel.effectiveCompanionDoc : ({})
+    readonly property var prof: (readingModel.effectiveProfile && typeof readingModel.effectiveProfile === "object")
+                                ? readingModel.effectiveProfile : ({})
+    readonly property bool hasCurated: readingModel.hasCuratedCompanion
+    readonly property bool hasCompanion: Object.keys(doc).length > 0
     readonly property var pre: doc.pre || ({})
     readonly property var duringObj: doc.during || ({})
     readonly property var duringNotes: listOf(duringObj.notes)
@@ -122,13 +166,19 @@ GlassCard {
     readonly property var curNote: duringNotes.length > 0 ? duringNotes[clampedNoteIdx] : ({})
     readonly property var post: doc.post || ({})
     readonly property var postTools: listOf(readingModel.postTools)
-    readonly property var toolRes: readingModel.toolResult || ({})
+    readonly property var toolRes: (readingModel.toolResult && typeof readingModel.toolResult === "object")
+                                   ? readingModel.toolResult : ({})
     readonly property var toolFig: (toolRes.figure && typeof toolRes.figure === "object") ? toolRes.figure : null
     readonly property var toolFigData: (toolFig && toolFig.data && typeof toolFig.data === "object") ? toolFig.data : ({})
     readonly property bool toolNotApplicable: String(toolFigData.mode || "") === "not_applicable"
     readonly property string toolSvgRaw: extractSvg(toolRes.diagram_html)
     readonly property string toolMarkdown: cleanMarkdown(toolRes.content)
     readonly property var toolSources: listOf(toolRes.sources)
+    readonly property var toolRecallMeta: (toolRes.recall_meta && typeof toolRes.recall_meta === "object")
+                                          ? toolRes.recall_meta : null
+    readonly property bool suppressSummary: toolFig !== null
+                                            && readingModel.isRedundantSummary(toolMarkdown, String(toolFig.reading_note || ""))
+    readonly property string toolMetaText: toolMetaLine()
 
     readonly property color subBg: theme.light ? Qt.rgba(1, 0.992, 0.980, 0.76)
                                                : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.66)
@@ -517,7 +567,7 @@ GlassCard {
                     }
                 }
 
-                // Loading state
+                // Loading state (with live streaming preview)
                 SubCard {
                     visible: readingModel.toolRunning
                     RowLayout {
@@ -528,13 +578,23 @@ GlassCard {
                             implicitWidth: 22
                             implicitHeight: 22
                         }
-                        Label {
+                        ColumnLayout {
                             Layout.fillWidth: true
-                            text: "正在基于本章生成「" + readingModel.activeToolLabel + "」…"
-                            font.pixelSize: Math.max(10, theme.fontSize - 1)
-                            lineHeight: 1.5
-                            color: theme.foreground
-                            wrapMode: Text.Wrap
+                            spacing: 1
+                            Label {
+                                Layout.fillWidth: true
+                                text: "正在基于本章生成「" + readingModel.activeToolLabel + "」…"
+                                font.pixelSize: Math.max(10, theme.fontSize - 1)
+                                color: theme.foreground
+                                wrapMode: Text.Wrap
+                            }
+                            Label {
+                                text: readingModel.toolElapsedSec > 0
+                                      ? ("已用时 " + readingModel.toolElapsedSec + " 秒")
+                                      : "等待模型响应…"
+                                font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                color: theme.muted
+                            }
                         }
                     }
                     PillButton {
@@ -543,7 +603,26 @@ GlassCard {
                         variant: "ghost"
                         implicitHeight: 26
                         horizontalPadding: 12
-                        onClicked: readingModel.clearToolResult()
+                        onClicked: readingModel.cancelActiveTool()
+                    }
+                }
+
+                // Live streaming text while running
+                SubCard {
+                    visible: readingModel.toolRunning && readingModel.streamingText.length > 0
+                    SectionHead { title: "实时生成中"; badge: "流式"; badgeVariant: "accent" }
+                    TextEdit {
+                        Layout.fillWidth: true
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.RichText
+                        text: dock.markdownToHtml(readingModel.streamingText, dock.bodySize)
+                        font.family: dock.bodyFont
+                        font.pixelSize: dock.bodySize
+                        color: theme.foreground
+                        selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
+                        selectedTextColor: theme.foreground
                     }
                 }
 
@@ -573,9 +652,9 @@ GlassCard {
                     }
                 }
 
-                // Figure / Blueprint Diagram result (reuses diagram_renderer.js via lazy DiagramWebView)
+                // Figure / Blueprint Diagram result (renders immediately even while streaming)
                 SubCard {
-                    visible: !readingModel.toolRunning && readingModel.toolError.length === 0
+                    visible: readingModel.toolError.length === 0
                              && (dock.toolFig !== null || dock.toolSvgRaw.length > 0)
                     SectionHead {
                         title: (dock.toolFig && (dock.toolFig.caption || dock.toolFig.title))
@@ -590,7 +669,7 @@ GlassCard {
                         figureData: dock.toolFig
                         fallbackHtml: String(dock.toolRes.diagram_html || "")
                         compact: true
-                        onFocusBlockRequested: function(bid) { dock.focusBlockRequested(bid) }
+                        onFocusBlockRequested: function(bid) { dock.focusBlockRequested(bid, "") }
                     }
                     Label {
                         visible: Boolean(dock.toolFig && dock.toolFig.reading_note)
@@ -605,9 +684,10 @@ GlassCard {
                     }
                 }
 
-                // Markdown content result (selectable)
+                // Markdown content result (selectable; suppressed if redundant with figure reading_note)
                 SubCard {
-                    visible: !readingModel.toolRunning && readingModel.toolError.length === 0 && dock.toolMarkdown.length > 0
+                    visible: !readingModel.toolRunning && readingModel.toolError.length === 0
+                             && dock.toolMarkdown.length > 0 && !dock.suppressSummary
                     SectionHead { title: "解读正文" }
                     TextEdit {
                         Layout.fillWidth: true
@@ -624,14 +704,40 @@ GlassCard {
                     }
                 }
 
-                // Sources
+                // Sources card (with recall_meta header & clickable chapter links)
                 SubCard {
-                    visible: !readingModel.toolRunning && readingModel.toolError.length === 0 && dock.toolSources.length > 0
-                    SectionHead { title: "引用书库段落"; badge: dock.toolSources.length + " 条" }
+                    visible: !readingModel.toolRunning && readingModel.toolError.length === 0
+                             && (dock.toolSources.length > 0 || dock.toolRecallMeta !== null)
+                    SectionHead {
+                        title: "本地书库召回来源"
+                        badge: dock.toolSources.length > 0 ? (dock.toolSources.length + " 条") : ""
+                    }
+                    GlassChip {
+                        readonly property var qs: dock.toolRecallMeta ? dock.listOf(dock.toolRecallMeta.queries) : []
+                        visible: qs.length > 0
+                        text: "检索词：" + qs.join(" / ")
+                        variant: "accent"
+                        chipHeight: 20
+                        fontSize: 9
+                    }
+                    Label {
+                        visible: dock.toolSources.length === 0 && dock.toolRecallMeta !== null
+                        Layout.fillWidth: true
+                        text: String((dock.toolRecallMeta && dock.toolRecallMeta.reason)
+                                     || "本地书库暂未命中相关他书段落，未编造他书对照。")
+                        font.family: dock.bodyFont
+                        font.pixelSize: dock.subSize
+                        lineHeight: 1.55
+                        color: theme.muted
+                        wrapMode: Text.Wrap
+                    }
                     Repeater {
                         model: dock.toolSources
                         delegate: Rectangle {
+                            id: srcItem
                             required property var modelData
+                            readonly property string srcMeta: [modelData.author, modelData.subject].filter(Boolean).join(" · ")
+                            readonly property string srcExcerpt: String(modelData.excerpt || modelData.snippet || modelData.text || modelData.quote || "")
                             Layout.fillWidth: true
                             implicitHeight: srcCol.implicitHeight + 16
                             radius: 10
@@ -643,18 +749,52 @@ GlassCard {
                                 anchors.top: parent.top
                                 anchors.margins: 8
                                 spacing: 4
-                                Label {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    text: String(modelData.book_title || modelData.title || modelData.uid || "书库来源")
-                                    font.pixelSize: Math.max(10, theme.fontSize - 2)
-                                    font.weight: Font.Bold
-                                    color: theme.foreground
+                                    spacing: 6
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: "《" + String(srcItem.modelData.title || srcItem.modelData.book_title || srcItem.modelData.uid || "书库来源") + "》"
+                                        font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                        font.weight: Font.Bold
+                                        color: theme.foreground
+                                        elide: Text.ElideRight
+                                    }
+                                    PillButton {
+                                        text: srcItem.modelData.href ? "打开该章 ↗" : "检索查看 ↗"
+                                        compact: true
+                                        implicitHeight: 22
+                                        horizontalPadding: 8
+                                        fontSize: 9
+                                        variant: "teal"
+                                        onClicked: {
+                                            if (srcItem.modelData.href) {
+                                                readingModel.openHref(String(srcItem.modelData.href))
+                                            } else {
+                                                const mq = dock.listOf(srcItem.modelData.matched_queries)
+                                                const q = mq.length > 0 ? String(mq[0]) : String(srcItem.modelData.title || "")
+                                                backend.switchTab("search")
+                                                searchModel.startRelated({
+                                                    uid: String(srcItem.modelData.uid || readingModel.selectedUid),
+                                                    book_title: String(srcItem.modelData.title || ""),
+                                                    quote: q
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                                Label {
+                                    visible: srcItem.srcMeta.length > 0
+                                    Layout.fillWidth: true
+                                    text: srcItem.srcMeta
+                                    font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                    color: theme.muted
                                     elide: Text.ElideRight
                                 }
                                 Label {
-                                    visible: Boolean(modelData.snippet || modelData.text || modelData.quote)
+                                    visible: srcItem.srcExcerpt.length > 0
                                     Layout.fillWidth: true
-                                    text: String(modelData.snippet || modelData.text || modelData.quote || "")
+                                    text: srcItem.srcExcerpt
                                     font.family: dock.bodyFont
                                     font.pixelSize: dock.subSize
                                     lineHeight: 1.58
@@ -666,6 +806,18 @@ GlassCard {
                             }
                         }
                     }
+                }
+
+                // Result metadata line
+                Label {
+                    visible: !readingModel.toolRunning && readingModel.toolError.length === 0 && dock.toolMetaText.length > 0
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4
+                    text: dock.toolMetaText
+                    font.family: "monospace"
+                    font.pixelSize: Math.max(9, theme.fontSize - 3)
+                    color: theme.muted
+                    wrapMode: Text.Wrap
                 }
             }
 
@@ -704,48 +856,83 @@ GlassCard {
                                 readonly property string tKey: String(modelData.key || "")
                                 readonly property string tLabel: String(modelData.label || modelData.title || tKey)
                                 readonly property bool isCached: readingModel.cachedTools.length >= 0 && readingModel.isPostToolCached(tKind, tKey)
+                                readonly property bool isLoading: readingModel.loadingToolKeys.length >= 0 && readingModel.isToolLoading(tKind, tKey)
                                 compact: true
                                 implicitHeight: 28
                                 horizontalPadding: 12
-                                text: tLabel
-                                iconName: isCached ? "check" : ""
-                                variant: isCached ? "teal" : "soft"
+                                text: (isLoading ? "… " : "") + tLabel
+                                iconName: (!isLoading && isCached) ? "check" : ""
+                                variant: isLoading ? "primary" : (isCached ? "teal" : "soft")
                                 onClicked: readingModel.runPostTool(tKind, tKey, tLabel, false)
                             }
                         }
                     }
                 }
 
-                // Empty / stale prompt card
+                // Top companion generation banner (fallback skeleton renders below!)
                 SubCard {
-                    visible: !dock.hasCompanion
+                    visible: readingModel.generatingCompanion || !dock.hasCurated
                     SectionHead {
-                        title: dock.doc.stale ? "伴读稿已过期" : "本章尚未生成精编三态伴读"
+                        title: readingModel.generatingCompanion
+                               ? "正在生成精编三态伴读稿…"
+                               : (readingModel.companionStale ? "伴读稿已过期" : "当前显示自动骨架")
+                        badge: (!readingModel.generatingCompanion && dock.doc.isFallback) ? "未精编" : ""
+                        badgeVariant: "warn"
+                    }
+                    RowLayout {
+                        visible: readingModel.generatingCompanion
+                        Layout.fillWidth: true
+                        spacing: 8
+                        BusyIndicator {
+                            running: readingModel.generatingCompanion
+                            implicitWidth: 20
+                            implicitHeight: 20
+                        }
+                        Label {
+                            Layout.fillWidth: true
+                            text: readingModel.companionElapsedSec > 0
+                                  ? ("已用时 " + readingModel.companionElapsedSec + " 秒")
+                                  : "正在请求模型…"
+                            font.pixelSize: Math.max(10, theme.fontSize - 2)
+                            color: theme.muted
+                        }
+                        PillButton {
+                            text: "取消生成"
+                            compact: true
+                            implicitHeight: 25
+                            horizontalPadding: 10
+                            variant: "ghost"
+                            onClicked: readingModel.cancelCompanion()
+                        }
                     }
                     Label {
+                        visible: !readingModel.generatingCompanion
                         Layout.fillWidth: true
-                        text: dock.doc.stale
+                        text: readingModel.companionStale
                               ? "检测到章节正文已更新，请重新生成三态伴读稿。"
                               : "包含读前路标与词表、读中随查卡片，以及读后核心张力与复盘锚点。"
                         font.family: dock.bodyFont
                         font.pixelSize: dock.subSize
-                        lineHeight: 1.6
+                        lineHeight: 1.55
                         color: dock.subTextColor
                         wrapMode: Text.Wrap
                     }
-                    PillButton {
+                    Label {
+                        visible: !readingModel.generatingCompanion && readingModel.companionError.length > 0
                         Layout.fillWidth: true
-                        enabled: !readingModel.generatingCompanion
-                        text: readingModel.generatingCompanion ? "正在生成…" : "生成本章三态伴读稿"
-                        variant: "primary"
-                        onClicked: readingModel.generateCompanion(false)
+                        text: readingModel.companionError
+                        font.pixelSize: Math.max(10, theme.fontSize - 2)
+                        color: theme.danger
+                        wrapMode: Text.Wrap
                     }
                     PillButton {
+                        visible: !readingModel.generatingCompanion
                         Layout.fillWidth: true
-                        enabled: !readingModel.generatingCompanion
-                        text: "生成章节导图"
-                        variant: "soft"
-                        onClicked: readingModel.generateChapterMap()
+                        text: readingModel.companionStale ? "重新生成三态伴读 →" : "生成三态伴读 →"
+                        variant: "primary"
+                        compact: true
+                        implicitHeight: 30
+                        onClicked: readingModel.generateCompanion(readingModel.companionStale)
                     }
                 }
 
@@ -785,40 +972,65 @@ GlassCard {
                         SectionHead { title: "阅读路标" }
                         Repeater {
                             model: dock.listOf(dock.pre.stops)
-                            delegate: ColumnLayout {
+                            delegate: Rectangle {
+                                id: stopItem
                                 required property var modelData
                                 required property int index
+                                readonly property string bid: String((modelData && modelData.block_id) || "")
                                 Layout.fillWidth: true
-                                spacing: 3
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
-                                    Label {
+                                implicitHeight: stopCol.implicitHeight + 10
+                                radius: 8
+                                color: stopMa.containsMouse
+                                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.08 : 0.14)
+                                       : "transparent"
+                                ColumnLayout {
+                                    id: stopCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 5
+                                    spacing: 3
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        text: (index + 1) + ". " + String(modelData.title || "")
+                                        spacing: 6
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: (stopItem.index + 1) + ". " + String(stopItem.modelData.title || "")
+                                            font.family: dock.bodyFont
+                                            font.pixelSize: dock.bodySize
+                                            font.weight: Font.DemiBold
+                                            color: theme.foreground
+                                            wrapMode: Text.Wrap
+                                        }
+                                        Label {
+                                            visible: Boolean(stopItem.modelData.pct_label)
+                                            text: String(stopItem.modelData.pct_label || "")
+                                            font.family: "monospace"
+                                            font.pixelSize: Math.max(9, theme.fontSize - 3)
+                                            color: theme.muted
+                                        }
+                                    }
+                                    Label {
+                                        visible: Boolean(stopItem.modelData.desc)
+                                        Layout.fillWidth: true
+                                        text: String(stopItem.modelData.desc || "")
                                         font.family: dock.bodyFont
-                                        font.pixelSize: dock.bodySize
-                                        font.weight: Font.DemiBold
-                                        color: theme.foreground
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.6
+                                        color: dock.subTextColor
                                         wrapMode: Text.Wrap
                                     }
-                                    Label {
-                                        visible: Boolean(modelData.pct_label)
-                                        text: String(modelData.pct_label || "")
-                                        font.family: "monospace"
-                                        font.pixelSize: Math.max(9, theme.fontSize - 3)
-                                        color: theme.muted
-                                    }
                                 }
-                                Label {
-                                    visible: Boolean(modelData.desc)
-                                    Layout.fillWidth: true
-                                    text: String(modelData.desc || "")
-                                    font.family: dock.bodyFont
-                                    font.pixelSize: dock.subSize
-                                    lineHeight: 1.6
-                                    color: dock.subTextColor
-                                    wrapMode: Text.Wrap
+                                MouseArea {
+                                    id: stopMa
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        dock.stage = "during"
+                                        if (stopItem.bid)
+                                            dock.focusBlockRequested(stopItem.bid, "")
+                                    }
                                 }
                             }
                         }
@@ -833,37 +1045,66 @@ GlassCard {
                         }
                         Repeater {
                             model: dock.listOf(dock.doc.people)
-                            delegate: ColumnLayout {
+                            delegate: Rectangle {
+                                id: pplItem
                                 required property var modelData
+                                readonly property string bid: String((modelData && modelData.block_id) || "")
                                 Layout.fillWidth: true
-                                spacing: 2
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
+                                implicitHeight: pplCol.implicitHeight + 8
+                                radius: 8
+                                color: (pplItem.bid && pplMa.containsMouse)
+                                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.08 : 0.14)
+                                       : "transparent"
+                                ColumnLayout {
+                                    id: pplCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 4
+                                    spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label {
+                                            text: String(pplItem.modelData.name || "")
+                                            font.family: dock.bodyFont
+                                            font.pixelSize: dock.bodySize
+                                            font.weight: Font.Bold
+                                            color: theme.foreground
+                                        }
+                                        GlassChip {
+                                            visible: Boolean(pplItem.modelData.stance)
+                                            text: String(pplItem.modelData.stance || "")
+                                            variant: "neutral"
+                                            chipHeight: 19
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        Label {
+                                            visible: pplItem.bid.length > 0
+                                            text: "定位 →"
+                                            font.pixelSize: 9
+                                            color: dock.kickerColor
+                                        }
+                                    }
                                     Label {
-                                        text: String(modelData.name || "")
+                                        visible: Boolean(pplItem.modelData.role)
+                                        Layout.fillWidth: true
+                                        text: String(pplItem.modelData.role || "")
                                         font.family: dock.bodyFont
-                                        font.pixelSize: dock.bodySize
-                                        font.weight: Font.Bold
-                                        color: theme.foreground
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.58
+                                        color: dock.subTextColor
+                                        wrapMode: Text.Wrap
                                     }
-                                    GlassChip {
-                                        visible: Boolean(modelData.stance)
-                                        text: String(modelData.stance || "")
-                                        variant: "neutral"
-                                        chipHeight: 19
-                                    }
-                                    Item { Layout.fillWidth: true }
                                 }
-                                Label {
-                                    visible: Boolean(modelData.role)
-                                    Layout.fillWidth: true
-                                    text: String(modelData.role || "")
-                                    font.family: dock.bodyFont
-                                    font.pixelSize: dock.subSize
-                                    lineHeight: 1.58
-                                    color: dock.subTextColor
-                                    wrapMode: Text.Wrap
+                                MouseArea {
+                                    id: pplMa
+                                    anchors.fill: parent
+                                    hoverEnabled: pplItem.bid.length > 0
+                                    cursorShape: pplItem.bid.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: {
+                                        if (pplItem.bid) dock.focusBlockRequested(pplItem.bid, "")
+                                    }
                                 }
                             }
                         }
@@ -910,21 +1151,39 @@ GlassCard {
                                 Rectangle {
                                     visible: open && Boolean(modelData.hint)
                                     Layout.fillWidth: true
-                                    implicitHeight: hintLbl.implicitHeight + 12
+                                    implicitHeight: hintCol.implicitHeight + 12
                                     radius: 8
                                     color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.08 : 0.14)
-                                    Label {
-                                        id: hintLbl
+                                    ColumnLayout {
+                                        id: hintCol
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         anchors.top: parent.top
                                         anchors.margins: 6
-                                        text: String(modelData.hint || "")
-                                        font.family: dock.bodyFont
-                                        font.pixelSize: dock.subSize
-                                        lineHeight: 1.58
-                                        color: theme.foreground
-                                        wrapMode: Text.Wrap
+                                        spacing: 4
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: String(modelData.hint || "")
+                                            font.family: dock.bodyFont
+                                            font.pixelSize: dock.subSize
+                                            lineHeight: 1.58
+                                            color: theme.foreground
+                                            wrapMode: Text.Wrap
+                                        }
+                                        RowLayout {
+                                            visible: Boolean(modelData.block_id)
+                                            Layout.fillWidth: true
+                                            Item { Layout.fillWidth: true }
+                                            PillButton {
+                                                text: "定位 →"
+                                                compact: true
+                                                implicitHeight: 22
+                                                horizontalPadding: 8
+                                                fontSize: 9
+                                                variant: "teal"
+                                                onClicked: dock.focusBlockRequested(String(modelData.block_id || ""), "")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -978,6 +1237,15 @@ GlassCard {
                             wrapMode: Text.Wrap
                         }
                     }
+
+                    PillButton {
+                        Layout.fillWidth: true
+                        text: "骨架看清了，进入『读中随查』 →"
+                        variant: "teal"
+                        compact: true
+                        implicitHeight: 32
+                        onClicked: dock.stage = "during"
+                    }
                 }
 
                 // -------------------- 读中 (during) --------------------
@@ -985,6 +1253,34 @@ GlassCard {
                     visible: dock.hasCompanion && dock.stage === "during"
                     Layout.fillWidth: true
                     spacing: 9
+
+                    // Legend & display toggles
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 5
+                        GlassChip { text: "原话"; variant: "accent"; chipHeight: 18; fontSize: 9 }
+                        GlassChip { text: "存疑"; variant: "warn"; chipHeight: 18; fontSize: 9 }
+                        GlassChip { text: "补充"; variant: "neutral"; chipHeight: 18; fontSize: 9 }
+                        Item { Layout.fillWidth: true }
+                        PillButton {
+                            text: backend.readerInlineMarks ? "标线：开" : "标线：关"
+                            compact: true
+                            implicitHeight: 22
+                            horizontalPadding: 8
+                            fontSize: 9
+                            variant: backend.readerInlineMarks ? "teal" : "ghost"
+                            onClicked: backend.readerInlineMarks = !backend.readerInlineMarks
+                        }
+                        PillButton {
+                            text: dock.quiet ? "极简" : "完整"
+                            compact: true
+                            implicitHeight: 22
+                            horizontalPadding: 8
+                            fontSize: 9
+                            variant: dock.quiet ? "soft" : "ghost"
+                            onClicked: dock.quiet = !dock.quiet
+                        }
+                    }
 
                     SubCard {
                         visible: dock.duringNotes.length === 0
@@ -994,6 +1290,27 @@ GlassCard {
                             text: "本章暂无随查卡片"
                             font.pixelSize: Math.max(10, theme.fontSize - 2)
                             color: theme.muted
+                        }
+                    }
+
+                    // Quick-jump station chips
+                    Flow {
+                        visible: dock.duringNotes.length > 1
+                        Layout.fillWidth: true
+                        spacing: 5
+                        Repeater {
+                            model: dock.duringNotes
+                            delegate: PillButton {
+                                required property var modelData
+                                required property int index
+                                compact: true
+                                implicitHeight: 22
+                                horizontalPadding: 8
+                                fontSize: 9
+                                text: String(index + 1)
+                                variant: index === dock.clampedNoteIdx ? "primary" : "ghost"
+                                onClicked: dock.jumpToStation(index)
+                            }
                         }
                     }
 
@@ -1031,17 +1348,35 @@ GlassCard {
                                 variant: "soft"
                                 implicitHeight: 26
                                 enabled: dock.clampedNoteIdx > 0
-                                onClicked: dock.duringNoteIdx = Math.max(0, dock.clampedNoteIdx - 1)
+                                onClicked: dock.jumpToStation(dock.clampedNoteIdx - 1)
                             }
                             PillButton {
+                                visible: dock.clampedNoteIdx < dock.duringNotes.length - 1
                                 Layout.fillWidth: true
                                 text: "下一站 →"
                                 compact: true
                                 variant: "soft"
                                 implicitHeight: 26
-                                enabled: dock.clampedNoteIdx < dock.duringNotes.length - 1
-                                onClicked: dock.duringNoteIdx = Math.min(dock.duringNotes.length - 1, dock.clampedNoteIdx + 1)
+                                onClicked: dock.jumpToStation(dock.clampedNoteIdx + 1)
                             }
+                            PillButton {
+                                visible: dock.clampedNoteIdx >= dock.duringNotes.length - 1
+                                Layout.fillWidth: true
+                                text: "去读后复盘 →"
+                                compact: true
+                                variant: "teal"
+                                implicitHeight: 26
+                                onClicked: dock.stage = "after"
+                            }
+                        }
+                        PillButton {
+                            visible: dock.duringNotes.length === 1
+                            Layout.fillWidth: true
+                            text: "去读后复盘 →"
+                            compact: true
+                            variant: "teal"
+                            implicitHeight: 26
+                            onClicked: dock.stage = "after"
                         }
                     }
 
@@ -1060,43 +1395,61 @@ GlassCard {
                         }
                     }
 
-                    // 卡点扫障
+                    // 卡点扫障 (hidden in quiet mode)
                     SubCard {
-                        visible: dock.duringNotes.length > 0 && dock.noteVisibleTerms(dock.curNote).length > 0
+                        visible: !dock.quiet && dock.duringNotes.length > 0 && dock.noteVisibleTerms(dock.curNote).length > 0
                         SectionHead { title: "卡点扫障" }
                         Repeater {
                             model: dock.noteVisibleTerms(dock.curNote)
-                            delegate: ColumnLayout {
+                            delegate: Rectangle {
+                                id: termItem
                                 required property var modelData
+                                readonly property bool isFocused: dock.focusedTerm.length > 0
+                                                                  && dock.focusedTerm === String(modelData.key || "")
                                 Layout.fillWidth: true
-                                spacing: 3
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 6
+                                implicitHeight: termCol.implicitHeight + 10
+                                radius: 9
+                                color: isFocused
+                                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.24)
+                                       : "transparent"
+                                border.width: isFocused ? 1 : 0
+                                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.50)
+
+                                ColumnLayout {
+                                    id: termCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 5
+                                    spacing: 3
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label {
+                                            text: String(termItem.modelData.key || "")
+                                            font.family: dock.bodyFont
+                                            font.pixelSize: dock.bodySize
+                                            font.weight: Font.Bold
+                                            color: theme.foreground
+                                        }
+                                        Item { Layout.fillWidth: true }
+                                        GlassChip {
+                                            visible: Boolean(termItem.modelData.label)
+                                            text: String(termItem.modelData.label || "伴读补充")
+                                            variant: "neutral"
+                                            chipHeight: 19
+                                        }
+                                    }
                                     Label {
-                                        text: String(modelData.key || "")
+                                        visible: Boolean(termItem.modelData.def)
+                                        Layout.fillWidth: true
+                                        text: String(termItem.modelData.def || "")
                                         font.family: dock.bodyFont
-                                        font.pixelSize: dock.bodySize
-                                        font.weight: Font.Bold
-                                        color: theme.foreground
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.58
+                                        color: dock.subTextColor
+                                        wrapMode: Text.Wrap
                                     }
-                                    Item { Layout.fillWidth: true }
-                                    GlassChip {
-                                        visible: Boolean(modelData.label)
-                                        text: String(modelData.label || "伴读补充")
-                                        variant: "neutral"
-                                        chipHeight: 19
-                                    }
-                                }
-                                Label {
-                                    visible: Boolean(modelData.def)
-                                    Layout.fillWidth: true
-                                    text: String(modelData.def || "")
-                                    font.family: dock.bodyFont
-                                    font.pixelSize: dock.subSize
-                                    lineHeight: 1.58
-                                    color: dock.subTextColor
-                                    wrapMode: Text.Wrap
                                 }
                             }
                         }
@@ -1121,50 +1474,74 @@ GlassCard {
                     // 原味原句
                     SubCard {
                         visible: dock.duringNotes.length > 0 && dock.listOf(dock.curNote.quotes).length > 0
-                        SectionHead { title: "原味原句" }
+                        SectionHead { title: "原味原句（点击跳原文并高亮）" }
                         Repeater {
                             model: dock.listOf(dock.curNote.quotes)
-                            delegate: ColumnLayout {
+                            delegate: Rectangle {
+                                id: qItem
                                 required property var modelData
+                                readonly property string bid: String((modelData && modelData.block_id) || "")
+                                readonly property string qtxt: String((modelData && modelData.text) || "")
                                 Layout.fillWidth: true
-                                spacing: 4
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 8
-                                    Rectangle {
-                                        Layout.preferredWidth: 3
-                                        Layout.fillHeight: true
-                                        radius: 2
-                                        color: theme.accent
+                                implicitHeight: qCol.implicitHeight + 8
+                                radius: 8
+                                color: (qItem.bid && qMa.containsMouse)
+                                       ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.08 : 0.14)
+                                       : "transparent"
+                                ColumnLayout {
+                                    id: qCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 4
+                                    spacing: 4
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        Rectangle {
+                                            Layout.preferredWidth: 3
+                                            Layout.fillHeight: true
+                                            radius: 2
+                                            color: theme.accent
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: "“" + qItem.qtxt + "”"
+                                            font.family: dock.bodyFont
+                                            font.pixelSize: dock.bodySize
+                                            lineHeight: dock.bodyLineHeight
+                                            color: theme.foreground
+                                            wrapMode: Text.Wrap
+                                        }
                                     }
                                     Label {
+                                        visible: Boolean(qItem.modelData.note)
                                         Layout.fillWidth: true
-                                        text: "“" + String(modelData.text || "") + "”"
+                                        Layout.leftMargin: 11
+                                        text: String(qItem.modelData.note || "")
                                         font.family: dock.bodyFont
-                                        font.pixelSize: dock.bodySize
-                                        lineHeight: dock.bodyLineHeight
-                                        color: theme.foreground
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.55
+                                        color: dock.subTextColor
                                         wrapMode: Text.Wrap
                                     }
                                 }
-                                Label {
-                                    visible: Boolean(modelData.note)
-                                    Layout.fillWidth: true
-                                    Layout.leftMargin: 11
-                                    text: String(modelData.note || "")
-                                    font.family: dock.bodyFont
-                                    font.pixelSize: dock.subSize
-                                    lineHeight: 1.55
-                                    color: dock.subTextColor
-                                    wrapMode: Text.Wrap
+                                MouseArea {
+                                    id: qMa
+                                    anchors.fill: parent
+                                    hoverEnabled: qItem.bid.length > 0
+                                    cursorShape: qItem.bid.length > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                    onClicked: {
+                                        if (qItem.bid) dock.focusBlockRequested(qItem.bid, qItem.qtxt)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // 往下读留意
+                    // 往下读留意 (hidden in quiet mode)
                     SubCard {
-                        visible: dock.duringNotes.length > 0 && Boolean(dock.curNote.next_tip)
+                        visible: !dock.quiet && dock.duringNotes.length > 0 && Boolean(dock.curNote.next_tip)
                         SectionHead { title: "往下读留意" }
                         Label {
                             Layout.fillWidth: true
@@ -1230,15 +1607,37 @@ GlassCard {
                                     color: theme.foreground
                                     wrapMode: Text.Wrap
                                 }
-                                Label {
+                                Rectangle {
                                     visible: Boolean(modelData.quote)
                                     Layout.fillWidth: true
-                                    text: "“" + String(modelData.quote || "") + "”"
-                                    font.family: dock.bodyFont
-                                    font.pixelSize: dock.subSize
-                                    lineHeight: 1.6
-                                    color: dock.subTextColor
-                                    wrapMode: Text.Wrap
+                                    implicitHeight: hkQLbl.implicitHeight + 8
+                                    radius: 7
+                                    color: (Boolean(modelData.block_id) && hkQMa.containsMouse)
+                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.10 : 0.16)
+                                           : "transparent"
+                                    Label {
+                                        id: hkQLbl
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 4
+                                        text: "“" + String(modelData.quote || "") + "”"
+                                        font.family: dock.bodyFont
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.6
+                                        color: Boolean(modelData.block_id) ? dock.kickerColor : dock.subTextColor
+                                        wrapMode: Text.Wrap
+                                    }
+                                    MouseArea {
+                                        id: hkQMa
+                                        anchors.fill: parent
+                                        hoverEnabled: Boolean(modelData.block_id)
+                                        cursorShape: Boolean(modelData.block_id) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (modelData.block_id)
+                                                dock.focusBlockRequested(String(modelData.block_id), String(modelData.quote || ""))
+                                        }
+                                    }
                                 }
                                 Label {
                                     visible: Boolean(modelData.section_label)
@@ -1323,6 +1722,20 @@ GlassCard {
                                     color: dock.subTextColor
                                     wrapMode: Text.Wrap
                                 }
+                                RowLayout {
+                                    visible: Boolean(modelData.block_id)
+                                    Layout.fillWidth: true
+                                    Item { Layout.fillWidth: true }
+                                    PillButton {
+                                        text: "核对原文 →"
+                                        compact: true
+                                        implicitHeight: 22
+                                        horizontalPadding: 9
+                                        fontSize: 9
+                                        variant: "teal"
+                                        onClicked: dock.focusBlockRequested(String(modelData.block_id || ""), "")
+                                    }
+                                }
                             }
                         }
                     }
@@ -1360,15 +1773,37 @@ GlassCard {
                                     color: theme.foreground
                                     wrapMode: Text.Wrap
                                 }
-                                Label {
+                                Rectangle {
                                     visible: Boolean(modelData.quote)
                                     Layout.fillWidth: true
-                                    text: "“" + String(modelData.quote || "") + "”"
-                                    font.family: dock.bodyFont
-                                    font.pixelSize: dock.subSize
-                                    lineHeight: 1.6
-                                    color: theme.foreground
-                                    wrapMode: Text.Wrap
+                                    implicitHeight: dbQLbl.implicitHeight + 8
+                                    radius: 7
+                                    color: (Boolean(modelData.block_id) && dbQMa.containsMouse)
+                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.10 : 0.16)
+                                           : "transparent"
+                                    Label {
+                                        id: dbQLbl
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 4
+                                        text: "“" + String(modelData.quote || "") + "”"
+                                        font.family: dock.bodyFont
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.6
+                                        color: Boolean(modelData.block_id) ? dock.kickerColor : theme.foreground
+                                        wrapMode: Text.Wrap
+                                    }
+                                    MouseArea {
+                                        id: dbQMa
+                                        anchors.fill: parent
+                                        hoverEnabled: Boolean(modelData.block_id)
+                                        cursorShape: Boolean(modelData.block_id) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (modelData.block_id)
+                                                dock.focusBlockRequested(String(modelData.block_id), String(modelData.quote || ""))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1462,6 +1897,38 @@ GlassCard {
                                     lineHeight: 1.6
                                     color: theme.foreground
                                     wrapMode: Text.Wrap
+                                }
+                                Rectangle {
+                                    visible: Boolean(modelData.quote)
+                                    Layout.fillWidth: true
+                                    implicitHeight: uncQLbl.implicitHeight + 8
+                                    radius: 7
+                                    color: (Boolean(modelData.block_id) && uncQMa.containsMouse)
+                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.10 : 0.16)
+                                           : "transparent"
+                                    Label {
+                                        id: uncQLbl
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 4
+                                        text: "“" + String(modelData.quote || "") + "”"
+                                        font.family: dock.bodyFont
+                                        font.pixelSize: dock.subSize
+                                        lineHeight: 1.6
+                                        color: Boolean(modelData.block_id) ? dock.kickerColor : theme.foreground
+                                        wrapMode: Text.Wrap
+                                    }
+                                    MouseArea {
+                                        id: uncQMa
+                                        anchors.fill: parent
+                                        hoverEnabled: Boolean(modelData.block_id)
+                                        cursorShape: Boolean(modelData.block_id) ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (modelData.block_id)
+                                                dock.focusBlockRequested(String(modelData.block_id), String(modelData.quote || ""))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1656,7 +2123,7 @@ GlassCard {
                 compact: false
                 onFocusBlockRequested: function(bid) {
                     toolZoomDialog.close()
-                    dock.focusBlockRequested(bid)
+                    dock.focusBlockRequested(bid, "")
                 }
             }
 

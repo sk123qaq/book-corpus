@@ -46,6 +46,11 @@ class Backend : public QObject {
     Q_PROPERTY(int readerFontSize READ readerFontSize WRITE setReaderFontSize NOTIFY readerPrefsChanged)
     Q_PROPERTY(QString readerLineHeightMode READ readerLineHeightMode WRITE setReaderLineHeightMode NOTIFY readerPrefsChanged)
     Q_PROPERTY(double readerLineHeight READ readerLineHeight NOTIFY readerPrefsChanged)
+    Q_PROPERTY(int readerMeasure READ readerMeasure WRITE setReaderMeasure NOTIFY readerPrefsChanged)
+    Q_PROPERTY(QString readerPaperTheme READ readerPaperTheme WRITE setReaderPaperTheme NOTIFY readerPrefsChanged)
+    Q_PROPERTY(bool readerInlineMarks READ readerInlineMarks WRITE setReaderInlineMarks NOTIFY readerPrefsChanged)
+    Q_PROPERTY(QString readerEffort READ readerEffort WRITE setReaderEffort NOTIFY readerPrefsChanged)
+    Q_PROPERTY(QString readerModel READ readerModel WRITE setReaderModel NOTIFY readerPrefsChanged)
     Q_PROPERTY(QVariantList readerFontOptions READ readerFontOptions CONSTANT)
 
 public:
@@ -82,6 +87,11 @@ public:
     int readerFontSize() const { return m_readerFontSize; }
     QString readerLineHeightMode() const { return m_readerLineHeightMode; }
     double readerLineHeight() const;
+    int readerMeasure() const { return m_readerMeasure; }
+    QString readerPaperTheme() const { return m_readerPaperTheme; }
+    bool readerInlineMarks() const { return m_readerInlineMarks; }
+    QString readerEffort() const { return m_readerEffort; }
+    QString readerModel() const { return m_readerModel; }
     QVariantList readerFontOptions() const { return m_readerFontOptions; }
 
     void setActiveTab(const QString &tab);
@@ -90,12 +100,19 @@ public:
     void setReaderFontFamily(const QString &family);
     void setReaderFontSize(int size);
     void setReaderLineHeightMode(const QString &mode);
+    void setReaderMeasure(int measure);
+    void setReaderPaperTheme(const QString &paperTheme);
+    void setReaderInlineMarks(bool enabled);
+    void setReaderEffort(const QString &effort);
+    void setReaderModel(const QString &model);
 
+    Q_INVOKABLE QString readerProfileOverride(const QString &uid) const;
+    Q_INVOKABLE void setReaderProfileOverride(const QString &uid, const QString &readType);
     Q_INVOKABLE void stepReaderFontSize(int delta);
     Q_INVOKABLE void resetReaderPrefs();
 
     Q_INVOKABLE void switchTab(const QString &tab, const QString &relPath = QStringLiteral("/"));
-    Q_INVOKABLE void openBookInReader(const QString &uid, int chapterNum = 0);
+    Q_INVOKABLE void openBookInReader(const QString &uid, int chapterNum = 0, const QVariantMap &arrival = {});
     Q_INVOKABLE void navigateToUrl(const QString &rawUrl);
     Q_INVOKABLE void refreshAll();
     Q_INVOKABLE void refreshOverview();
@@ -140,7 +157,7 @@ signals:
     void doctorChanged();
     void modelChanged();
     void workspaceChanged(const QString &workspace);
-    void openBookRequested(const QString &uid, int chapterNum);
+    void openBookRequested(const QString &uid, int chapterNum, const QVariantMap &arrival = {});
     void appUrlReady(const QString &key, const QString &url);
     void directoryPicked(const QString &purpose, const QString &path);
     void modelProbeFinished(bool ok, const QString &summary);
@@ -202,4 +219,10 @@ private:
     QString m_readerFontFamily;
     int m_readerFontSize = 16;
     QString m_readerLineHeightMode = QStringLiteral("normal");
+    int m_readerMeasure = 680;
+    QString m_readerPaperTheme = QStringLiteral("auto");
+    bool m_readerInlineMarks = true;
+    QString m_readerEffort = QStringLiteral("low");
+    QString m_readerModel;
+    QVariantMap m_readerProfileOverrides;
 };

@@ -1,15 +1,19 @@
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QMouseEvent>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQmlError>
+#include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QSignalSpy>
@@ -19,6 +23,7 @@
 
 #include "backend.h"
 #include "filepicker.h"
+#include "multiblockselector.h"
 #include "opscontroller.h"
 #include "readingcontroller.h"
 #include "searchcontroller.h"
@@ -1487,13 +1492,741 @@ private slots:
                  QStringLiteral("什么意思"));
     }
 
+    void backendPersistsExtendedReaderPrefs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString cfgPath = dir.path() + QStringLiteral("/desktop.json");
+        {
+            Backend b(cfgPath, new FakeFilePicker());
+            QCOMPARE(b.readerMeasure(), 680);
+            QCOMPARE(b.readerPaperTheme(), QStringLiteral("auto"));
+            QVERIFY(b.readerInlineMarks());
+            QCOMPARE(b.readerEffort(), QStringLiteral("low"));
+            QVERIFY(b.readerModel().isEmpty());
+            QVERIFY(b.readerProfileOverride(QStringLiteral("B0001")).isEmpty());
+
+            // Measure normalization: <=620 -> 600, 621..739 -> 680, >=740 -> 780
+            b.setReaderMeasure(500);
+            QCOMPARE(b.readerMeasure(), 600);
+            b.setReaderMeasure(700);
+            QCOMPARE(b.readerMeasure(), 680);
+            b.setReaderMeasure(900);
+            QCOMPARE(b.readerMeasure(), 780);
+
+            // Paper theme normalization
+            b.setReaderPaperTheme(QStringLiteral("warm"));
+            QCOMPARE(b.readerPaperTheme(), QStringLiteral("warm"));
+            b.setReaderPaperTheme(QStringLiteral("cold"));
+            QCOMPARE(b.readerPaperTheme(), QStringLiteral("cold"));
+            b.setReaderPaperTheme(QStringLiteral("night"));
+            QCOMPARE(b.readerPaperTheme(), QStringLiteral("night"));
+            b.setReaderPaperTheme(QStringLiteral("invalid"));
+            QCOMPARE(b.readerPaperTheme(), QStringLiteral("auto"));
+            b.setReaderPaperTheme(QStringLiteral("night"));
+
+            // Inline marks, effort, model, profile override
+            b.setReaderInlineMarks(false);
+            QVERIFY(!b.readerInlineMarks());
+            b.setReaderEffort(QStringLiteral("bogus"));
+            QCOMPARE(b.readerEffort(), QStringLiteral("low"));
+            b.setReaderEffort(QStringLiteral("medium"));
+            QCOMPARE(b.readerEffort(), QStringLiteral("medium"));
+            b.setReaderEffort(QStringLiteral("high"));
+            QCOMPARE(b.readerEffort(), QStringLiteral("high"));
+            b.setReaderModel(QStringLiteral("  deepseek-chat  "));
+            QCOMPARE(b.readerModel(), QStringLiteral("deepseek-chat"));
+            b.setReaderProfileOverride(QStringLiteral("B0001"), QStringLiteral("philosophy"));
+            QCOMPARE(b.readerProfileOverride(QStringLiteral("B0001")), QStringLiteral("philosophy"));
+        }
+        {
+            Backend b2(cfgPath, new FakeFilePicker());
+            QCOMPARE(b2.readerMeasure(), 780);
+            QCOMPARE(b2.readerPaperTheme(), QStringLiteral("night"));
+            QVERIFY(!b2.readerInlineMarks());
+            QCOMPARE(b2.readerEffort(), QStringLiteral("high"));
+            QCOMPARE(b2.readerModel(), QStringLiteral("deepseek-chat"));
+            QCOMPARE(b2.readerProfileOverride(QStringLiteral("B0001")), QStringLiteral("philosophy"));
+
+            // resetReaderPrefs() restores measure to 680
+            b2.resetReaderPrefs();
+            QCOMPARE(b2.readerMeasure(), 680);
+
+            // Clearing profile override persists empty
+            b2.setReaderProfileOverride(QStringLiteral("B0001"), QString());
+            QVERIFY(b2.readerProfileOverride(QStringLiteral("B0001")).isEmpty());
+        }
+        {
+            Backend b3(cfgPath, new FakeFilePicker());
+            QCOMPARE(b3.readerMeasure(), 680);
+            QVERIFY(b3.readerProfileOverride(QStringLiteral("B0001")).isEmpty());
+        }
+    }
+
+    void readingControllerSseStreamingConcurrentAndCancel() {
+        // 1. SSE frame parser: multi-event + partial buffer
+        QByteArray sseBuf =
+            "event: delta\ndata: {\"text\":\"第一\"}\n\n"
+            "event: diagram\ndata: {\"figure\":{\"caption\":\"图\"},\"html\":\"<svg/>\"}\n\n"
+            "event: done\ndata: {\"content\":\"完";
+        const QVariantList part1 = ReadingController::extractReadingSseEvents(sseBuf);
+        QCOMPARE(part1.size(), 2);
+        QCOMPARE(part1.at(0).toMap().value(QStringLiteral("event")).toString(), QStringLiteral("delta"));
+        QCOMPARE(part1.at(0).toMap().value(QStringLiteral("data")).toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("第一"));
+        QCOMPARE(part1.at(1).toMap().value(QStringLiteral("event")).toString(), QStringLiteral("diagram"));
+        sseBuf.append("整\"}\n\n");
+        const QVariantList part2 = ReadingController::extractReadingSseEvents(sseBuf);
+        QCOMPARE(part2.size(), 1);
+        QCOMPARE(part2.at(0).toMap().value(QStringLiteral("event")).toString(), QStringLiteral("done"));
+        QCOMPARE(part2.at(0).toMap().value(QStringLiteral("data")).toMap().value(QStringLiteral("content")).toString(),
+                 QStringLiteral("完整"));
+        QVERIFY(sseBuf.isEmpty());
+
+        // 2. isRedundantSummary checks
+        QVERIFY(ReadingController::isRedundantSummary(
+            QStringLiteral("万历十五年揭示了明代官僚体制的僵化与失灵。"),
+            QStringLiteral("万历十五年揭示了明代官僚体制的僵化与失灵。")));
+        QVERIFY(ReadingController::isRedundantSummary(
+            QStringLiteral("明代官僚体制的僵化"),
+            QStringLiteral("[原文] 万历十五年揭示了明代官僚体制的僵化与失灵。")));
+        QVERIFY(ReadingController::isRedundantSummary(
+            QStringLiteral("作者说明了明代文官体系在制度上的僵化与失灵问题"),
+            QStringLiteral("作者说明了明代文官体系在制度上的僵化与失灵现象")));
+        QVERIFY(!ReadingController::isRedundantSummary(
+            QStringLiteral("这段引出了下文关于张居正改革失败的财政背景。"),
+            QStringLiteral("万历十五年揭示了明代官僚体制的僵化与失灵。")));
+
+        // 3. Live SSE streaming, concurrent background chapter tools, and cancelActiveTool()
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QHash<QString, QPointer<QTcpSocket>> heldAssistSockets;
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf]() {
+                    buf->append(sock->readAll());
+                    const int headerEnd = buf->indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray head = buf->left(headerEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : head.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            contentLen = line.mid(15).trimmed().toInt();
+                    }
+                    const QByteArray body = buf->mid(headerEnd + 4);
+                    if (body.size() < contentLen)
+                        return;
+                    const QList<QByteArray> reqLine = head.split('\n').first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+
+                    if (path == "/api/assist") {
+                        const QJsonObject obj = QJsonDocument::fromJson(body).object();
+                        const QString act = obj.value(QStringLiteral("action")).toString();
+                        const QString bp = obj.value(QStringLiteral("blueprint")).toString();
+                        const QString slot = bp.isEmpty() ? act : bp;
+                        heldAssistSockets.insert(slot, sock);
+                        const QByteArray sseHead =
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+                            "Connection: close\r\n\r\n";
+                        sock->write(sseHead);
+                        sock->flush();
+                        return;
+                    }
+
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"book":{"uid":"B0001","title":"甲书"},"chapters":[{"n":1,"title":"第一章"}]})";
+                    } else if (path == "/api/chapter/B0001/1") {
+                        respJson = R"({"chapter":{"n":1,"title":"第一章"},"blocks":[{"id":"B01","kind":"paragraph","text":"测试段落"}],"reading_profile":{"read_type":"history","name":"历史书","post_tools":[{"kind":"diagram","key":"parallel_timeline","label":"时间轴"},{"kind":"extension","key":"compare_context","label":"他书对照"}]}})";
+                    } else if (path == "/api/chapter/B0001/1/companion") {
+                        respJson = R"({"companion":{}})";
+                    } else if (path == "/api/chapter/B0001/1/cached-tools") {
+                        respJson = R"({"cached_tools":[]})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController reading(&backend);
+        reading.openBook(QStringLiteral("B0001"), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.chapterBlocks().isEmpty(), 2000);
+
+        // First SSE request: incremental delta -> diagram -> done
+        reading.runPostTool(QStringLiteral("diagram"), QStringLiteral("parallel_timeline"), QStringLiteral("时间轴"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(heldAssistSockets.contains(QStringLiteral("parallel_timeline"))
+                                     && heldAssistSockets.value(QStringLiteral("parallel_timeline")) != nullptr,
+                                 2000);
+        QTcpSocket *s1 = heldAssistSockets.value(QStringLiteral("parallel_timeline"));
+        s1->write("event: delta\ndata: {\"text\":\"第一段\"}\n\n");
+        s1->flush();
+        QTRY_COMPARE_WITH_TIMEOUT(reading.streamingText(), QStringLiteral("第一段"), 2000);
+
+        s1->write("event: delta\ndata: {\"text\":\"补充\"}\n\n");
+        s1->write("event: diagram\ndata: {\"figure\":{\"caption\":\"双线时间轴\",\"type\":\"timeline\"},\"html\":\"<div><svg></svg></div>\"}\n\n");
+        s1->flush();
+        QTRY_VERIFY_WITH_TIMEOUT(reading.streamingText() == QStringLiteral("第一段补充")
+                                     && reading.toolResult().value(QStringLiteral("figure")).toMap().value(QStringLiteral("caption")).toString()
+                                            == QStringLiteral("双线时间轴")
+                                     && reading.toolResult().value(QStringLiteral("diagram_html")).toString()
+                                            == QStringLiteral("<div><svg></svg></div>"),
+                                 2000);
+
+        const QByteArray donePayload = QJsonDocument(QJsonObject{
+            {QStringLiteral("ok"), true},
+            {QStringLiteral("content"), QStringLiteral("第一段补充\n最终结论")},
+            {QStringLiteral("cached_tools"), QJsonArray{QStringLiteral("history_diagram_parallel_timeline")}},
+            {QStringLiteral("sources"), QJsonArray{QJsonObject{
+                {QStringLiteral("book_title"), QStringLiteral("甲书")},
+                {QStringLiteral("excerpt"), QStringLiteral("原文摘录")},
+                {QStringLiteral("href"), QStringLiteral("/chapter/B0001/01#blk-B01")},
+            }}},
+            {QStringLiteral("recall_meta"), QJsonObject{{QStringLiteral("hits"), 2}}},
+            {QStringLiteral("tokens"), 321},
+            {QStringLiteral("elapsed_ms"), 840},
+        }).toJson(QJsonDocument::Compact);
+        s1->write("event: done\ndata: " + donePayload + "\n\n");
+        s1->flush();
+        s1->disconnectFromHost();
+
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.toolRunning(), 2000);
+        QVERIFY(reading.toolError().isEmpty());
+        QVERIFY(reading.streamingText().isEmpty());
+        QCOMPARE(reading.cachedTools(), QStringList{QStringLiteral("history_diagram_parallel_timeline")});
+        QCOMPARE(reading.toolResult().value(QStringLiteral("tokens")).toInt(), 321);
+        QCOMPARE(reading.toolResult().value(QStringLiteral("elapsed_ms")).toInt(), 840);
+        QCOMPARE(reading.toolResult().value(QStringLiteral("recall_meta")).toMap().value(QStringLiteral("hits")).toInt(), 2);
+        const QVariantMap src0 = reading.toolResult().value(QStringLiteral("sources")).toList().first().toMap();
+        QCOMPARE(src0.value(QStringLiteral("excerpt")).toString(), QStringLiteral("原文摘录"));
+        QCOMPARE(src0.value(QStringLiteral("href")).toString(), QStringLiteral("/chapter/B0001/01#blk-B01"));
+
+        // Concurrent background chapter tool + cancelActiveTool()
+        heldAssistSockets.clear();
+        reading.runPostTool(QStringLiteral("diagram"), QStringLiteral("parallel_timeline"), QStringLiteral("时间轴"), true);
+        QTRY_VERIFY_WITH_TIMEOUT(heldAssistSockets.contains(QStringLiteral("parallel_timeline")), 2000);
+        reading.runPostTool(QStringLiteral("extension"), QStringLiteral("compare_context"), QStringLiteral("他书对照"), false);
+        QTRY_VERIFY_WITH_TIMEOUT(heldAssistSockets.contains(QStringLiteral("compare_context")), 2000);
+        QCOMPARE(reading.loadingToolKeys().size(), 2);
+        QVERIFY(reading.isToolLoading(QStringLiteral("diagram"), QStringLiteral("parallel_timeline")));
+        QVERIFY(reading.isToolLoading(QStringLiteral("extension"), QStringLiteral("compare_context")));
+
+        // Finish first tool in background: active tool must stay compare_context.
+        QTcpSocket *bgSock = heldAssistSockets.value(QStringLiteral("parallel_timeline"));
+        bgSock->write("event: done\ndata: {\"ok\":true,\"scope\":\"chapter\",\"content\":\"后台完成\"}\n\n");
+        bgSock->flush();
+        bgSock->disconnectFromHost();
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.isToolLoading(QStringLiteral("diagram"), QStringLiteral("parallel_timeline")), 2000);
+        QVERIFY(reading.toolRunning());
+        QCOMPARE(reading.activeToolKey(), QStringLiteral("ext:compare_context"));
+
+        // Cancel active slow request cleanly.
+        reading.cancelActiveTool();
+        QVERIFY(!reading.toolRunning());
+        QVERIFY(reading.toolError().isEmpty());
+        QVERIFY(reading.loadingToolKeys().isEmpty());
+    }
+
+    void readingControllerGlossaryFirstOccurrenceAndFallbackCompanion() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        int mapGenCalls = 0;
+
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf]() {
+                    buf->append(sock->readAll());
+                    const int headerEnd = buf->indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray head = buf->left(headerEnd);
+                    int contentLen = 0;
+                    for (const QByteArray &line : head.split('\n')) {
+                        if (line.toLower().startsWith("content-length:"))
+                            contentLen = line.mid(15).trimmed().toInt();
+                    }
+                    const QByteArray body = buf->mid(headerEnd + 4);
+                    if (body.size() < contentLen)
+                        return;
+                    const QList<QByteArray> reqLine = head.split('\n').first().trimmed().split(' ');
+                    const QByteArray method = reqLine.size() > 0 ? reqLine.at(0) : QByteArray("GET");
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"book":{"uid":"B0001","title":"测试典籍"},"chapters":[{"n":1,"title":"第一章","has_map":false}]})";
+                    } else if (path == "/api/chapter/B0001/1") {
+                        respJson = QJsonDocument(QJsonObject{
+                            {QStringLiteral("chapter"), QJsonObject{{QStringLiteral("n"), 1}, {QStringLiteral("title"), QStringLiteral("第一章")}}},
+                            {QStringLiteral("blocks"), QJsonArray{
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("B01")},
+                                            {QStringLiteral("kind"), QStringLiteral("paragraph")},
+                                            {QStringLiteral("text"), QStringLiteral("皇帝参加经筵，讨论排除词与甲，乙以及这是一个超过十个字符的长术语词条。")}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("B02")},
+                                            {QStringLiteral("kind"), QStringLiteral("paragraph")},
+                                            {QStringLiteral("text"), QStringLiteral("次日再次举行经筵，继续评议排除词。")}},
+                            }},
+                            {QStringLiteral("reading_profile"), QJsonObject{{QStringLiteral("read_type"), QStringLiteral("history")}}},
+                            {QStringLiteral("chapter_map"), QJsonObject{
+                                {QStringLiteral("supported"), true},
+                                {QStringLiteral("sections"), QJsonArray{
+                                    QJsonObject{{QStringLiteral("title"), QStringLiteral("第一节")},
+                                                {QStringLiteral("summary"), QStringLiteral("开篇")},
+                                                {QStringLiteral("block_ids"), QJsonArray{QStringLiteral("B01")}}},
+                                    QJsonObject{{QStringLiteral("title"), QStringLiteral("第二节")},
+                                                {QStringLiteral("summary"), QStringLiteral("推进")},
+                                                {QStringLiteral("block_ids"), QJsonArray{QStringLiteral("B02")}}},
+                                }},
+                                {QStringLiteral("terms"), QJsonArray{
+                                    QJsonObject{{QStringLiteral("term"), QStringLiteral("经筵")},
+                                                {QStringLiteral("definition"), QStringLiteral("御前讲学制度")},
+                                                {QStringLiteral("group"), QStringLiteral("background")}},
+                                    QJsonObject{{QStringLiteral("term"), QStringLiteral("排除词")},
+                                                {QStringLiteral("definition"), QStringLiteral("本章核心概念")},
+                                                {QStringLiteral("group"), QStringLiteral("concept")}},
+                                    QJsonObject{{QStringLiteral("term"), QStringLiteral("这是一个超过十个字符的长术语词条")},
+                                                {QStringLiteral("definition"), QStringLiteral("过长词条")},
+                                                {QStringLiteral("group"), QStringLiteral("background")}},
+                                    QJsonObject{{QStringLiteral("term"), QStringLiteral("甲，乙")},
+                                                {QStringLiteral("definition"), QStringLiteral("含标点词条")},
+                                                {QStringLiteral("group"), QStringLiteral("background")}},
+                                }},
+                            }},
+                        }).toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/chapter/B0001/1/companion") {
+                        respJson = R"({"companion":{}})";
+                    } else if (path == "/api/chapter/B0001/1/cached-tools") {
+                        respJson = R"({"cached_tools":[]})";
+                    } else if (method == "POST" && path == "/api/chapter-map/B0001/1") {
+                        ++mapGenCalls;
+                        respJson = QJsonDocument(QJsonObject{
+                            {QStringLiteral("supported"), true},
+                            {QStringLiteral("sections"), QJsonArray{
+                                QJsonObject{{QStringLiteral("title"), QStringLiteral("重算一节")},
+                                            {QStringLiteral("summary"), QStringLiteral("新总结")},
+                                            {QStringLiteral("block_ids"), QJsonArray{QStringLiteral("B01"), QStringLiteral("B02")}}},
+                            }},
+                            {QStringLiteral("terms"), QJsonArray{
+                                QJsonObject{{QStringLiteral("term"), QStringLiteral("经筵")},
+                                            {QStringLiteral("definition"), QStringLiteral("御前讲学制度")},
+                                            {QStringLiteral("group"), QStringLiteral("background")}},
+                            }},
+                        }).toJson(QJsonDocument::Compact);
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController reading(&backend);
+        reading.openBook(QStringLiteral("B0001"), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(!reading.unifiedGlossary().isEmpty(), 2000);
+
+        // Unified glossary groups concept vs background
+        QString jyGroup, exclGroup;
+        for (const QVariant &gv : reading.unifiedGlossary()) {
+            const QVariantMap m = gv.toMap();
+            if (m.value(QStringLiteral("term")).toString() == QStringLiteral("经筵"))
+                jyGroup = m.value(QStringLiteral("group")).toString();
+            else if (m.value(QStringLiteral("term")).toString() == QStringLiteral("排除词"))
+                exclGroup = m.value(QStringLiteral("group")).toString();
+        }
+        QCOMPARE(jyGroup, QStringLiteral("background"));
+        QCOMPARE(exclGroup, QStringLiteral("concept"));
+
+        // Strictly first-occurrence only, no concept/too-long/punctuated terms in inline marks
+        const QVariantList b01Marks = reading.inlineMarksForBlock(QStringLiteral("B01"));
+        const QVariantList b02Marks = reading.inlineMarksForBlock(QStringLiteral("B02"));
+        QStringList b01Terms;
+        for (const QVariant &mv : b01Marks)
+            b01Terms.append(mv.toMap().value(QStringLiteral("term")).toString());
+        QCOMPARE(b01Terms, QStringList{QStringLiteral("经筵")});
+        QVERIFY(b02Marks.isEmpty());
+
+        // Fallback companion synthesized from chapter_map.sections when /companion is {}
+        QVERIFY(!reading.hasCuratedCompanion());
+        const QVariantMap eff = reading.effectiveCompanionDoc();
+        QVERIFY(eff.value(QStringLiteral("isFallback")).toBool());
+        QCOMPARE(eff.value(QStringLiteral("pre")).toMap().value(QStringLiteral("stops")).toList().size(), 2);
+        QCOMPARE(eff.value(QStringLiteral("during")).toMap().value(QStringLiteral("notes")).toList().size(), 2);
+        QCOMPARE(reading.noteIndexForBlock(QStringLiteral("B02")), 1);
+
+        // generateChapterMap(false) updates chapterMap and marks chapters()[0].has_map = true
+        reading.generateChapterMap(false);
+        QTRY_VERIFY_WITH_TIMEOUT(mapGenCalls == 1 && !reading.mapLoading(), 2000);
+        QCOMPARE(reading.chapterMap().value(QStringLiteral("sections")).toList().first().toMap()
+                     .value(QStringLiteral("title")).toString(),
+                 QStringLiteral("重算一节"));
+        QVERIFY(reading.chapters().first().toMap().value(QStringLiteral("has_map")).toBool());
+    }
+
+    void readingControllerProfileOverrideFocusModeArrivalAndHref() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QList<QByteArray> reqLine = raw.left(headerEnd).split('\n').first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"book":{"uid":"B0001","title":"甲书"},"chapters":[{"n":1,"title":"一"},{"n":2,"title":"二"}]})";
+                    } else if (path == "/api/book/B0002") {
+                        respJson = R"({"book":{"uid":"B0002","title":"乙书"},"chapters":[{"n":5,"title":"五"}]})";
+                    } else if (path.startsWith("/api/chapter/B0001/2") && !path.endsWith("/companion") && !path.endsWith("/cached-tools")) {
+                        respJson = R"({"chapter":{"n":2,"title":"二"},"blocks":[{"id":"B02","kind":"paragraph","text":"恒星坍缩"}],"reading_profile":{"read_type":"history","name":"历史书","post_tools":[{"kind":"diagram","key":"parallel_timeline","label":"时间轴"}]}})";
+                    } else if (path.startsWith("/api/chapter/B0002/5") && !path.endsWith("/companion") && !path.endsWith("/cached-tools")) {
+                        respJson = R"({"chapter":{"n":5,"title":"五"},"blocks":[{"id":"B04","kind":"paragraph","text":"脚注目标"}],"reading_profile":{"read_type":"social","name":"社会科学"}})";
+                    } else if (path.endsWith("/companion")) {
+                        respJson = R"({"companion":{}})";
+                    } else if (path.endsWith("/cached-tools")) {
+                        respJson = R"({"cached_tools":[]})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
+
+        Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
+
+        ReadingController reading(&backend);
+        reading.openBook(QStringLiteral("B0001"), 2,
+                         QVariantMap{{QStringLiteral("from"), QStringLiteral("search")},
+                                     {QStringLiteral("query"), QStringLiteral("黑洞")},
+                                     {QStringLiteral("hl"), QStringLiteral("坍缩")},
+                                     {QStringLiteral("blockIds"), QStringList{QStringLiteral("B02")}}});
+        QTRY_VERIFY_WITH_TIMEOUT(reading.activeReadType() == QStringLiteral("history"), 2000);
+
+        // Arrival active & dismiss
+        QVERIFY(reading.arrivalActive());
+        QCOMPARE(reading.arrival().value(QStringLiteral("from")).toString(), QStringLiteral("search"));
+        QCOMPARE(reading.arrival().value(QStringLiteral("query")).toString(), QStringLiteral("黑洞"));
+        QCOMPARE(reading.arrival().value(QStringLiteral("hl")).toString(), QStringLiteral("坍缩"));
+        QCOMPARE(reading.arrival().value(QStringLiteral("blockIds")).toStringList(),
+                 QStringList{QStringLiteral("B02")});
+        reading.dismissArrival();
+        QVERIFY(!reading.arrivalActive());
+
+        // Profile override -> philosophy, then clear restores history
+        reading.setReadTypeOverride(QStringLiteral("philosophy"));
+        QCOMPARE(reading.activeReadType(), QStringLiteral("philosophy"));
+        QVERIFY(reading.effectiveProfile().value(QStringLiteral("overridden")).toBool());
+        QStringList toolKeys;
+        for (const QVariant &tv : reading.postTools())
+            toolKeys.append(tv.toMap().value(QStringLiteral("key")).toString());
+        QVERIFY(toolKeys.contains(QStringLiteral("argument_map")));
+        QVERIFY(toolKeys.contains(QStringLiteral("lineage_dag")));
+        QVERIFY(toolKeys.contains(QStringLiteral("term_contrast")));
+
+        reading.setReadTypeOverride(QString());
+        QCOMPARE(reading.activeReadType(), QStringLiteral("history"));
+        QVERIFY(!reading.effectiveProfile().value(QStringLiteral("overridden")).toBool());
+
+        // Focus mode saves and restores panel & sidebar states
+        reading.setChapterPanelOpen(true);
+        reading.setCompanionPanelOpen(true);
+        backend.setSidebarCollapsed(false);
+        reading.toggleFocusMode();
+        QVERIFY(reading.focusMode());
+        QVERIFY(!reading.chapterPanelOpen());
+        QVERIFY(!reading.companionPanelOpen());
+        QVERIFY(backend.sidebarCollapsed());
+        reading.toggleFocusMode();
+        QVERIFY(!reading.focusMode());
+        QVERIFY(reading.chapterPanelOpen());
+        QVERIFY(reading.companionPanelOpen());
+        QVERIFY(!backend.sidebarCollapsed());
+
+        // openHref parses footnote query + #blk-B04 fragment (note: stored as "srcN")
+        QVERIFY(reading.openHref(QStringLiteral("/chapter/B0002/05?from=footnote&fn=3&src_n=01#blk-B04")));
+        QTRY_VERIFY_WITH_TIMEOUT(reading.selectedUid() == QStringLiteral("B0002")
+                                     && reading.selectedChapterNum() == 5
+                                     && !reading.chapterBlocks().isEmpty(),
+                                 2000);
+        QVERIFY(reading.arrivalActive());
+        QCOMPARE(reading.arrival().value(QStringLiteral("from")).toString(), QStringLiteral("footnote"));
+        QCOMPARE(reading.arrival().value(QStringLiteral("fn")).toString(), QStringLiteral("3"));
+        QCOMPARE(reading.arrival().value(QStringLiteral("srcN")).toString(), QStringLiteral("01"));
+        QCOMPARE(reading.arrival().value(QStringLiteral("blockIds")).toStringList(),
+                 QStringList{QStringLiteral("B04")});
+
+        // SearchController::openCitation & searchInBook / clearBookScope
+        SearchController search(&backend);
+        QSignalSpy openBookSpy(&backend, &Backend::openBookRequested);
+        search.openCitation(QVariantMap{
+            {QStringLiteral("book"), QStringLiteral("B0001")},
+            {QStringLiteral("path"), QStringLiteral("books/B0001/md/02_ch.md")},
+            {QStringLiteral("quote"), QStringLiteral("恒星坍缩")},
+            {QStringLiteral("block_id"), QStringLiteral("B02")},
+        });
+        QCOMPARE(openBookSpy.count(), 1);
+        QCOMPARE(openBookSpy.first().at(0).toString(), QStringLiteral("B0001"));
+        QCOMPARE(openBookSpy.first().at(1).toInt(), 2);
+        const QVariantMap citArr = openBookSpy.first().at(2).toMap();
+        QCOMPARE(citArr.value(QStringLiteral("from")).toString(), QStringLiteral("search"));
+        QVERIFY(citArr.contains(QStringLiteral("query")));
+        QCOMPARE(citArr.value(QStringLiteral("hl")).toString(), QStringLiteral("恒星坍缩"));
+        QCOMPARE(citArr.value(QStringLiteral("blockIds")).toStringList(), QStringList{QStringLiteral("B02")});
+
+        search.searchInBook(QStringLiteral("B0001"), QStringLiteral("测试书"), QString());
+        QCOMPARE(search.scopedBookUid(), QStringLiteral("B0001"));
+        QCOMPARE(search.scopedBookTitle(), QStringLiteral("测试书"));
+        search.clearBookScope();
+        QVERIFY(search.scopedBookUid().isEmpty());
+        QVERIFY(search.scopedBookTitle().isEmpty());
+    }
+
+    void multiBlockSelectorDragsAndSelectsAcrossEditors() {
+        QQmlEngine engine;
+        QQmlComponent comp(&engine);
+        comp.setData(
+            "import QtQuick\n"
+            "Window {\n"
+            "    width: 480; height: 480; visible: true\n"
+            "    Flickable {\n"
+            "        id: flick\n"
+            "        objectName: \"flick\"\n"
+            "        anchors.fill: parent\n"
+            "        contentWidth: width\n"
+            "        contentHeight: col.height\n"
+            "        Column {\n"
+            "            id: col\n"
+            "            width: 420; x: 20; y: 20; spacing: 16\n"
+            "            TextEdit { objectName: \"ed0\"; width: 420; height: 60; wrapMode: TextEdit.Wrap; font.pixelSize: 16; selectByMouse: true; readOnly: true; text: \"第一段中文测试内容用于跨块拖拽选择验证甲乙丙丁\" }\n"
+            "            TextEdit { objectName: \"ed1\"; width: 420; height: 60; wrapMode: TextEdit.Wrap; font.pixelSize: 16; selectByMouse: true; readOnly: true; text: \"第二段中文测试内容完整保留在选区中间戊己庚辛\" }\n"
+            "            TextEdit { objectName: \"ed2\"; width: 420; height: 60; wrapMode: TextEdit.Wrap; font.pixelSize: 16; selectByMouse: true; readOnly: true; text: \"第三段中文测试内容作为跨块拖拽结束位置壬癸\" }\n"
+            "        }\n"
+            "    }\n"
+            "}\n",
+            QUrl());
+        QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+        std::unique_ptr<QObject> rootObj(comp.create());
+        auto *win = qobject_cast<QQuickWindow *>(rootObj.get());
+        QVERIFY(win != nullptr);
+        win->show();
+        QCoreApplication::processEvents();
+
+        auto *flick = win->findChild<QQuickItem *>(QStringLiteral("flick"));
+        auto *ed0 = win->findChild<QQuickItem *>(QStringLiteral("ed0"));
+        auto *ed1 = win->findChild<QQuickItem *>(QStringLiteral("ed1"));
+        auto *ed2 = win->findChild<QQuickItem *>(QStringLiteral("ed2"));
+        QVERIFY(flick && ed0 && ed1 && ed2);
+
+        MultiBlockSelector selector;
+        selector.setContainer(flick);
+        selector.registerEditor(ed0, QStringLiteral("B01"), 0);
+        selector.registerEditor(ed1, QStringLiteral("B02"), 1);
+        selector.registerEditor(ed2, QStringLiteral("B03"), 2);
+
+        QSignalSpy startedSpy(&selector, &MultiBlockSelector::multiSelectionStarted);
+        QSignalSpy finishedSpy(&selector, &MultiBlockSelector::multiSelectionFinished);
+
+        // 1. selectBlockRange(0, 2) joins all 3 blocks with "\n\n"
+        selector.selectBlockRange(0, 2);
+        QCOMPARE(finishedSpy.count(), 1);
+        QCOMPARE(finishedSpy.first().at(0).toStringList(),
+                 (QStringList{QStringLiteral("B01"), QStringLiteral("B02"), QStringLiteral("B03")}));
+        const QString expectedAll = ed0->property("text").toString() + QStringLiteral("\n\n")
+                                    + ed1->property("text").toString() + QStringLiteral("\n\n")
+                                    + ed2->property("text").toString();
+        QCOMPARE(finishedSpy.first().at(1).toString(), expectedAll);
+        QVERIFY(selector.active());
+
+        // 2. clearSelection() deselects all 3 editors
+        selector.clearSelection();
+        QVERIFY(!selector.active());
+        QVERIFY(ed0->property("selectedText").toString().isEmpty());
+        QVERIFY(ed1->property("selectedText").toString().isEmpty());
+        QVERIFY(ed2->property("selectedText").toString().isEmpty());
+
+        // 3. Synthetic mouse drag from middle of B01 -> B02 -> middle of B03
+        finishedSpy.clear();
+        QRectF r0, r2;
+        QMetaObject::invokeMethod(ed0, "positionToRectangle", Qt::DirectConnection, Q_RETURN_ARG(QRectF, r0), Q_ARG(int, 6));
+        QMetaObject::invokeMethod(ed2, "positionToRectangle", Qt::DirectConnection, Q_RETURN_ARG(QRectF, r2), Q_ARG(int, 8));
+        const QPointF p0 = ed0->mapToScene(r0.center());
+        const QPointF p1 = ed1->mapToScene(QPointF(ed1->width() * 0.5, ed1->height() * 0.4));
+        const QPointF p2 = ed2->mapToScene(r2.center());
+
+        QMouseEvent press(QEvent::MouseButtonPress, p0, p0, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &press);
+        QMouseEvent move1(QEvent::MouseMove, p1, p1, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &move1);
+        QMouseEvent move2(QEvent::MouseMove, p2, p2, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &move2);
+        QMouseEvent release(QEvent::MouseButtonRelease, p2, p2, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &release);
+
+        QCOMPARE(startedSpy.count(), 1);
+        QCOMPARE(finishedSpy.count(), 1);
+        QCOMPARE(finishedSpy.first().at(0).toStringList(),
+                 (QStringList{QStringLiteral("B01"), QStringLiteral("B02"), QStringLiteral("B03")}));
+        const QString dragText = finishedSpy.first().at(1).toString();
+        const QStringList parts = dragText.split(QStringLiteral("\n\n"));
+        QCOMPARE(parts.size(), 3);
+        const QString full0 = ed0->property("text").toString();
+        const QString full1 = ed1->property("text").toString();
+        const QString full2 = ed2->property("text").toString();
+        QVERIFY(!parts.at(0).isEmpty() && parts.at(0).size() < full0.size() && full0.endsWith(parts.at(0)));
+        QCOMPARE(parts.at(1), full1);
+        QVERIFY(!parts.at(2).isEmpty() && parts.at(2).size() < full2.size() && full2.startsWith(parts.at(2)));
+
+        selector.clearSelection();
+        QVERIFY(!selector.active());
+        QVERIFY(ed0->property("selectedText").toString().isEmpty());
+        QVERIFY(ed1->property("selectedText").toString().isEmpty());
+        QVERIFY(ed2->property("selectedText").toString().isEmpty());
+    }
+
     void mainWindowLoadsWithoutQmlWarnings() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
+        QFile toml(dir.path() + QStringLiteral("/books.toml"));
+        QVERIFY(toml.open(QIODevice::WriteOnly));
+        toml.write("name = \"test\"\n");
+        toml.close();
         QQuickStyle::setStyle(QStringLiteral("Material"));
+
+        QTcpServer srv;
+        QVERIFY(srv.listen(QHostAddress::LocalHost, 0));
+        const QString baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.serverPort());
+        QObject::connect(&srv, &QTcpServer::newConnection, &srv, [&]() {
+            while (QTcpSocket *sock = srv.nextPendingConnection()) {
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                    const QByteArray raw = sock->readAll();
+                    const int headerEnd = raw.indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QList<QByteArray> reqLine = raw.left(headerEnd).split('\n').first().trimmed().split(' ');
+                    const QByteArray path = reqLine.size() > 1 ? reqLine.at(1) : QByteArray("/");
+                    QByteArray respJson = "{}";
+                    if (path == "/_desktop/ensure/reading") {
+                        respJson = QJsonDocument(QJsonObject{{QStringLiteral("ok"), true},
+                                                             {QStringLiteral("url"), baseUrl}})
+                                       .toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/book/B0001") {
+                        respJson = R"({"book":{"uid":"B0001","title":"全块类型测试书","author":"作者"},"chapters":[{"n":1,"title":"第一章","has_map":true}]})";
+                    } else if (path == "/api/chapter/B0001/1") {
+                        respJson = QJsonDocument(QJsonObject{
+                            {QStringLiteral("chapter"), QJsonObject{{QStringLiteral("n"), 1}, {QStringLiteral("title"), QStringLiteral("第一章")}}},
+                            {QStringLiteral("blocks"), QJsonArray{
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("H1")}, {QStringLiteral("kind"), QStringLiteral("heading")}, {QStringLiteral("level"), 1}, {QStringLiteral("text"), QStringLiteral("一级标题")}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("H2")}, {QStringLiteral("kind"), QStringLiteral("heading")}, {QStringLiteral("level"), 2}, {QStringLiteral("text"), QStringLiteral("二级标题")}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("H3")}, {QStringLiteral("kind"), QStringLiteral("heading")}, {QStringLiteral("level"), 3}, {QStringLiteral("text"), QStringLiteral("三级标题")}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("H4")}, {QStringLiteral("kind"), QStringLiteral("heading")}, {QStringLiteral("level"), 4}, {QStringLiteral("text"), QStringLiteral("四级标题")}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("P1")}, {QStringLiteral("kind"), QStringLiteral("paragraph")}, {QStringLiteral("text"), QStringLiteral("包含经筵与脚注的正文段落。")},
+                                            {QStringLiteral("fn_refs"), QJsonArray{QJsonObject{{QStringLiteral("marker"), QStringLiteral("1")}, {QStringLiteral("target_block"), QStringLiteral("FN1")}, {QStringLiteral("text"), QStringLiteral("脚注预览内容")}}}}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("L1")}, {QStringLiteral("kind"), QStringLiteral("list")},
+                                            {QStringLiteral("items"), QJsonArray{QStringLiteral("列表项一"), QStringLiteral("列表项二")}},
+                                            {QStringLiteral("item_fn_refs"), QJsonArray{QJsonArray{QJsonObject{{QStringLiteral("marker"), QStringLiteral("1")}, {QStringLiteral("target_block"), QStringLiteral("FN1")}}}, QJsonArray{}}}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("T1")}, {QStringLiteral("kind"), QStringLiteral("table")},
+                                            {QStringLiteral("head"), QJsonArray{QStringLiteral("列A"), QStringLiteral("列B")}},
+                                            {QStringLiteral("rows"), QJsonArray{QJsonArray{QStringLiteral("值1"), QStringLiteral("值2")}}}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("Q1")}, {QStringLiteral("kind"), QStringLiteral("quote")}, {QStringLiteral("text"), QStringLiteral("这是一段引用原文。")}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("FN1")}, {QStringLiteral("kind"), QStringLiteral("footnote")}, {QStringLiteral("marker"), QStringLiteral("1")},
+                                            {QStringLiteral("text"), QStringLiteral("这里是脚注正文说明。")},
+                                            {QStringLiteral("ref_blocks"), QJsonArray{QStringLiteral("P1")}}},
+                                QJsonObject{{QStringLiteral("id"), QStringLiteral("C1")}, {QStringLiteral("kind"), QStringLiteral("code")}, {QStringLiteral("text"), QStringLiteral("int main() { return 0; }")}},
+                            }},
+                            {QStringLiteral("reading_profile"), QJsonObject{{QStringLiteral("read_type"), QStringLiteral("history")}}},
+                            {QStringLiteral("chapter_map"), QJsonObject{
+                                {QStringLiteral("supported"), true},
+                                {QStringLiteral("sections"), QJsonArray{QJsonObject{{QStringLiteral("title"), QStringLiteral("第一节")}, {QStringLiteral("block_ids"), QJsonArray{QStringLiteral("P1")}}}}},
+                                {QStringLiteral("terms"), QJsonArray{QJsonObject{{QStringLiteral("term"), QStringLiteral("经筵")}, {QStringLiteral("definition"), QStringLiteral("御前讲学")}}}},
+                            }},
+                        }).toJson(QJsonDocument::Compact);
+                    } else if (path == "/api/chapter/B0001/1/companion") {
+                        respJson = R"({"companion":{}})";
+                    } else if (path == "/api/chapter/B0001/1/cached-tools") {
+                        respJson = R"({"cached_tools":[]})";
+                    } else if (path == "/api/records") {
+                        respJson = R"({"logs":[],"summary":{}})";
+                    }
+                    const QByteArray http = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                            + QByteArray::number(respJson.size())
+                                            + "\r\nConnection: close\r\n\r\n" + respJson;
+                    sock->write(http);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+            }
+        });
 
         Theme theme(dir.path() + QStringLiteral("/no-omarchy"), nullptr, {}, {}, false);
         Backend backend(dir.path() + QStringLiteral("/desktop.json"), new FakeFilePicker());
+        backend.m_currentWorkspace = dir.path();
+        backend.m_controlUrl = baseUrl;
+        backend.m_gatewayReady = true;
         OpsController opsModel(&backend);
         ReadingController readingModel(&backend);
         SearchController searchModel(&backend);
@@ -1544,8 +2277,36 @@ private slots:
         opsModel.openSection(QStringLiteral("split"), QStringLiteral("manual"));
         opsModel.openSection(QStringLiteral("overview"));
         QCOMPARE(opsModel.subTab(), QStringLiteral("pipeline"));
+
+        // Exercise ReadingPage with populated chapter containing all block kinds & new reader UI states
+        backend.switchTab(QStringLiteral("reading"));
+        readingModel.openBook(QStringLiteral("B0001"), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(readingModel.chapterBlocks().size() == 10, 2000);
+        QCoreApplication::processEvents();
+        QTest::qWait(80);
+
+        readingModel.setSpineTab(QStringLiteral("map"));
+        QCoreApplication::processEvents();
+        readingModel.setSpineTab(QStringLiteral("terms"));
+        QCoreApplication::processEvents();
+        readingModel.setSpineTab(QStringLiteral("toc"));
+        QCoreApplication::processEvents();
+        readingModel.toggleFocusMode();
+        QCoreApplication::processEvents();
+        readingModel.toggleFocusMode();
+        QCoreApplication::processEvents();
+        for (const QString &pt : {QStringLiteral("warm"), QStringLiteral("cold"),
+                                  QStringLiteral("night"), QStringLiteral("auto")}) {
+            backend.setReaderPaperTheme(pt);
+            QCoreApplication::processEvents();
+        }
+        backend.setReaderMeasure(780);
+        backend.setReaderInlineMarks(false);
+        QCoreApplication::processEvents();
+
         readingModel.setViewMode(QStringLiteral("catalog"));
         readingModel.setViewMode(QStringLiteral("records"));
+        QCoreApplication::processEvents();
         readingModel.setViewMode(QStringLiteral("reader"));
         readingModel.setViewMode(QStringLiteral("shelf"));
 

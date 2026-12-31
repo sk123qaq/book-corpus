@@ -329,7 +329,7 @@ Item {
                                 const uid = root.bookUid(root.issue)
                                 const ch = (root.issue.chapter && typeof root.issue.chapter === "object")
                                            ? Number(root.issue.chapter.index || 0) : 0
-                                backend.openBookInReader(uid, ch)
+                                backend.openBookInReader(uid, ch, { from: "daily", query: root.issueTitle(root.issue) })
                             }
                         }
                     }

@@ -123,9 +123,14 @@ void SearchController::resetState() {
     m_streamStatus.clear();
     m_streamThinking.clear();
     m_lastError.clear();
+    const bool hadScope = !m_scopedBookUid.isEmpty() || !m_scopedBookTitle.isEmpty();
+    m_scopedBookUid.clear();
+    m_scopedBookTitle.clear();
     emit sessionsChanged();
     emit sessionChanged();
     emit streamChanged();
+    if (hadScope)
+        emit bookScopeChanged();
     emit stateChanged();
 }
 
@@ -998,7 +1003,34 @@ void SearchController::deleteSession(const QString &sessionId) {
 }
 
 void SearchController::ask(const QString &question) {
-    runQuery(question, {}, false);
+    QVariantMap extra;
+    if (!m_scopedBookUid.isEmpty())
+        extra.insert(QStringLiteral("books"), QStringList{m_scopedBookUid});
+    runQuery(question, extra, false);
+}
+
+void SearchController::clearBookScope() {
+    if (m_scopedBookUid.isEmpty() && m_scopedBookTitle.isEmpty())
+        return;
+    m_scopedBookUid.clear();
+    m_scopedBookTitle.clear();
+    emit bookScopeChanged();
+}
+
+void SearchController::searchInBook(const QString &uid, const QString &bookTitle, const QString &question) {
+    const QString cleanUid = uid.trimmed();
+    if (cleanUid.isEmpty())
+        return;
+    const QString cleanTitle = bookTitle.trimmed();
+    const QString cleanQ = question.trimmed();
+    m_scopedBookUid = cleanUid;
+    m_scopedBookTitle = cleanTitle;
+    emit bookScopeChanged();
+    if (!cleanQ.isEmpty()) {
+        runQuery(cleanQ, {{QStringLiteral("books"), QStringList{cleanUid}}}, false);
+    } else {
+        newSession();
+    }
 }
 
 void SearchController::runQuery(const QString &question, const QVariantMap &extraBody, bool related) {
@@ -1374,8 +1406,37 @@ void SearchController::openCitation(const QVariantMap &citation) {
     const int ch = citation.value(QStringLiteral("chapter")).toInt() > 0
                        ? citation.value(QStringLiteral("chapter")).toInt()
                        : parseChapterNumber(path);
-    if (!uid.isEmpty())
-        m_backend->openBookInReader(uid, ch);
+    if (uid.isEmpty())
+        return;
+
+    QString hl;
+    for (const QString &k : {QStringLiteral("quote"), QStringLiteral("snippet"),
+                             QStringLiteral("excerpt"), QStringLiteral("text")}) {
+        const QString val = citation.value(k).toString().trimmed();
+        if (!val.isEmpty()) {
+            hl = val;
+            break;
+        }
+    }
+    QStringList blockIds;
+    for (const QVariant &v : citation.value(QStringLiteral("block_ids")).toList()) {
+        const QString s = v.toString().trimmed();
+        if (!s.isEmpty() && !blockIds.contains(s))
+            blockIds.append(s);
+    }
+    const QString singleBid = citation.value(QStringLiteral("block_id")).toString().trimmed();
+    if (!singleBid.isEmpty() && !blockIds.contains(singleBid))
+        blockIds.append(singleBid);
+
+    QVariantMap arrival{
+        {QStringLiteral("from"), QStringLiteral("search")},
+        {QStringLiteral("query"), activeTurn().value(QStringLiteral("question")).toString()},
+        {QStringLiteral("hl"), hl},
+        {QStringLiteral("dismissed"), false},
+    };
+    if (!blockIds.isEmpty())
+        arrival.insert(QStringLiteral("blockIds"), blockIds);
+    m_backend->openBookInReader(uid, ch, arrival);
 }
 
 void SearchController::openBookCard(const QVariantMap &card) {

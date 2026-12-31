@@ -9,10 +9,55 @@ Item {
     readonly property string serif: "Noto Serif CJK SC"
     readonly property var heroRecent: readingModel.shelfRecent.length > 0 ? readingModel.shelfRecent[0] : ({})
     readonly property var heroBook: bookByUid(heroRecent.uid || "")
+
+    // Paper theme palette (auto | warm | cold | night)
+    readonly property string paperThemeKey: backend.readerPaperTheme || "auto"
+    readonly property bool paperDark: paperThemeKey === "night" ? true
+                                      : (paperThemeKey === "warm" || paperThemeKey === "cold" ? false : !theme.light)
+    readonly property color paperBg: paperThemeKey === "warm" ? "#fffcf6"
+                                     : (paperThemeKey === "cold" ? "#f7fafc"
+                                        : (paperThemeKey === "night" ? "#1c1f26"
+                                           : (theme.light ? Qt.rgba(1.0, 0.992, 0.980, 0.94)
+                                                          : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.90))))
+    readonly property color paperBorder: paperThemeKey === "warm" ? "#e9dfd0"
+                                         : (paperThemeKey === "cold" ? "#dce5ee"
+                                            : (paperThemeKey === "night" ? "#2e3440"
+                                               : (theme.light ? Qt.rgba(1, 1, 1, 0.96) : Qt.rgba(1, 1, 1, 0.10))))
+    readonly property color paperFg: paperThemeKey === "warm" ? "#1e1b18"
+                                     : (paperThemeKey === "cold" ? "#1a2028"
+                                        : (paperThemeKey === "night" ? "#e4e2db" : theme.foreground))
+    readonly property color paperMuted: paperThemeKey === "warm" ? "#6f665b"
+                                        : (paperThemeKey === "cold" ? "#5a6778"
+                                           : (paperThemeKey === "night" ? "#9aa1b0" : theme.muted))
+    readonly property color paperAccent: paperThemeKey === "warm" ? "#1e5b47"
+                                         : (paperThemeKey === "cold" ? "#1f4f66"
+                                            : (paperThemeKey === "night" ? "#7aa2f7"
+                                               : (theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent)))
+    readonly property color paperQuoteBg: paperThemeKey === "warm" ? "#f4eee2"
+                                          : (paperThemeKey === "cold" ? "#ebf2f7"
+                                             : (paperThemeKey === "night" ? "#252a34"
+                                                : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.09 : 0.16)))
+    readonly property color paperPinBg: paperThemeKey === "warm" ? "#f6f1e6"
+                                        : (paperThemeKey === "cold" ? "#eef3f7"
+                                           : (paperThemeKey === "night" ? "#232833"
+                                              : (theme.light ? Qt.rgba(0.96, 0.94, 0.89, 0.88)
+                                                             : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.78))))
+    readonly property color paperHlBg: paperDark ? "#594b1e" : "#fae8a4"
+    readonly property color paperLineCol: paperDark ? Qt.rgba(1, 1, 1, 0.11) : Qt.rgba(0.12, 0.10, 0.08, 0.10)
+    readonly property color paperCodeBg: paperDark ? "#232730" : Qt.rgba(0.12, 0.10, 0.08, 0.05)
+
+    // Arrival & highlight state
+    readonly property var arr: (readingModel.arrival && typeof readingModel.arrival === "object")
+                               ? readingModel.arrival : ({})
+    readonly property var arrBlockIds: listOf(arr.blockIds)
+    readonly property string arrFrom: String(arr.from || "")
+    readonly property string arrQuery: String(arr.query || "")
+    readonly property string arrHl: String(arr.hl || "")
+    readonly property string arrFn: String(arr.fn || "")
+    readonly property int arrSrcN: Number(arr.src_n || arr.srcN || 0)
+
     property string hoveredTermKey: ""
-    readonly property var hoveredTermInfo: hoveredTermKey.length > 0
-                                           ? ((readingModel.chapterTermDefs || ({}))[hoveredTermKey] || null)
-                                           : null
+    readonly property var hoveredTermInfo: hoveredTermKey.length > 0 ? findTermInfo(hoveredTermKey) : null
     property string lightboxImageUrl: ""
     property string lightboxCaption: ""
 
@@ -27,9 +72,16 @@ Item {
     property real selBarY: 24
     property bool selQueryOpen: false
     property string flashedBlockId: ""
+    property string activeQuoteBlockId: ""
+    property string activeQuoteText: ""
+    property string activeFootnoteDefBlockId: ""
+    property var footnoteReturn: null
+    property var fnTipData: null
     property var expandedNoteIds: ({})
     property string _lastSelUid: ""
     property int _lastSelCh: 0
+    property int _lastArrivalChKey: 0
+    property string _lastArrivalUidKey: ""
 
     Component.onCompleted: if (backend.gatewayReady && backend.hasValidWorkspace) readingModel.activate()
 
@@ -45,17 +97,41 @@ Item {
         target: readingModel
         function onBookChanged() {
             root.hideSelectionBar()
+            readingModel.multiSelector.clearSelection()
             root.expandedNoteIds = ({})
             root.flashedBlockId = ""
+            root.activeQuoteBlockId = ""
+            root.activeQuoteText = ""
+            root.activeFootnoteDefBlockId = ""
+            root.footnoteReturn = null
+            fnTipPopup.close()
         }
         function onChapterChanged() {
             if (root._lastSelUid !== readingModel.selectedUid || root._lastSelCh !== readingModel.selectedChapterNum) {
                 root._lastSelUid = readingModel.selectedUid
                 root._lastSelCh = readingModel.selectedChapterNum
                 root.hideSelectionBar()
+                readingModel.multiSelector.clearSelection()
                 root.expandedNoteIds = ({})
                 root.flashedBlockId = ""
+                root.activeQuoteBlockId = ""
+                root.activeQuoteText = ""
+                root.activeFootnoteDefBlockId = ""
+                root.footnoteReturn = null
+                fnTipPopup.close()
+                if (readingModel.arrivalActive && root.arrBlockIds.length > 0)
+                    arrivalFocusTimer.restart()
+            } else if (readingModel.arrivalActive && root.arrBlockIds.length > 0
+                       && readingModel.chapterBlocks.length > 0
+                       && (root._lastArrivalUidKey !== readingModel.selectedUid || root._lastArrivalChKey !== readingModel.selectedChapterNum)) {
+                root._lastArrivalUidKey = readingModel.selectedUid
+                root._lastArrivalChKey = readingModel.selectedChapterNum
+                arrivalFocusTimer.restart()
             }
+        }
+        function onArrivalChanged() {
+            if (readingModel.arrivalActive && root.arrBlockIds.length > 0 && readingModel.chapterBlocks.length > 0)
+                arrivalFocusTimer.restart()
         }
         function onNotePinned(noteId, anchorBlockId) {
             if (noteId) {
@@ -67,7 +143,43 @@ Item {
                 root.expandedNoteIds = next
             }
             if (anchorBlockId)
-                root.focusBlock(anchorBlockId)
+                root.focusBlock(anchorBlockId, "")
+        }
+    }
+
+    Connections {
+        target: readingModel.multiSelector
+        function onMultiSelectionStarted() {
+            selBarTimer.stop()
+            root.selBarVisible = false
+            root.selQueryOpen = false
+            if (root.activeEditor)
+                root.activeEditor = null
+        }
+        function onMultiSelectionFinished(blockIds, combinedText, sceneX, sceneY, sceneBottomY) {
+            const ids = root.listOf(blockIds)
+            const txt = String(combinedText || "").trim()
+            if (!txt.length) return
+            root.selBlockIds = ids
+            root.selText = txt
+            root.selQueryOpen = false
+            const pt = paperStage.mapFromItem(null, sceneX, sceneY)
+            const ptBot = paperStage.mapFromItem(null, sceneX, sceneBottomY)
+            root.clampSelBar(pt.x + 80, pt.y, ptBot.y)
+            root.selBarVisible = true
+        }
+    }
+
+    Timer {
+        id: arrivalFocusTimer
+        interval: 90
+        repeat: false
+        onTriggered: {
+            if (readingModel.arrivalActive && root.arrBlockIds.length > 0) {
+                root._lastArrivalUidKey = readingModel.selectedUid
+                root._lastArrivalChKey = readingModel.selectedChapterNum
+                root.focusBlock(String(root.arrBlockIds[0]), root.arrHl)
+            }
         }
     }
 
@@ -76,13 +188,13 @@ Item {
         interval: 120
         repeat: false
         onTriggered: {
+            if (readingModel.multiSelector.active) return
             const ed = root.pendingEditor
             if (!ed) return
             const txt = String(ed.selectedText || "").trim()
             if (!txt.length) return
-            if (root.activeEditor && root.activeEditor !== ed) {
+            if (root.activeEditor && root.activeEditor !== ed)
                 root.activeEditor.deselect()
-            }
             root.activeEditor = ed
             root.selBlockIds = root.pendingBlockId ? [root.pendingBlockId] : []
             root.selText = txt
@@ -99,10 +211,67 @@ Item {
         onTriggered: root.flashedBlockId = ""
     }
 
+    Timer {
+        id: quoteHighlightTimer
+        interval: 6000
+        repeat: false
+        onTriggered: {
+            root.activeQuoteBlockId = ""
+            root.activeQuoteText = ""
+        }
+    }
+
+    Timer {
+        id: scrollSyncTimer
+        interval: 80
+        repeat: false
+        onTriggered: root.syncScrollPosition()
+    }
+
+    // Keyboard shortcuts for Reader
     Shortcut {
         sequence: "Escape"
-        enabled: backend.activeTab === "reading" && readingModel.viewMode === "reader" && root.selBarVisible
-        onActivated: root.hideSelectionBar()
+        enabled: backend.activeTab === "reading" && readingModel.viewMode === "reader"
+                 && (root.selBarVisible || readingModel.multiSelector.active || fnTipPopup.opened || root.footnoteReturn !== null)
+        onActivated: {
+            root.hideSelectionBar()
+            readingModel.multiSelector.clearSelection()
+            fnTipPopup.close()
+            root.footnoteReturn = null
+            root.activeFootnoteDefBlockId = ""
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Copy]
+        enabled: backend.activeTab === "reading" && readingModel.viewMode === "reader"
+                 && readingModel.multiSelector.active && root.selText.length > 0
+        onActivated: backend.copyText(root.selText)
+    }
+
+    Shortcut {
+        sequence: "["
+        enabled: backend.activeTab === "reading" && readingModel.viewMode === "reader" && !root.isTypingInField()
+        onActivated: readingModel.chapterPanelOpen = !readingModel.chapterPanelOpen
+    }
+
+    Shortcut {
+        sequence: "]"
+        enabled: backend.activeTab === "reading" && readingModel.viewMode === "reader" && !root.isTypingInField()
+        onActivated: readingModel.companionPanelOpen = !readingModel.companionPanelOpen
+    }
+
+    Shortcut {
+        sequence: "F"
+        enabled: backend.activeTab === "reading" && readingModel.viewMode === "reader" && !root.isTypingInField()
+        onActivated: readingModel.toggleFocusMode()
+    }
+
+    function isTypingInField() {
+        const f = root.Window.activeFocusItem
+        if (!f) return false
+        if (f.readOnly === true) return false
+        return (typeof f.echoMode === "number") || (typeof f.textFormat === "number")
     }
 
     function formatChars(n) {
@@ -149,6 +318,20 @@ Item {
                + "&rel=" + encodeURIComponent(r)
     }
 
+    function findTermInfo(key) {
+        const k = String(key || "").trim()
+        if (!k) return null
+        const defs = readingModel.chapterTermDefs || ({})
+        if (defs[k]) return defs[k]
+        const gl = listOf(readingModel.unifiedGlossary)
+        for (let i = 0; i < gl.length; i++) {
+            const it = gl[i]
+            if (it && String(it.term || "") === k)
+                return { key: k, def: it.def || "", label: it.badgeText || "", noteIdx: it.noteIdx !== undefined ? Number(it.noteIdx) : -1 }
+        }
+        return null
+    }
+
     function setHoveredTerm(link) {
         const s = String(link || "")
         if (s.indexOf("term:") === 0)
@@ -157,72 +340,194 @@ Item {
             hoveredTermKey = ""
     }
 
-    function activateTermLink(link) {
+    function activateRichLink(link, blkId, fnRefs) {
         const s = String(link || "")
-        if (s.indexOf("term:") !== 0)
+        if (s.indexOf("term:") === 0) {
+            const key = decodeURIComponent(s.slice(5))
+            const info = findTermInfo(key)
+            hoveredTermKey = ""
+            if (info && Number(info.noteIdx) >= 0) {
+                readingModel.companionPanelOpen = true
+                readingModel.clearToolResult()
+                companionDock.stage = "during"
+                companionDock.duringNoteIdx = Number(info.noteIdx)
+                companionDock.focusedTerm = key
+            } else {
+                readingModel.chapterPanelOpen = true
+                readingModel.spineTab = "terms"
+                readingSpine.focusedGlossaryTerm = key
+            }
             return
-        const key = decodeURIComponent(s.slice(5))
-        const info = (readingModel.chapterTermDefs || ({}))[key]
-        readingModel.companionPanelOpen = true
-        readingModel.clearToolResult()
-        companionDock.stage = "during"
-        if (info && Number(info.noteIdx) >= 0)
-            companionDock.duringNoteIdx = Number(info.noteIdx)
-        hoveredTermKey = ""
+        }
+        if (s.indexOf("fn:") === 0) {
+            const idx = parseInt(s.slice(3), 10)
+            const refs = listOf(fnRefs)
+            if (idx >= 0 && idx < refs.length)
+                handleFootnoteClick(refs[idx], blkId)
+        }
     }
 
-    function richText(t) {
-        const raw = String(t || "")
-        const terms = readingModel.chapterTerms || []
-        if (!raw || !terms.length)
-            return escapeHtml(raw)
-        const accentCss = String(theme.light ? Qt.darker(theme.accent, 1.25) : theme.accent)
-        // Non-overlapping segment split so shorter terms never corrupt inserted <a> tags.
-        let segments = [{ matched: false, text: raw }]
-        for (let i = 0; i < terms.length; i++) {
-            const term = String(terms[i] || "")
-            if (term.length < 2) continue
-            const next = []
-            let matchedThisTerm = false
-            for (let s = 0; s < segments.length; s++) {
-                const seg = segments[s]
-                if (seg.matched || matchedThisTerm) {
-                    next.push(seg)
-                    continue
-                }
-                const idx = seg.text.indexOf(term)
-                if (idx >= 0) {
-                    if (idx > 0)
-                        next.push({ matched: false, text: seg.text.slice(0, idx) })
-                    next.push({ matched: true, text: term })
-                    const after = seg.text.slice(idx + term.length)
-                    if (after.length > 0)
-                        next.push({ matched: false, text: after })
-                    matchedThisTerm = true
-                } else {
-                    next.push(seg)
-                }
-            }
-            segments = next
+    function handleFootnoteClick(ref, srcBlkId) {
+        if (!ref) return
+        const marker = String(ref.marker || "")
+        if (ref.target_block) {
+            const tgt = String(ref.target_block)
+            activeFootnoteDefBlockId = tgt
+            footnoteReturn = { sourceBlockId: srcBlkId, targetBlockId: tgt, marker: marker }
+            fnTipPopup.close()
+            focusBlock(tgt, "")
+            return
         }
-        let out = ""
-        for (let j = 0; j < segments.length; j++) {
-            const seg = segments[j]
-            if (seg.matched) {
-                out += '<a href="term:' + encodeURIComponent(seg.text)
-                     + '" style="color:' + accentCss + ';text-decoration:underline;">'
-                     + escapeHtml(seg.text) + '</a>'
-            } else {
-                out += escapeHtml(seg.text)
+        fnTipData = {
+            marker: marker,
+            status: String(ref.status || "unresolved"),
+            targetFile: String(ref.target_file || ""),
+            targetChapter: (ref.target_chapter && typeof ref.target_chapter === "object") ? ref.target_chapter : null
+        }
+        fnTipPopup.open()
+    }
+
+    function findHlRange(raw, probe) {
+        const p = String(probe || "").trim()
+        if (!p || !raw) return null
+        const candidates = [p]
+        if (p.length > 32) candidates.push(p.slice(0, 32))
+        if (p.length > 16) candidates.push(p.slice(0, 16))
+        for (let i = 0; i < candidates.length; i++) {
+            const idx = raw.indexOf(candidates[i])
+            if (idx >= 0) return [idx, idx + candidates[i].length]
+        }
+        return null
+    }
+
+    function activeProbeForBlock(blkId) {
+        if (activeQuoteBlockId && activeQuoteBlockId === blkId && activeQuoteText)
+            return activeQuoteText
+        if (readingModel.arrivalActive && arrBlockIds.indexOf(blkId) >= 0 && arrHl)
+            return arrHl
+        return ""
+    }
+
+    // Offset-safe HTML builder for footnote refs + highlight span + first-occurrence inline marks
+    function renderRichText(rawText, blkId, fnRefs, enableTerms) {
+        const raw = String(rawText || "")
+        if (!raw) return ""
+
+        const probe = activeProbeForBlock(blkId)
+        const hl = findHlRange(raw, probe)
+        const refs = listOf(fnRefs)
+
+        // Collect inline mark ranges (non-overlapping with hl and each other)
+        const marks = []
+        if (enableTerms && backend.readerInlineMarks && blkId) {
+            const blockMarks = listOf(readingModel.inlineMarksForBlock(blkId))
+            for (let i = 0; i < blockMarks.length; i++) {
+                const m = blockMarks[i]
+                const term = String((m && m.term) || "")
+                if (term.length < 2) continue
+                const idx = raw.indexOf(term)
+                if (idx < 0) continue
+                const end = idx + term.length
+                let overlaps = false
+                if (hl && !(end <= hl[0] || idx >= hl[1])) overlaps = true
+                for (let j = 0; j < marks.length; j++) {
+                    if (!(end <= marks[j].start || idx >= marks[j].end)) {
+                        overlaps = true
+                        break
+                    }
+                }
+                if (!overlaps)
+                    marks.push({ start: idx, end: end, term: term })
             }
+        }
+
+        // Collect split boundaries
+        const ptsMap = ({})
+        ptsMap[0] = true
+        ptsMap[raw.length] = true
+        if (hl) {
+            ptsMap[hl[0]] = true
+            ptsMap[hl[1]] = true
+        }
+        for (let i = 0; i < marks.length; i++) {
+            ptsMap[marks[i].start] = true
+            ptsMap[marks[i].end] = true
+        }
+        const byPos = ({})
+        for (let i = 0; i < refs.length; i++) {
+            const r = refs[i]
+            if (!r) continue
+            const p = Math.max(0, Math.min(raw.length, Number(r.pos || 0)))
+            ptsMap[p] = true
+            if (!byPos[p]) byPos[p] = []
+            byPos[p].push({ idx: i, ref: r })
+        }
+
+        const pts = Object.keys(ptsMap).map(function(k) { return Number(k) }).sort(function(a, b) { return a - b })
+        const fnLocalCol = String(root.paperAccent)
+        const fnExtCol = String(root.paperMuted)
+        const termFgCol = String(root.paperFg)
+        const hlBgCol = String(root.paperHlBg)
+
+        function renderFnTags(pos) {
+            const arr = byPos[pos]
+            if (!arr || !arr.length) return ""
+            let s = ""
+            for (let i = 0; i < arr.length; i++) {
+                const entry = arr[i]
+                const marker = String(entry.ref.marker || (entry.idx + 1))
+                const col = entry.ref.target_block ? fnLocalCol : fnExtCol
+                s += '<a href="fn:' + entry.idx + '" style="color:' + col + ';text-decoration:none;"><sup>[' + escapeHtml(marker) + ']</sup></a>'
+            }
+            return s
+        }
+
+        let out = renderFnTags(0)
+        for (let i = 0; i < pts.length - 1; i++) {
+            const a = pts[i]
+            const b = pts[i + 1]
+            if (b > a) {
+                const chunk = escapeHtml(raw.slice(a, b))
+                let inTerm = null
+                for (let m = 0; m < marks.length; m++) {
+                    if (a >= marks[m].start && b <= marks[m].end) {
+                        inTerm = marks[m].term
+                        break
+                    }
+                }
+                const inHl = Boolean(hl && a >= hl[0] && b <= hl[1])
+                if (inHl) {
+                    out += '<span style="background-color:' + hlBgCol + ';">' + chunk + '</span>'
+                } else if (inTerm) {
+                    out += '<a href="term:' + encodeURIComponent(inTerm)
+                         + '" style="color:' + termFgCol + ';text-decoration:underline;text-decoration-style:dotted;">' + chunk + '</a>'
+                } else {
+                    out += chunk
+                }
+            }
+            out += renderFnTags(b)
         }
         return out
     }
 
-    function richBlockHtml(rawText, isRich, lineHeightVal) {
+    function richBlockHtml(rawText, blkId, fnRefs, enableTerms, lineHeightVal) {
         const lhPct = Math.round((lineHeightVal || backend.readerLineHeight || 1.85) * 100)
-        const inner = isRich ? richText(rawText) : escapeHtml(rawText)
+        const inner = renderRichText(rawText, blkId, fnRefs, enableTerms)
         return '<div style="line-height:' + lhPct + '%;">' + inner.replace(/\n/g, "<br>") + '</div>'
+    }
+
+    function arrivalBlockText() {
+        const blocks = listOf(readingModel.chapterBlocks)
+        if (!arrBlockIds.length) return arrHl
+        const out = []
+        for (let i = 0; i < blocks.length; i++) {
+            const b = blocks[i]
+            if (b && arrBlockIds.indexOf(String(b.id || "")) >= 0) {
+                const t = String(b.clean_text || b.text || "").trim()
+                if (t) out.push(t)
+            }
+        }
+        return out.length ? out.join("\n") : arrHl
     }
 
     function actionLabel(action) {
@@ -356,6 +661,7 @@ Item {
             root.activeEditor.deselect()
             root.activeEditor = null
         }
+        readingModel.multiSelector.clearSelection()
         const blocks = listOf(readingModel.chapterBlocks)
         if (shiftHeld && selBlockIds.length > 0 && blkIdx >= 0) {
             let firstIdx = blkIdx
@@ -392,7 +698,7 @@ Item {
         selBarVisible = true
     }
 
-    function focusBlock(bid) {
+    function focusBlock(bid, quoteText) {
         const target = String(bid || "").trim()
         if (!target) return
         const blocks = listOf(readingModel.chapterBlocks)
@@ -413,6 +719,42 @@ Item {
         }
         root.flashedBlockId = target
         flashTimer.restart()
+        const qt = String(quoteText || "").trim()
+        if (qt.length > 0) {
+            root.activeQuoteBlockId = target
+            root.activeQuoteText = qt
+            quoteHighlightTimer.restart()
+        }
+    }
+
+    function syncScrollPosition() {
+        if (readingModel.viewMode !== "reader" || !blocksRepeater.count) return
+        const targetY = readerFlickable.contentY + readerFlickable.height * 0.34
+        let curBid = ""
+        for (let i = 0; i < blocksRepeater.count; i++) {
+            const item = blocksRepeater.itemAt(i)
+            if (!item) continue
+            const pt = item.mapToItem(blocksCol, 0, 0)
+            if (pt.y + item.height >= targetY) {
+                curBid = String(item.blkId || "")
+                break
+            }
+        }
+        if (!curBid) return
+        const cmap = (readingModel.chapterMap && typeof readingModel.chapterMap === "object")
+                     ? readingModel.chapterMap : ({})
+        const sections = listOf(cmap.sections)
+        let foundSec = -1
+        for (let s = 0; s < sections.length; s++) {
+            const bids = listOf(sections[s] && sections[s].block_ids)
+            if (bids.indexOf(curBid) >= 0) {
+                foundSec = s
+                break
+            }
+        }
+        if (foundSec !== readingSpine.activeSectionIdx)
+            readingSpine.activeSectionIdx = foundSec
+        companionDock.onActiveBlock(curBid)
     }
 
     function chapterIndex() {
@@ -433,6 +775,8 @@ Item {
             return "我的书架 · " + readingModel.filteredShelfBooks.length + " 本可读"
         if (readingModel.viewMode === "catalog")
             return "全库书目 · " + readingModel.catalogBooks.length + " 条"
+        if (readingModel.viewMode === "records")
+            return "伴读操作日志 · " + readingModel.recordsLogs.length + " 条"
         if (readingModel.selectedUid.length > 0)
             return "《" + (readingModel.currentBook.title || readingModel.selectedUid) + "》 · 第 " + readingModel.selectedChapterNum + " 章"
         return "阅读"
@@ -446,7 +790,7 @@ Item {
         anchors.bottomMargin: 14
         spacing: 12
 
-        // Frosted sub-navigation bar (no duplicate refresh button)
+        // Frosted sub-navigation bar
         GlassCard {
             Layout.fillWidth: true
             Layout.preferredHeight: 48
@@ -463,7 +807,8 @@ Item {
                     items: [
                         { key: "shelf", label: "书架", icon: "grid" },
                         { key: "catalog", label: "书目", icon: "list" },
-                        { key: "reader", label: "阅读", icon: "book" }
+                        { key: "reader", label: "阅读", icon: "book" },
+                        { key: "records", label: "日志", icon: "clock" }
                     ]
                     onSelected: function(key) { readingModel.viewMode = key }
                 }
@@ -475,7 +820,20 @@ Item {
                     font.pixelSize: Math.max(10, theme.fontSize - 2)
                     color: theme.muted
                     elide: Text.ElideRight
-                    Layout.maximumWidth: 320
+                    Layout.maximumWidth: 280
+                }
+
+                SegmentedBar {
+                    visible: readingModel.viewMode === "reader"
+                    itemHeight: 26
+                    currentKey: backend.readerPaperTheme
+                    items: [
+                        { key: "auto", label: "跟随" },
+                        { key: "warm", label: "暖纸" },
+                        { key: "cold", label: "冷纸" },
+                        { key: "night", label: "夜读" }
+                    ]
+                    onSelected: function(key) { backend.readerPaperTheme = key }
                 }
 
                 TypographyPopover {
@@ -484,11 +842,11 @@ Item {
 
                 PillButton {
                     visible: readingModel.viewMode === "reader"
-                    text: "章节轨"
+                    text: "书脊"
                     iconName: "list"
                     compact: true
                     variant: readingModel.chapterPanelOpen ? "teal" : "ghost"
-                    toolTipText: readingModel.chapterPanelOpen ? "收起章节轨" : "展开章节轨"
+                    toolTipText: readingModel.chapterPanelOpen ? "收起左侧书脊 ([)" : "展开左侧书脊 ([)"
                     onClicked: readingModel.chapterPanelOpen = !readingModel.chapterPanelOpen
                 }
 
@@ -498,7 +856,7 @@ Item {
                     iconName: "sparkles"
                     compact: true
                     variant: readingModel.companionPanelOpen ? "teal" : "ghost"
-                    toolTipText: readingModel.companionPanelOpen ? "收起伴读坞" : "展开读前 / 读中 / 读后伴读坞"
+                    toolTipText: readingModel.companionPanelOpen ? "收起伴读坞 (])" : "展开读前 / 读中 / 读后伴读坞 (])"
                     onClicked: readingModel.companionPanelOpen = !readingModel.companionPanelOpen
                 }
             }
@@ -508,15 +866,15 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: readingModel.viewMode === "catalog" ? 1
-                        : (readingModel.viewMode === "reader" ? 2 : 0)
+                        : (readingModel.viewMode === "reader" ? 2
+                           : (readingModel.viewMode === "records" ? 3 : 0))
 
-            // 0: 书架（默认且仅展示封面墙，无重复的列表切换按钮）
+            // 0: 书架（封面墙）
             Item {
                 ColumnLayout {
                     anchors.fill: parent
                     spacing: 14
 
-                    // 继续读 hero glass card
                     GlassCard {
                         visible: readingModel.shelfRecent.length > 0
                                  && readingModel.shelfQuery.trim().length === 0
@@ -542,7 +900,6 @@ Item {
                             anchors.bottomMargin: 16
                             spacing: 20
 
-                            // Hero book cover
                             Rectangle {
                                 Layout.preferredWidth: 76
                                 Layout.preferredHeight: 104
@@ -648,7 +1005,6 @@ Item {
                         }
                     }
 
-                    // Search toolbar (no 封面墙/列表 toggle)
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 12
@@ -707,7 +1063,6 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
 
-                    // Cover wall grid (sole default view)
                     GridView {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -1057,187 +1412,18 @@ Item {
                 }
             }
 
-            // 2: 阅读（章节轨 + 纸面舞台 + 按需点击「伴读坞」展开的读前/读中/读后）
+            // 2: 阅读（ReadingSpine + 纸面舞台 + ReadingCompanionDock）
             Item {
                 RowLayout {
                     anchors.fill: parent
                     spacing: 14
 
-                    // 章节轨
-                    GlassCard {
+                    ReadingSpine {
+                        id: readingSpine
                         visible: readingModel.chapterPanelOpen
-                        Layout.preferredWidth: 250
+                        Layout.preferredWidth: 268
                         Layout.fillHeight: true
-                        cardRadius: 18
-
-                        ColumnLayout {
-                            anchors.fill: parent
-                            spacing: 0
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: 14
-                                Layout.rightMargin: 14
-                                Layout.topMargin: 14
-                                Layout.bottomMargin: 12
-                                spacing: 11
-
-                                Rectangle {
-                                    Layout.preferredWidth: 40
-                                    Layout.preferredHeight: 54
-                                    radius: 6
-                                    clip: true
-                                    gradient: Gradient {
-                                        orientation: Gradient.Vertical
-                                        GradientStop { position: 0.0; color: root.coverPair(readingModel.selectedUid || readingModel.currentBook.title || "")[0] }
-                                        GradientStop { position: 1.0; color: root.coverPair(readingModel.selectedUid || readingModel.currentBook.title || "")[1] }
-                                    }
-                                    Rectangle {
-                                        anchors.left: parent.left
-                                        anchors.top: parent.top
-                                        anchors.bottom: parent.bottom
-                                        width: 3
-                                        color: Qt.rgba(1, 1, 1, 0.22)
-                                    }
-                                    Label {
-                                        anchors.centerIn: parent
-                                        width: parent.width - 8
-                                        text: readingModel.currentBook.title || ""
-                                        font.family: root.serif
-                                        font.pixelSize: 7
-                                        font.weight: Font.Bold
-                                        color: "white"
-                                        wrapMode: Text.Wrap
-                                        maximumLineCount: 3
-                                        horizontalAlignment: Text.AlignHCenter
-                                    }
-                                }
-
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 2
-                                    Label {
-                                        text: readingModel.currentBook.title || "未选书籍"
-                                        font.weight: Font.DemiBold
-                                        color: theme.foreground
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-                                    Label {
-                                        text: (readingModel.currentBook.author || "") + (readingModel.chapters.length > 0 ? (" · " + readingModel.chapters.length + " 章") : "")
-                                        font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                        color: theme.muted
-                                        elide: Text.ElideRight
-                                        Layout.fillWidth: true
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 1
-                                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.075 : 0.12)
-                            }
-
-                            ListView {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                Layout.leftMargin: 8
-                                Layout.rightMargin: 8
-                                Layout.topMargin: 7
-                                Layout.bottomMargin: 10
-                                clip: true
-                                spacing: 2
-                                model: readingModel.chapters
-                                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                                currentIndex: root.chapterIndex()
-
-                                delegate: Rectangle {
-                                    required property var modelData
-                                    readonly property int chNum: Number(modelData.n || modelData.ordinal || 0)
-                                    readonly property bool sel: chNum === readingModel.selectedChapterNum
-                                    readonly property bool done: Number(modelData.ops_count || 0) > 0
-                                    width: ListView.view.width
-                                    height: chCol.implicitHeight + 16
-                                    radius: 11
-                                    border.width: sel ? 1 : 0
-                                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.24)
-                                    gradient: sel ? chSelGrad : null
-                                    color: sel ? "transparent"
-                                               : (chMa.containsMouse
-                                                  ? (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.65) : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.55))
-                                                  : "transparent")
-
-                                    Gradient {
-                                        id: chSelGrad
-                                        orientation: Gradient.Horizontal
-                                        GradientStop { position: 0.0; color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.18 : 0.24) }
-                                        GradientStop { position: 1.0; color: Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, theme.light ? 0.80 : 0.55) }
-                                    }
-
-                                    RowLayout {
-                                        id: chCol
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        anchors.leftMargin: 10
-                                        anchors.rightMargin: 10
-                                        spacing: 9
-
-                                        Rectangle {
-                                            Layout.preferredWidth: 9
-                                            Layout.preferredHeight: 9
-                                            radius: 5
-                                            color: sel ? theme.accent : (done ? (theme.light ? "#6ab5a2" : theme.success) : "transparent")
-                                            border.color: sel ? theme.accent : (done ? (theme.light ? "#6ab5a2" : theme.success) : theme.muted)
-                                            border.width: 1.8
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 1
-                                            Label {
-                                                text: modelData.title || modelData.stem || ("第 " + chNum + " 章")
-                                                font.pixelSize: Math.max(11, theme.fontSize - 1)
-                                                font.weight: sel ? Font.DemiBold : Font.Normal
-                                                color: sel ? (theme.light ? Qt.darker(theme.accent, 1.45) : theme.foreground)
-                                                           : (done ? theme.foreground : theme.muted)
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                            Label {
-                                                text: (modelData.minutes || 1) + " 分钟"
-                                                      + (modelData.has_map ? " · 含导图" : "")
-                                                font.pixelSize: Math.max(9, theme.fontSize - 3)
-                                                color: theme.muted
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            visible: Number(modelData.note_count || 0) > 0
-                                            implicitWidth: ntLbl.implicitWidth + 10
-                                            implicitHeight: 16
-                                            radius: 8
-                                            color: Qt.rgba(0.843, 0.510, 0.494, 0.17)
-                                            Label {
-                                                id: ntLbl
-                                                anchors.centerIn: parent
-                                                text: modelData.note_count + " 批注"
-                                                font.pixelSize: 9
-                                                color: theme.light ? "#a35652" : "#e5a3a0"
-                                            }
-                                        }
-                                    }
-                                    MouseArea {
-                                        id: chMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: readingModel.selectChapter(chNum)
-                                    }
-                                }
-                            }
-                        }
+                        onJumpToBlock: function(bid) { root.focusBlock(bid, "") }
                     }
 
                     // 纸面舞台
@@ -1247,6 +1433,7 @@ Item {
                         cardRadius: 20
 
                         SoftGlow {
+                            visible: root.paperThemeKey === "auto"
                             anchors.fill: parent
                             glowColor: theme.accent
                             glowAlpha: theme.light ? 0.11 : 0.14
@@ -1260,10 +1447,32 @@ Item {
                             anchors.fill: parent
                             anchors.margins: 13
                             radius: 15
-                            color: theme.light ? Qt.rgba(1.0, 0.992, 0.980, 0.94) : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.90)
+                            color: root.paperBg
                             border.width: 1
-                            border.color: theme.light ? Qt.rgba(1, 1, 1, 0.96) : Qt.rgba(1, 1, 1, 0.10)
+                            border.color: root.paperBorder
                             clip: true
+
+                            // Top 3px reading progress bar
+                            Rectangle {
+                                id: progressTrack
+                                anchors.top: parent.top
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: 3
+                                z: 20
+                                color: "transparent"
+                                Rectangle {
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    height: parent.height
+                                    color: root.paperAccent
+                                    width: {
+                                        const denom = Math.max(1, readerFlickable.contentHeight - readerFlickable.height)
+                                        const pct = Math.max(0, Math.min(1, readerFlickable.contentY / denom))
+                                        return parent.width * pct
+                                    }
+                                }
+                            }
 
                             ColumnLayout {
                                 anchors.fill: parent
@@ -1280,16 +1489,16 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         spacing: 8
-                                        Label { text: readingModel.currentBook.title || ""; color: theme.muted; font.pixelSize: Math.max(10, theme.fontSize - 2) }
+                                        Label { text: readingModel.currentBook.title || ""; color: root.paperMuted; font.pixelSize: Math.max(10, theme.fontSize - 2) }
                                         Label {
                                             visible: (readingModel.currentBook.subject || readingModel.currentBook.category || "").length > 0
                                             text: "·"
-                                            color: theme.muted
+                                            color: root.paperMuted
                                         }
-                                        Label { text: readingModel.currentBook.subject || readingModel.currentBook.category || ""; color: theme.muted; font.pixelSize: Math.max(10, theme.fontSize - 2) }
+                                        Label { text: readingModel.currentBook.subject || readingModel.currentBook.category || ""; color: root.paperMuted; font.pixelSize: Math.max(10, theme.fontSize - 2) }
                                         GlassChip {
-                                            visible: (readingModel.readingProfile.name || "").length > 0
-                                            text: readingModel.readingProfile.name || ""
+                                            visible: (readingModel.effectiveProfile.name || "").length > 0
+                                            text: readingModel.effectiveProfile.name || ""
                                             variant: "accent"
                                             chipHeight: 21
                                         }
@@ -1297,8 +1506,122 @@ Item {
                                         Label {
                                             visible: readingModel.chapterBlocks.length === 0
                                             text: readingModel.busy ? "正在加载章节…" : "从书架或书目选择一本书开始阅读"
-                                            color: theme.muted
+                                            color: root.paperMuted
                                             font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                        }
+                                    }
+
+                                    // Arrival banner
+                                    Rectangle {
+                                        visible: readingModel.arrivalActive && readingModel.chapterBlocks.length > 0
+                                        Layout.fillWidth: true
+                                        implicitHeight: arrFlow.implicitHeight + 16
+                                        radius: 12
+                                        color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.16 : 0.08)
+                                        border.width: 1
+                                        border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.28)
+
+                                        Flow {
+                                            id: arrFlow
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            anchors.leftMargin: 12
+                                            anchors.rightMargin: 10
+                                            spacing: 7
+
+                                            GlassChip {
+                                                text: root.arrFrom === "daily" ? "来自往期日课"
+                                                      : (root.arrFrom === "footnote" ? "来自正文注释" : "来自书库检索")
+                                                variant: "accent"
+                                                chipHeight: 22
+                                            }
+                                            Label {
+                                                visible: root.arrQuery.length > 0 || root.arrFn.length > 0
+                                                text: root.arrQuery.length > 0 ? ("「" + root.arrQuery + "」") : ("注 [" + root.arrFn + "]")
+                                                font.pixelSize: Math.max(10, theme.fontSize - 2)
+                                                font.weight: Font.DemiBold
+                                                color: root.paperFg
+                                                elide: Text.ElideRight
+                                                verticalAlignment: Text.AlignVCenter
+                                                height: 24
+                                            }
+                                            PillButton {
+                                                visible: root.arrBlockIds.length > 0
+                                                text: "定位到 " + root.arrBlockIds.slice(0, 2).join(", ")
+                                                compact: true
+                                                implicitHeight: 24
+                                                horizontalPadding: 9
+                                                fontSize: 10
+                                                variant: "soft"
+                                                onClicked: root.focusBlock(String(root.arrBlockIds[0]), root.arrHl)
+                                            }
+                                            PillButton {
+                                                text: "解释这段"
+                                                compact: true
+                                                implicitHeight: 24
+                                                horizontalPadding: 9
+                                                fontSize: 10
+                                                variant: "primary"
+                                                onClicked: {
+                                                    const blocks = root.listOf(readingModel.chapterBlocks)
+                                                    const ids = root.arrBlockIds.length
+                                                                ? root.arrBlockIds
+                                                                : (blocks.length > 0 ? [String(blocks[0].id || "")] : [])
+                                                    readingModel.runSelectionAssist("explain", "说透这句", ids, root.arrivalBlockText(), "", false)
+                                                }
+                                            }
+                                            PillButton {
+                                                visible: root.arrQuery.length > 0
+                                                text: "带原问题追问"
+                                                compact: true
+                                                implicitHeight: 24
+                                                horizontalPadding: 9
+                                                fontSize: 10
+                                                variant: "teal"
+                                                onClicked: {
+                                                    const blocks = root.listOf(readingModel.chapterBlocks)
+                                                    const ids = root.arrBlockIds.length
+                                                                ? root.arrBlockIds
+                                                                : (blocks.length > 0 ? [String(blocks[0].id || "")] : [])
+                                                    readingModel.setSelection(ids, root.arrivalBlockText())
+                                                    readingModel.companionPanelOpen = true
+                                                    companionDock.setAskText(root.arrQuery)
+                                                    companionDock.focusAskInput()
+                                                }
+                                            }
+                                            PillButton {
+                                                visible: root.arrFrom === "search" && root.arrQuery.length > 0
+                                                text: "去书库重搜 ↗"
+                                                compact: true
+                                                implicitHeight: 24
+                                                horizontalPadding: 9
+                                                fontSize: 10
+                                                variant: "ghost"
+                                                onClicked: {
+                                                    backend.switchTab("search")
+                                                    searchModel.ask(root.arrQuery)
+                                                }
+                                            }
+                                            PillButton {
+                                                visible: root.arrFrom === "footnote" && root.arrSrcN > 0
+                                                text: "回到第 " + root.arrSrcN + " 章"
+                                                compact: true
+                                                implicitHeight: 24
+                                                horizontalPadding: 9
+                                                fontSize: 10
+                                                variant: "soft"
+                                                onClicked: readingModel.selectChapter(root.arrSrcN)
+                                            }
+                                            PillButton {
+                                                text: "×"
+                                                compact: true
+                                                implicitHeight: 24
+                                                horizontalPadding: 8
+                                                fontSize: 11
+                                                variant: "ghost"
+                                                onClicked: readingModel.dismissArrival()
+                                            }
                                         }
                                     }
 
@@ -1308,7 +1631,7 @@ Item {
                                         font.family: backend.readerFontFamily
                                         font.pixelSize: backend.readerFontSize + 10
                                         font.weight: Font.Bold
-                                        color: theme.foreground
+                                        color: root.paperFg
                                         wrapMode: Text.Wrap
                                         Layout.fillWidth: true
                                     }
@@ -1317,13 +1640,13 @@ Item {
                                         visible: readingModel.chapterBlocks.length > 0
                                         Layout.fillWidth: true
                                         spacing: 16
-                                        Label { text: "<b>" + root.formatChars(readingModel.chapterInfo.chars) + "</b>"; textFormat: Text.RichText; font.pixelSize: Math.max(10, theme.fontSize - 2); color: theme.muted }
-                                        Label { text: "约 <b>" + (readingModel.chapterInfo.minutes || 1) + "</b> 分钟"; textFormat: Text.RichText; font.pixelSize: Math.max(10, theme.fontSize - 2); color: theme.muted }
-                                        Label { text: "<b>" + readingModel.chapterParas + "</b> 段"; textFormat: Text.RichText; font.pixelSize: Math.max(10, theme.fontSize - 2); color: theme.muted }
+                                        Label { text: "<b>" + root.formatChars(readingModel.chapterInfo.chars) + "</b>"; textFormat: Text.RichText; font.pixelSize: Math.max(10, theme.fontSize - 2); color: root.paperMuted }
+                                        Label { text: "约 <b>" + (readingModel.chapterInfo.minutes || 1) + "</b> 分钟"; textFormat: Text.RichText; font.pixelSize: Math.max(10, theme.fontSize - 2); color: root.paperMuted }
+                                        Label { text: "<b>" + readingModel.chapterParas + "</b> 段"; textFormat: Text.RichText; font.pixelSize: Math.max(10, theme.fontSize - 2); color: root.paperMuted }
                                         Label {
-                                            visible: readingModel.chapterTerms.length > 0
-                                            text: "术语高亮已开启"
-                                            color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                                            visible: backend.readerInlineMarks && readingModel.unifiedGlossary.length > 0
+                                            text: "术语标线已开启"
+                                            color: root.paperAccent
                                             font.pixelSize: Math.max(10, theme.fontSize - 2)
                                         }
                                         Item { Layout.fillWidth: true }
@@ -1347,7 +1670,7 @@ Item {
                                     Layout.rightMargin: 28
                                     Layout.topMargin: 12
                                     Layout.preferredHeight: 1
-                                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+                                    color: root.paperLineCol
                                 }
 
                                 // Scrollable paper body
@@ -1360,13 +1683,16 @@ Item {
                                     clip: true
                                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
+                                    Component.onCompleted: readingModel.multiSelector.setContainer(readerFlickable)
+                                    onContentYChanged: scrollSyncTimer.restart()
+
                                     TapHandler {
                                         onTapped: root.hideSelectionBar()
                                     }
 
                                     ColumnLayout {
                                         id: blocksCol
-                                        width: Math.min(parent.width - 52, 650)
+                                        width: Math.min(parent.width - 52, backend.readerMeasure)
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.top: parent.top
                                         anchors.topMargin: 18
@@ -1384,27 +1710,28 @@ Item {
                                                 readonly property string blkId: String(modelData.id || "")
                                                 readonly property string bk: String(modelData.kind || "paragraph")
                                                 readonly property string btext: String(modelData.clean_text || modelData.text || "")
+                                                readonly property int headingLevel: Number(modelData.level || 2)
                                                 readonly property bool isSelected: blkId.length > 0 && root.selBlockIds.indexOf(blkId) >= 0
                                                 readonly property bool isFlashed: blkId.length > 0 && root.flashedBlockId === blkId
+                                                readonly property bool isActiveFnDef: blkId.length > 0 && root.activeFootnoteDefBlockId === blkId
                                                 readonly property var pinnedNotes: root.notesForBlock(blkId, index)
 
-                                                HoverHandler {
-                                                    id: blkHover
-                                                }
+                                                HoverHandler { id: blkHover }
 
                                                 Rectangle {
-                                                    visible: blkItem.isFlashed || blkItem.isSelected
+                                                    visible: blkItem.isFlashed || blkItem.isSelected || blkItem.isActiveFnDef
                                                     anchors.fill: parent
                                                     anchors.leftMargin: -10
                                                     anchors.rightMargin: -10
                                                     anchors.topMargin: -4
                                                     anchors.bottomMargin: -2
                                                     radius: 10
-                                                    color: blkItem.isFlashed
-                                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.22)
-                                                           : Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.06 : 0.10)
+                                                    color: (blkItem.isFlashed || blkItem.isActiveFnDef)
+                                                           ? Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.20 : 0.12)
+                                                           : Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.10 : 0.06)
                                                     border.width: 1
-                                                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, blkItem.isFlashed ? 0.45 : 0.22)
+                                                    border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b,
+                                                                          (blkItem.isFlashed || blkItem.isActiveFnDef) ? 0.45 : 0.22)
                                                 }
 
                                                 // Subtle paragraph-end ✦ trigger button
@@ -1421,16 +1748,16 @@ Item {
                                                     radius: 11
                                                     z: 5
                                                     color: (trigMa.containsMouse || blkItem.isSelected)
-                                                           ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.18)
-                                                           : (theme.light ? Qt.rgba(1, 0.992, 0.980, 0.85) : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.85))
+                                                           ? Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.18)
+                                                           : root.paperBg
                                                     border.width: 1
-                                                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, trigMa.containsMouse ? 0.45 : 0.22)
+                                                    border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, trigMa.containsMouse ? 0.45 : 0.24)
 
                                                     Label {
                                                         anchors.centerIn: parent
                                                         text: "✦"
                                                         font.pixelSize: 11
-                                                        color: theme.light ? Qt.darker(theme.accent, 1.25) : theme.accent
+                                                        color: root.paperAccent
                                                     }
 
                                                     MouseArea {
@@ -1452,51 +1779,34 @@ Item {
                                                     anchors.topMargin: 2
                                                     spacing: 4
 
+                                                    // Heading with H1/H2/H3/H4 hierarchy
                                                     TextEdit {
                                                         visible: blkItem.bk === "heading" && blkItem.btext.length > 0
                                                         Layout.fillWidth: true
-                                                        Layout.topMargin: 8
-                                                        text: root.richBlockHtml(blkItem.btext, false, 1.35)
+                                                        Layout.topMargin: blkItem.headingLevel <= 1 ? 14 : (blkItem.headingLevel === 2 ? 10 : 6)
+                                                        text: visible ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, false, 1.35) : ""
                                                         textFormat: TextEdit.RichText
                                                         readOnly: true
                                                         selectByMouse: true
                                                         selectByKeyboard: true
                                                         persistentSelection: true
                                                         font.family: backend.readerFontFamily
-                                                        font.pixelSize: backend.readerFontSize + 4
+                                                        font.pixelSize: backend.readerFontSize + (blkItem.headingLevel <= 1 ? 8 : (blkItem.headingLevel === 2 ? 5 : (blkItem.headingLevel === 3 ? 2 : 0)))
                                                         font.weight: Font.Bold
-                                                        color: theme.foreground
-                                                        selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
-                                                        selectedTextColor: theme.foreground
+                                                        color: root.paperFg
+                                                        selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                        selectedTextColor: root.paperFg
                                                         wrapMode: TextEdit.Wrap
-                                                        onSelectedTextChanged: {
-                                                            if (String(selectedText || "").trim().length > 0) {
-                                                                root.pendingEditor = this
-                                                                root.pendingBlockId = blkItem.blkId
-                                                                root.pendingBlockIndex = blkItem.index
-                                                                selBarTimer.restart()
-                                                            }
+                                                        Component.onCompleted: if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                        Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
+                                                        onVisibleChanged: {
+                                                            if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                            else readingModel.multiSelector.unregisterEditor(this)
                                                         }
-                                                    }
-                                                    TextEdit {
-                                                        visible: blkItem.bk === "paragraph" || blkItem.bk === "list"
-                                                        Layout.fillWidth: true
-                                                        text: root.richBlockHtml(blkItem.btext, true, backend.readerLineHeight)
-                                                        textFormat: TextEdit.RichText
-                                                        readOnly: true
-                                                        selectByMouse: true
-                                                        selectByKeyboard: true
-                                                        persistentSelection: true
-                                                        font.family: backend.readerFontFamily
-                                                        font.pixelSize: backend.readerFontSize
-                                                        color: theme.foreground
-                                                        selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
-                                                        selectedTextColor: theme.foreground
-                                                        wrapMode: TextEdit.Wrap
                                                         onLinkHovered: function(link) { root.setHoveredTerm(link) }
-                                                        onLinkActivated: function(link) { root.activateTermLink(link) }
+                                                        onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                         onSelectedTextChanged: {
-                                                            if (String(selectedText || "").trim().length > 0) {
+                                                            if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
                                                                 root.pendingEditor = this
                                                                 root.pendingBlockId = blkItem.blkId
                                                                 root.pendingBlockIndex = blkItem.index
@@ -1507,6 +1817,110 @@ Item {
                                                             cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.IBeamCursor
                                                         }
                                                     }
+
+                                                    // Paragraph
+                                                    TextEdit {
+                                                        visible: blkItem.bk === "paragraph"
+                                                        Layout.fillWidth: true
+                                                        text: visible ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, true, backend.readerLineHeight) : ""
+                                                        textFormat: TextEdit.RichText
+                                                        readOnly: true
+                                                        selectByMouse: true
+                                                        selectByKeyboard: true
+                                                        persistentSelection: true
+                                                        font.family: backend.readerFontFamily
+                                                        font.pixelSize: backend.readerFontSize
+                                                        color: root.paperFg
+                                                        selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                        selectedTextColor: root.paperFg
+                                                        wrapMode: TextEdit.Wrap
+                                                        Component.onCompleted: if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                        Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
+                                                        onVisibleChanged: {
+                                                            if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                            else readingModel.multiSelector.unregisterEditor(this)
+                                                        }
+                                                        onLinkHovered: function(link) { root.setHoveredTerm(link) }
+                                                        onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
+                                                        onSelectedTextChanged: {
+                                                            if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
+                                                                root.pendingEditor = this
+                                                                root.pendingBlockId = blkItem.blkId
+                                                                root.pendingBlockIndex = blkItem.index
+                                                                selBarTimer.restart()
+                                                            }
+                                                        }
+                                                        HoverHandler {
+                                                            cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                                        }
+                                                    }
+
+                                                    // Real list block
+                                                    ColumnLayout {
+                                                        id: listBlockCol
+                                                        visible: blkItem.bk === "list"
+                                                        Layout.fillWidth: true
+                                                        Layout.leftMargin: 12
+                                                        spacing: 6
+                                                        readonly property var listItems: root.listOf(blkItem.modelData.items)
+                                                        readonly property var itemFnRefs: root.listOf(blkItem.modelData.item_fn_refs)
+                                                        readonly property bool isOrdered: Boolean(blkItem.modelData.ordered)
+
+                                                        Repeater {
+                                                            model: blkItem.bk === "list"
+                                                                   ? (listBlockCol.listItems.length > 0 ? listBlockCol.listItems : (blkItem.btext ? [blkItem.btext] : []))
+                                                                   : []
+                                                            delegate: RowLayout {
+                                                                id: liRow
+                                                                required property var modelData
+                                                                required property int index
+                                                                readonly property var itemRefs: (index < listBlockCol.itemFnRefs.length) ? listBlockCol.itemFnRefs[index] : []
+                                                                Layout.fillWidth: true
+                                                                spacing: 8
+                                                                Label {
+                                                                    Layout.alignment: Qt.AlignTop
+                                                                    Layout.topMargin: 2
+                                                                    text: listBlockCol.isOrdered ? ((liRow.index + 1) + ".") : "•"
+                                                                    font.family: backend.readerFontFamily
+                                                                    font.pixelSize: backend.readerFontSize
+                                                                    font.weight: Font.DemiBold
+                                                                    color: root.paperAccent
+                                                                }
+                                                                TextEdit {
+                                                                    Layout.fillWidth: true
+                                                                    text: root.richBlockHtml(String(liRow.modelData || ""), blkItem.blkId, liRow.itemRefs, true, backend.readerLineHeight)
+                                                                    textFormat: TextEdit.RichText
+                                                                    readOnly: true
+                                                                    selectByMouse: true
+                                                                    selectByKeyboard: true
+                                                                    persistentSelection: true
+                                                                    font.family: backend.readerFontFamily
+                                                                    font.pixelSize: backend.readerFontSize
+                                                                    color: root.paperFg
+                                                                    selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                                    selectedTextColor: root.paperFg
+                                                                    wrapMode: TextEdit.Wrap
+                                                                    Component.onCompleted: readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100 + liRow.index)
+                                                                    Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
+                                                                    onLinkHovered: function(link) { root.setHoveredTerm(link) }
+                                                                    onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, liRow.itemRefs) }
+                                                                    onSelectedTextChanged: {
+                                                                        if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
+                                                                            root.pendingEditor = this
+                                                                            root.pendingBlockId = blkItem.blkId
+                                                                            root.pendingBlockIndex = blkItem.index
+                                                                            selBarTimer.restart()
+                                                                        }
+                                                                    }
+                                                                    HoverHandler {
+                                                                        cursorShape: parent.hoveredLink.length > 0 ? Qt.PointingHandCursor : Qt.IBeamCursor
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Quote block
                                                     Rectangle {
                                                         visible: blkItem.bk === "quote"
                                                         Layout.fillWidth: true
@@ -1514,9 +1928,9 @@ Item {
                                                         Layout.bottomMargin: 4
                                                         implicitHeight: qBlkLbl.implicitHeight + 24
                                                         radius: 14
-                                                        color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.09 : 0.16)
+                                                        color: root.paperQuoteBg
                                                         border.width: 1
-                                                        border.color: theme.light ? Qt.rgba(1, 1, 1, 0.90) : Qt.rgba(1, 1, 1, 0.12)
+                                                        border.color: root.paperLineCol
                                                         Rectangle {
                                                             anchors.left: parent.left
                                                             anchors.top: parent.top
@@ -1525,7 +1939,7 @@ Item {
                                                             anchors.bottomMargin: 10
                                                             width: 3
                                                             radius: 2
-                                                            color: theme.accent
+                                                            color: root.paperAccent
                                                         }
                                                         TextEdit {
                                                             id: qBlkLbl
@@ -1534,7 +1948,7 @@ Item {
                                                             anchors.verticalCenter: parent.verticalCenter
                                                             anchors.leftMargin: 20
                                                             anchors.rightMargin: 18
-                                                            text: root.richBlockHtml(blkItem.btext, true, Math.max(1.6, backend.readerLineHeight - 0.1))
+                                                            text: blkItem.bk === "quote" ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, true, Math.max(1.6, backend.readerLineHeight - 0.1)) : ""
                                                             textFormat: TextEdit.RichText
                                                             readOnly: true
                                                             selectByMouse: true
@@ -1543,14 +1957,20 @@ Item {
                                                             font.family: backend.readerFontFamily
                                                             font.pixelSize: Math.max(14, backend.readerFontSize - 1)
                                                             font.weight: Font.DemiBold
-                                                            color: theme.light ? Qt.darker(theme.accent, 1.48) : theme.foreground
-                                                            selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
-                                                            selectedTextColor: theme.foreground
+                                                            color: root.paperDark ? root.paperFg : Qt.darker(root.paperAccent, 1.15)
+                                                            selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                            selectedTextColor: root.paperFg
                                                             wrapMode: TextEdit.Wrap
+                                                            Component.onCompleted: if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                            Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
+                                                            onVisibleChanged: {
+                                                                if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                                else readingModel.multiSelector.unregisterEditor(this)
+                                                            }
                                                             onLinkHovered: function(link) { root.setHoveredTerm(link) }
-                                                            onLinkActivated: function(link) { root.activateTermLink(link) }
+                                                            onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
                                                             onSelectedTextChanged: {
-                                                                if (String(selectedText || "").trim().length > 0) {
+                                                                if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
                                                                     root.pendingEditor = this
                                                                     root.pendingBlockId = blkItem.blkId
                                                                     root.pendingBlockIndex = blkItem.index
@@ -1562,54 +1982,228 @@ Item {
                                                             }
                                                         }
                                                     }
-                                                    TextEdit {
+
+                                                    // Real table block
+                                                    Flickable {
+                                                        id: tblFlick
+                                                        visible: blkItem.bk === "table"
+                                                        Layout.fillWidth: true
+                                                        implicitHeight: visible ? (tblCol.implicitHeight + 6) : 0
+                                                        contentWidth: Math.max(width, tblCol.implicitWidth)
+                                                        clip: true
+                                                        ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AsNeeded }
+                                                        readonly property var tblHead: blkItem.bk === "table" ? root.listOf(blkItem.modelData.head) : []
+                                                        readonly property var tblRows: blkItem.bk === "table" ? root.listOf(blkItem.modelData.rows) : []
+                                                        readonly property var colWidths: {
+                                                            const widths = []
+                                                            const head = tblHead
+                                                            const rows = tblRows
+                                                            let cols = head.length
+                                                            for (let r = 0; r < rows.length; r++)
+                                                                cols = Math.max(cols, root.listOf(rows[r]).length)
+                                                            const charPx = Math.max(11, backend.readerFontSize - 2)
+                                                            for (let c = 0; c < cols; c++) {
+                                                                let maxLen = c < head.length ? String(head[c] || "").length : 0
+                                                                for (let r = 0; r < rows.length; r++) {
+                                                                    const cells = root.listOf(rows[r])
+                                                                    if (c < cells.length)
+                                                                        maxLen = Math.max(maxLen, String(cells[c] || "").length)
+                                                                }
+                                                                widths.push(Math.max(104, Math.min(260, Math.round(maxLen * charPx * 0.92 + 24))))
+                                                            }
+                                                            return widths
+                                                        }
+                                                        function colW(c) {
+                                                            return (c >= 0 && c < colWidths.length) ? colWidths[c] : 120
+                                                        }
+
+                                                        Column {
+                                                            id: tblCol
+                                                            spacing: 0
+
+                                                            RowLayout {
+                                                                visible: tblFlick.tblHead.length > 0
+                                                                spacing: 0
+                                                                Repeater {
+                                                                    model: tblFlick.tblHead
+                                                                    delegate: Rectangle {
+                                                                        required property var modelData
+                                                                        required property int index
+                                                                        Layout.preferredWidth: tblFlick.colW(index)
+                                                                        Layout.fillHeight: true
+                                                                        implicitHeight: Math.max(32, cellHeadEdit.implicitHeight + 12)
+                                                                        color: root.paperCodeBg
+                                                                        border.width: 1
+                                                                        border.color: root.paperLineCol
+                                                                        TextEdit {
+                                                                            id: cellHeadEdit
+                                                                            anchors.left: parent.left
+                                                                            anchors.right: parent.right
+                                                                            anchors.verticalCenter: parent.verticalCenter
+                                                                            anchors.leftMargin: 10
+                                                                            anchors.rightMargin: 10
+                                                                            readOnly: true
+                                                                            selectByMouse: true
+                                                                            wrapMode: TextEdit.Wrap
+                                                                            text: String(modelData || "")
+                                                                            font.family: backend.readerFontFamily
+                                                                            font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                                            font.weight: Font.Bold
+                                                                            color: root.paperFg
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            Repeater {
+                                                                model: tblFlick.tblRows
+                                                                delegate: RowLayout {
+                                                                    id: tblRow
+                                                                    required property var modelData
+                                                                    spacing: 0
+                                                                    Repeater {
+                                                                        model: root.listOf(tblRow.modelData)
+                                                                        delegate: Rectangle {
+                                                                            required property var modelData
+                                                                            required property int index
+                                                                            Layout.preferredWidth: tblFlick.colW(index)
+                                                                            Layout.fillHeight: true
+                                                                            implicitHeight: Math.max(30, cellEdit.implicitHeight + 12)
+                                                                            color: "transparent"
+                                                                            border.width: 1
+                                                                            border.color: root.paperLineCol
+                                                                            TextEdit {
+                                                                                id: cellEdit
+                                                                                anchors.left: parent.left
+                                                                                anchors.right: parent.right
+                                                                                anchors.verticalCenter: parent.verticalCenter
+                                                                                anchors.leftMargin: 10
+                                                                                anchors.rightMargin: 10
+                                                                                readOnly: true
+                                                                                selectByMouse: true
+                                                                                wrapMode: TextEdit.Wrap
+                                                                                text: String(modelData || "")
+                                                                                font.family: backend.readerFontFamily
+                                                                                font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                                                color: root.paperFg
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    // Footnote definition block
+                                                    RowLayout {
+                                                        id: fnRow
                                                         visible: blkItem.bk === "footnote" && blkItem.btext.length > 0
                                                         Layout.fillWidth: true
-                                                        text: root.richBlockHtml(blkItem.btext, false, 1.55)
-                                                        textFormat: TextEdit.RichText
-                                                        readOnly: true
-                                                        selectByMouse: true
-                                                        selectByKeyboard: true
-                                                        persistentSelection: true
-                                                        font.family: backend.readerFontFamily
-                                                        font.pixelSize: Math.max(12, backend.readerFontSize - 3)
-                                                        color: theme.muted
-                                                        selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
-                                                        selectedTextColor: theme.foreground
-                                                        wrapMode: TextEdit.Wrap
-                                                        onSelectedTextChanged: {
-                                                            if (String(selectedText || "").trim().length > 0) {
-                                                                root.pendingEditor = this
-                                                                root.pendingBlockId = blkItem.blkId
-                                                                root.pendingBlockIndex = blkItem.index
-                                                                selBarTimer.restart()
+                                                        spacing: 8
+                                                        readonly property string fnMarker: String(blkItem.modelData.marker || "")
+                                                        readonly property var fnBackRefs: root.listOf(blkItem.modelData.ref_blocks)
+
+                                                        GlassChip {
+                                                            visible: fnRow.fnMarker.length > 0
+                                                            Layout.alignment: Qt.AlignTop
+                                                            Layout.topMargin: 1
+                                                            text: "[" + fnRow.fnMarker + "]"
+                                                            variant: blkItem.isActiveFnDef ? "accent" : "neutral"
+                                                            chipHeight: 19
+                                                            fontSize: 9
+                                                        }
+
+                                                        TextEdit {
+                                                            Layout.fillWidth: true
+                                                            text: blkItem.bk === "footnote" ? root.richBlockHtml(blkItem.btext, blkItem.blkId, blkItem.modelData.fn_refs, false, 1.55) : ""
+                                                            textFormat: TextEdit.RichText
+                                                            readOnly: true
+                                                            selectByMouse: true
+                                                            selectByKeyboard: true
+                                                            persistentSelection: true
+                                                            font.family: backend.readerFontFamily
+                                                            font.pixelSize: Math.max(12, backend.readerFontSize - 3)
+                                                            color: root.paperMuted
+                                                            selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                            selectedTextColor: root.paperFg
+                                                            wrapMode: TextEdit.Wrap
+                                                            Component.onCompleted: if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                            Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
+                                                            onVisibleChanged: {
+                                                                if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                                else readingModel.multiSelector.unregisterEditor(this)
+                                                            }
+                                                            onLinkActivated: function(link) { root.activateRichLink(link, blkItem.blkId, blkItem.modelData.fn_refs) }
+                                                            onSelectedTextChanged: {
+                                                                if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
+                                                                    root.pendingEditor = this
+                                                                    root.pendingBlockId = blkItem.blkId
+                                                                    root.pendingBlockIndex = blkItem.index
+                                                                    selBarTimer.restart()
+                                                                }
+                                                            }
+                                                        }
+
+                                                        PillButton {
+                                                            visible: fnRow.fnBackRefs.length > 0
+                                                            Layout.alignment: Qt.AlignTop
+                                                            text: "↩ 返回正文"
+                                                            compact: true
+                                                            implicitHeight: 22
+                                                            horizontalPadding: 8
+                                                            fontSize: 9
+                                                            variant: "ghost"
+                                                            onClicked: {
+                                                                root.focusBlock(String(fnRow.fnBackRefs[0]), "")
+                                                                root.footnoteReturn = null
+                                                                root.activeFootnoteDefBlockId = ""
                                                             }
                                                         }
                                                     }
-                                                    TextEdit {
-                                                        visible: (blkItem.bk === "code" || blkItem.bk === "table") && blkItem.btext.length > 0
+
+                                                    // Code block
+                                                    Rectangle {
+                                                        visible: blkItem.bk === "code" && blkItem.btext.length > 0
                                                         Layout.fillWidth: true
-                                                        text: blkItem.btext
-                                                        textFormat: TextEdit.PlainText
-                                                        readOnly: true
-                                                        selectByMouse: true
-                                                        selectByKeyboard: true
-                                                        persistentSelection: true
-                                                        font.family: "monospace"
-                                                        font.pixelSize: Math.max(12, backend.readerFontSize - 2)
-                                                        color: theme.muted
-                                                        selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
-                                                        selectedTextColor: theme.foreground
-                                                        wrapMode: TextEdit.Wrap
-                                                        onSelectedTextChanged: {
-                                                            if (String(selectedText || "").trim().length > 0) {
-                                                                root.pendingEditor = this
-                                                                root.pendingBlockId = blkItem.blkId
-                                                                root.pendingBlockIndex = blkItem.index
-                                                                selBarTimer.restart()
+                                                        implicitHeight: codeEdit.implicitHeight + 18
+                                                        radius: 10
+                                                        color: root.paperCodeBg
+                                                        border.width: 1
+                                                        border.color: root.paperLineCol
+                                                        TextEdit {
+                                                            id: codeEdit
+                                                            anchors.fill: parent
+                                                            anchors.margins: 9
+                                                            text: blkItem.btext
+                                                            textFormat: TextEdit.PlainText
+                                                            readOnly: true
+                                                            selectByMouse: true
+                                                            selectByKeyboard: true
+                                                            persistentSelection: true
+                                                            font.family: "monospace"
+                                                            font.pixelSize: Math.max(12, backend.readerFontSize - 2)
+                                                            color: root.paperFg
+                                                            selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                            selectedTextColor: root.paperFg
+                                                            wrapMode: TextEdit.Wrap
+                                                            Component.onCompleted: if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                            Component.onDestruction: readingModel.multiSelector.unregisterEditor(this)
+                                                            onVisibleChanged: {
+                                                                if (visible) readingModel.multiSelector.registerEditor(this, blkItem.blkId, blkItem.index * 100)
+                                                                else readingModel.multiSelector.unregisterEditor(this)
+                                                            }
+                                                            onSelectedTextChanged: {
+                                                                if (!readingModel.multiSelector.active && String(selectedText || "").trim().length > 0) {
+                                                                    root.pendingEditor = this
+                                                                    root.pendingBlockId = blkItem.blkId
+                                                                    root.pendingBlockIndex = blkItem.index
+                                                                    selBarTimer.restart()
+                                                                }
                                                             }
                                                         }
                                                     }
+
+                                                    // Image block
                                                     ColumnLayout {
                                                         id: imgBlock
                                                         visible: blkItem.bk === "image"
@@ -1630,9 +2224,9 @@ Item {
                                                                             ? Math.min(540, Math.round((implicitWidth - 16) * (chapterImg.sourceSize.height / Math.max(1, chapterImg.sourceSize.width)))) + 16
                                                                             : 140
                                                             radius: 12
-                                                            color: theme.light ? Qt.rgba(1, 0.992, 0.980, 0.85) : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.72)
+                                                            color: root.paperPinBg
                                                             border.width: 1
-                                                            border.color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.08 : 0.14)
+                                                            border.color: root.paperLineCol
                                                             visible: imgBlock.imgUrl.length > 0
 
                                                             Image {
@@ -1650,7 +2244,7 @@ Item {
                                                                 visible: chapterImg.status === Image.Error
                                                                 text: "图片加载失败"
                                                                 font.pixelSize: Math.max(12, theme.fontSize - 1)
-                                                                color: theme.muted
+                                                                color: root.paperMuted
                                                             }
 
                                                             BusyIndicator {
@@ -1680,7 +2274,7 @@ Item {
                                                             text: imgBlock.imgCap
                                                             font.family: backend.readerFontFamily
                                                             font.pixelSize: Math.max(12, backend.readerFontSize - 3)
-                                                            color: theme.muted
+                                                            color: root.paperMuted
                                                             wrapMode: Text.Wrap
                                                         }
                                                     }
@@ -1710,9 +2304,9 @@ Item {
                                                                 Layout.fillWidth: true
                                                                 implicitHeight: pinInner.implicitHeight + 16
                                                                 radius: 12
-                                                                color: theme.light ? Qt.rgba(0.96, 0.94, 0.89, 0.88) : Qt.rgba(theme.surfaceAlt.r, theme.surfaceAlt.g, theme.surfaceAlt.b, 0.78)
+                                                                color: root.paperPinBg
                                                                 border.width: 1
-                                                                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.24)
+                                                                border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.24)
 
                                                                 ColumnLayout {
                                                                     id: pinInner
@@ -1742,7 +2336,7 @@ Item {
                                                                                 text: pinCard.excerpt || "点击展开查看旁批"
                                                                                 font.pixelSize: Math.max(11, theme.fontSize - 1)
                                                                                 font.weight: Font.Medium
-                                                                                color: theme.foreground
+                                                                                color: root.paperFg
                                                                                 elide: Text.ElideRight
                                                                             }
                                                                             Label {
@@ -1750,12 +2344,12 @@ Item {
                                                                                 text: pinCard.metaTxt
                                                                                 font.family: "monospace"
                                                                                 font.pixelSize: Math.max(9, theme.fontSize - 3)
-                                                                                color: theme.muted
+                                                                                color: root.paperMuted
                                                                             }
                                                                             AppIcon {
                                                                                 name: pinCard.expanded ? "chevronDown" : "chevronRight"
                                                                                 iconSize: 13
-                                                                                iconColor: theme.muted
+                                                                                iconColor: root.paperMuted
                                                                             }
                                                                         }
                                                                     }
@@ -1771,7 +2365,7 @@ Item {
                                                                             figureData: pinCard.noteFig
                                                                             fallbackHtml: pinCard.noteHtml
                                                                             compact: true
-                                                                            onFocusBlockRequested: function(bid) { root.focusBlock(bid) }
+                                                                            onFocusBlockRequested: function(bid) { root.focusBlock(bid, "") }
                                                                         }
 
                                                                         TextEdit {
@@ -1784,9 +2378,9 @@ Item {
                                                                             text: companionDock.markdownToHtml(pinCard.noteContent, Math.max(13, backend.readerFontSize - 2))
                                                                             font.family: backend.readerFontFamily
                                                                             font.pixelSize: Math.max(13, backend.readerFontSize - 2)
-                                                                            color: theme.foreground
-                                                                            selectionColor: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.25 : 0.38)
-                                                                            selectedTextColor: theme.foreground
+                                                                            color: root.paperFg
+                                                                            selectionColor: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, root.paperDark ? 0.38 : 0.25)
+                                                                            selectedTextColor: root.paperFg
                                                                         }
 
                                                                         RowLayout {
@@ -1820,7 +2414,7 @@ Item {
                                             Rectangle {
                                                 Layout.fillWidth: true
                                                 Layout.preferredHeight: 1
-                                                color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.10 : 0.16)
+                                                color: root.paperLineCol
                                             }
 
                                             RowLayout {
@@ -1840,7 +2434,7 @@ Item {
                                                     Layout.fillWidth: true
                                                     Layout.preferredHeight: 5
                                                     radius: 3
-                                                    color: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.10)
+                                                    color: root.paperLineCol
                                                     Rectangle {
                                                         anchors.left: parent.left
                                                         anchors.top: parent.top
@@ -1848,13 +2442,13 @@ Item {
                                                         width: parent.width * (readingModel.chapters.length > 0
                                                             ? Math.max(0.03, (root.chapterIndex() + 1) / readingModel.chapters.length) : 0)
                                                         radius: 3
-                                                        color: theme.accent
+                                                        color: root.paperAccent
                                                     }
                                                 }
 
                                                 Label {
                                                     text: "第 " + (root.chapterIndex() + 1) + " / " + readingModel.chapters.length + " 章"
-                                                    color: theme.muted
+                                                    color: root.paperMuted
                                                     font.pixelSize: Math.max(10, theme.fontSize - 2)
                                                 }
 
@@ -1991,21 +2585,72 @@ Item {
                                 }
                             }
 
+                            // Floating bottom footnote return bar
+                            Rectangle {
+                                id: fnReturnBar
+                                visible: root.footnoteReturn !== null
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                anchors.bottom: parent.bottom
+                                anchors.bottomMargin: 16
+                                z: 55
+                                implicitWidth: fnRetRow.implicitWidth + 24
+                                implicitHeight: 38
+                                radius: 19
+                                color: root.paperPinBg
+                                border.width: 1
+                                border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.42)
+
+                                RowLayout {
+                                    id: fnRetRow
+                                    anchors.centerIn: parent
+                                    spacing: 10
+                                    Label {
+                                        text: "正在查看注 [" + (root.footnoteReturn ? root.footnoteReturn.marker : "") + "]"
+                                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                        font.weight: Font.DemiBold
+                                        color: root.paperFg
+                                    }
+                                    PillButton {
+                                        text: "↩ 返回正文"
+                                        compact: true
+                                        implicitHeight: 24
+                                        horizontalPadding: 10
+                                        variant: "teal"
+                                        onClicked: {
+                                            if (root.footnoteReturn && root.footnoteReturn.sourceBlockId)
+                                                root.focusBlock(String(root.footnoteReturn.sourceBlockId), "")
+                                            root.footnoteReturn = null
+                                            root.activeFootnoteDefBlockId = ""
+                                        }
+                                    }
+                                    PillButton {
+                                        text: "×"
+                                        compact: true
+                                        implicitHeight: 24
+                                        horizontalPadding: 8
+                                        variant: "ghost"
+                                        onClicked: {
+                                            root.footnoteReturn = null
+                                            root.activeFootnoteDefBlockId = ""
+                                        }
+                                    }
+                                }
+                            }
+
                             // Floating term hover tooltip card inside paper stage
                             Rectangle {
                                 id: termTipCard
                                 visible: root.hoveredTermKey.length > 0 && root.hoveredTermInfo !== null && !root.selBarVisible
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 anchors.bottom: parent.bottom
-                                anchors.bottomMargin: 18
+                                anchors.bottomMargin: root.footnoteReturn !== null ? 64 : 18
                                 width: Math.min(parent.width - 48, 460)
                                 implicitHeight: tipCol.implicitHeight + 24
                                 radius: 16
                                 z: 50
-                                color: theme.light ? Qt.rgba(1, 0.994, 0.985, 0.96)
-                                                   : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.96)
+                                color: root.paperPinBg
                                 border.width: 1
-                                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.34)
+                                border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.34)
 
                                 ColumnLayout {
                                     id: tipCol
@@ -2023,7 +2668,7 @@ Item {
                                             font.family: backend.readerFontFamily
                                             font.pixelSize: Math.max(14, backend.readerFontSize - 1)
                                             font.weight: Font.Bold
-                                            color: theme.foreground
+                                            color: root.paperFg
                                         }
                                         GlassChip {
                                             text: (root.hoveredTermInfo && root.hoveredTermInfo.label) ? String(root.hoveredTermInfo.label) : "背景与术语"
@@ -2041,31 +2686,154 @@ Item {
                                         font.family: backend.readerFontFamily
                                         font.pixelSize: Math.max(13, backend.readerFontSize - 2)
                                         lineHeight: 1.55
-                                        color: theme.foreground
+                                        color: root.paperFg
                                         wrapMode: Text.Wrap
                                     }
 
                                     Label {
                                         Layout.fillWidth: true
-                                        text: "点击在伴读坞中查看详情 →"
+                                        text: "点击查看详情 →"
                                         font.pixelSize: Math.max(11, theme.fontSize - 2)
-                                        color: theme.light ? Qt.darker(theme.accent, 1.32) : theme.accent
+                                        color: root.paperAccent
+                                    }
+                                }
+                            }
+
+                            // External / unresolved footnote popover
+                            Popup {
+                                id: fnTipPopup
+                                parent: paperStage
+                                anchors.centerIn: parent
+                                width: Math.min(paperStage.width - 40, 380)
+                                padding: 14
+                                closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+                                background: Rectangle {
+                                    radius: 14
+                                    color: root.paperBg
+                                    border.width: 1
+                                    border.color: Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.36)
+                                }
+
+                                contentItem: ColumnLayout {
+                                    id: fnTipCol
+                                    spacing: 10
+                                    readonly property var d: root.fnTipData || ({})
+                                    readonly property var targetCh: d.targetChapter || null
+                                    readonly property var noteChs: root.listOf((readingModel.chapterFootnotes && readingModel.chapterFootnotes.note_chapters) || [])
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Label {
+                                            text: "注 [" + (fnTipCol.d.marker || "") + "] 不在本章中"
+                                            font.pixelSize: Math.max(12, theme.fontSize)
+                                            font.weight: Font.Bold
+                                            color: root.paperFg
+                                            Layout.fillWidth: true
+                                        }
+                                        PillButton {
+                                            text: "×"
+                                            compact: true
+                                            implicitHeight: 22
+                                            horizontalPadding: 8
+                                            variant: "ghost"
+                                            onClicked: fnTipPopup.close()
+                                        }
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        wrapMode: Text.Wrap
+                                        font.pixelSize: Math.max(11, theme.fontSize - 1)
+                                        lineHeight: 1.55
+                                        color: root.paperMuted
+                                        text: {
+                                            const st = String(fnTipCol.d.status || "unresolved")
+                                            const ch = fnTipCol.targetCh
+                                            if (st === "external_chapter" && ch && ch.n)
+                                                return "该条注释位于本书另一章节「第 " + ch.n + " 章 · " + (ch.title || "注释") + "」。"
+                                            if (st === "external_candidate" && ch && ch.n && ch.block_id)
+                                                return "正文与注释分属不同文件，已在「第 " + ch.n + " 章 · " + (ch.title || "注释") + "」中定位到对应注文："
+                                            if (st === "external_candidate" && fnTipCol.noteChs.length > 0)
+                                                return "当前章节未包含该条注文，可在以下注释章节中查看："
+                                            return "当前章节末尾未找到对应注释，可能汇总在其他章节或原书转档时未保留。"
+                                                   + (fnTipCol.d.targetFile ? ("\n原链接指向：" + fnTipCol.d.targetFile) : "")
+                                        }
+                                    }
+
+                                    Flow {
+                                        Layout.fillWidth: true
+                                        spacing: 7
+
+                                        PillButton {
+                                            visible: Boolean(fnTipCol.targetCh && fnTipCol.targetCh.n)
+                                            text: (fnTipCol.targetCh && fnTipCol.targetCh.block_id)
+                                                  ? ("直达注 [" + (fnTipCol.d.marker || "") + "]（第 " + fnTipCol.targetCh.n + " 章）↗")
+                                                  : ("打开第 " + ((fnTipCol.targetCh && fnTipCol.targetCh.n) || "") + " 章 ↗")
+                                            compact: true
+                                            variant: "primary"
+                                            onClicked: {
+                                                const ch = fnTipCol.targetCh
+                                                const m = String(fnTipCol.d.marker || "")
+                                                fnTipPopup.close()
+                                                readingModel.openChapterLink(readingModel.selectedUid, Number(ch.n), {
+                                                    from: "footnote",
+                                                    fn: m,
+                                                    src_n: readingModel.selectedChapterNum,
+                                                    blockIds: ch.block_id ? [String(ch.block_id)] : []
+                                                })
+                                            }
+                                        }
+
+                                        Repeater {
+                                            model: (!fnTipCol.targetCh && String(fnTipCol.d.status || "") === "external_candidate")
+                                                   ? fnTipCol.noteChs.slice(0, 3) : []
+                                            delegate: PillButton {
+                                                required property var modelData
+                                                text: "第 " + modelData.n + " 章 · " + (modelData.title || "注释") + " ↗"
+                                                compact: true
+                                                variant: "teal"
+                                                onClicked: {
+                                                    fnTipPopup.close()
+                                                    readingModel.openChapterLink(readingModel.selectedUid, Number(modelData.n), {
+                                                        from: "footnote",
+                                                        fn: String(fnTipCol.d.marker || ""),
+                                                        src_n: readingModel.selectedChapterNum
+                                                    })
+                                                }
+                                            }
+                                        }
+
+                                        PillButton {
+                                            visible: !fnTipCol.targetCh && (String(fnTipCol.d.status || "") !== "external_candidate" || fnTipCol.noteChs.length === 0)
+                                            text: "查看全书目录"
+                                            compact: true
+                                            variant: "soft"
+                                            onClicked: {
+                                                fnTipPopup.close()
+                                                readingModel.chapterPanelOpen = true
+                                                readingModel.spineTab = "toc"
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // 伴读坞（默认收起，点击顶部「伴读坞」按钮后展示读前 / 读中 / 读后与常驻按需工具）
+                    // 伴读坞
                     ReadingCompanionDock {
                         id: companionDock
                         visible: readingModel.companionPanelOpen && readingModel.selectedUid.length > 0
                         Layout.preferredWidth: 360
                         Layout.fillHeight: true
-                        onFocusBlockRequested: function(bid) { root.focusBlock(bid) }
+                        onFocusBlockRequested: function(bid, qt) { root.focusBlock(bid, qt) }
                     }
                 }
             }
+
+            // 3: 操作日志 (records)
+            ReadingRecordsView {}
         }
     }
 

@@ -125,6 +125,28 @@ QString normalizeLineHeightMode(const QString &raw) {
     return QStringLiteral("normal");
 }
 
+int normalizeReaderMeasure(int raw) {
+    if (raw <= 620)
+        return 600;
+    if (raw >= 740)
+        return 780;
+    return 680;
+}
+
+QString normalizePaperTheme(const QString &raw) {
+    const QString t = raw.trimmed().toLower();
+    if (t == QLatin1String("warm") || t == QLatin1String("cold") || t == QLatin1String("night"))
+        return t;
+    return QStringLiteral("auto");
+}
+
+QString normalizeEffort(const QString &raw) {
+    const QString e = raw.trimmed().toLower();
+    if (e == QLatin1String("medium") || e == QLatin1String("high"))
+        return e;
+    return QStringLiteral("low");
+}
+
 } // namespace
 
 Backend::Backend(const QString &configPath, FilePicker *picker, QObject *parent)
@@ -241,6 +263,73 @@ void Backend::setReaderLineHeightMode(const QString &mode) {
     emit readerPrefsChanged();
 }
 
+void Backend::setReaderMeasure(int measure) {
+    const int norm = normalizeReaderMeasure(measure);
+    if (m_readerMeasure == norm)
+        return;
+    m_readerMeasure = norm;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::setReaderPaperTheme(const QString &paperTheme) {
+    const QString norm = normalizePaperTheme(paperTheme);
+    if (m_readerPaperTheme == norm)
+        return;
+    m_readerPaperTheme = norm;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::setReaderInlineMarks(bool enabled) {
+    if (m_readerInlineMarks == enabled)
+        return;
+    m_readerInlineMarks = enabled;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::setReaderEffort(const QString &effort) {
+    const QString norm = normalizeEffort(effort);
+    if (m_readerEffort == norm)
+        return;
+    m_readerEffort = norm;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+void Backend::setReaderModel(const QString &model) {
+    const QString clean = model.trimmed();
+    if (m_readerModel == clean)
+        return;
+    m_readerModel = clean;
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
+QString Backend::readerProfileOverride(const QString &uid) const {
+    return m_readerProfileOverrides.value(uid.trimmed()).toString().trimmed();
+}
+
+void Backend::setReaderProfileOverride(const QString &uid, const QString &readType) {
+    const QString k = uid.trimmed();
+    if (k.isEmpty())
+        return;
+    const QString v = readType.trimmed();
+    const QString cur = m_readerProfileOverrides.value(k).toString();
+    if (v.isEmpty()) {
+        if (!m_readerProfileOverrides.contains(k))
+            return;
+        m_readerProfileOverrides.remove(k);
+    } else {
+        if (cur == v)
+            return;
+        m_readerProfileOverrides.insert(k, v);
+    }
+    saveConfig();
+    emit readerPrefsChanged();
+}
+
 void Backend::stepReaderFontSize(int delta) {
     setReaderFontSize(m_readerFontSize + delta);
 }
@@ -271,19 +360,23 @@ void Backend::resetReaderPrefs() {
         m_readerLineHeightMode = QStringLiteral("normal");
         changed = true;
     }
+    if (m_readerMeasure != 680) {
+        m_readerMeasure = 680;
+        changed = true;
+    }
     if (changed) {
         saveConfig();
         emit readerPrefsChanged();
     }
 }
 
-void Backend::openBookInReader(const QString &uid, int chapterNum) {
+void Backend::openBookInReader(const QString &uid, int chapterNum, const QVariantMap &arrival) {
     const QString cleanUid = uid.trimmed();
     if (cleanUid.isEmpty())
         return;
     m_activeTab = QStringLiteral("reading");
     emit stateChanged();
-    emit openBookRequested(cleanUid, chapterNum);
+    emit openBookRequested(cleanUid, chapterNum, arrival);
 }
 
 void Backend::ensureAppUrl(const QString &key,
@@ -412,6 +505,18 @@ bool Backend::loadConfig() {
         m_readerFontSize = qBound(13, obj.value(QStringLiteral("readerFontSize")).toInt(16), 24);
     if (obj.contains(QStringLiteral("readerLineHeightMode")))
         m_readerLineHeightMode = normalizeLineHeightMode(obj.value(QStringLiteral("readerLineHeightMode")).toString());
+    if (obj.contains(QStringLiteral("readerMeasure")))
+        m_readerMeasure = normalizeReaderMeasure(obj.value(QStringLiteral("readerMeasure")).toInt(680));
+    if (obj.contains(QStringLiteral("readerPaperTheme")))
+        m_readerPaperTheme = normalizePaperTheme(obj.value(QStringLiteral("readerPaperTheme")).toString());
+    if (obj.contains(QStringLiteral("readerInlineMarks")))
+        m_readerInlineMarks = obj.value(QStringLiteral("readerInlineMarks")).toBool(true);
+    if (obj.contains(QStringLiteral("readerEffort")))
+        m_readerEffort = normalizeEffort(obj.value(QStringLiteral("readerEffort")).toString());
+    if (obj.contains(QStringLiteral("readerModel")))
+        m_readerModel = obj.value(QStringLiteral("readerModel")).toString().trimmed();
+    if (obj.contains(QStringLiteral("readerProfileOverrides")))
+        m_readerProfileOverrides = obj.value(QStringLiteral("readerProfileOverrides")).toObject().toVariantMap();
     if (obj.contains(QStringLiteral("readerFontFamily"))) {
         const QString savedFamily = obj.value(QStringLiteral("readerFontFamily")).toString().trimmed();
         for (const QVariant &v : m_readerFontOptions) {
@@ -444,6 +549,12 @@ bool Backend::saveConfig() const {
     obj.insert(QStringLiteral("readerFontFamily"), m_readerFontFamily);
     obj.insert(QStringLiteral("readerFontSize"), m_readerFontSize);
     obj.insert(QStringLiteral("readerLineHeightMode"), m_readerLineHeightMode);
+    obj.insert(QStringLiteral("readerMeasure"), m_readerMeasure);
+    obj.insert(QStringLiteral("readerPaperTheme"), m_readerPaperTheme);
+    obj.insert(QStringLiteral("readerInlineMarks"), m_readerInlineMarks);
+    obj.insert(QStringLiteral("readerEffort"), m_readerEffort);
+    obj.insert(QStringLiteral("readerModel"), m_readerModel);
+    obj.insert(QStringLiteral("readerProfileOverrides"), QJsonObject::fromVariantMap(m_readerProfileOverrides));
     QJsonArray rec;
     for (int i = 0; i < m_recentWorkspaces.size() && i < 8; ++i)
         rec.append(m_recentWorkspaces.at(i));

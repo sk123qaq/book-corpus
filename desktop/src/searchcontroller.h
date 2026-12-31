@@ -49,6 +49,8 @@ class SearchController : public QObject {
     Q_PROPERTY(QString streamStatus READ streamStatus NOTIFY streamChanged)
     Q_PROPERTY(QString streamThinking READ streamThinking NOTIFY streamChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY stateChanged)
+    Q_PROPERTY(QString scopedBookUid READ scopedBookUid NOTIFY bookScopeChanged)
+    Q_PROPERTY(QString scopedBookTitle READ scopedBookTitle NOTIFY bookScopeChanged)
 
 public:
     explicit SearchController(Backend *backend, QObject *parent = nullptr);
@@ -84,6 +86,8 @@ public:
     QString streamStatus() const { return m_streamStatus; }
     QString streamThinking() const { return m_streamThinking; }
     QString lastError() const { return m_lastError; }
+    QString scopedBookUid() const { return m_scopedBookUid; }
+    QString scopedBookTitle() const { return m_scopedBookTitle; }
 
     void setThinkingLevel(const QString &level);
     void setSessionQuery(const QString &query);
@@ -108,6 +112,8 @@ public:
     Q_INVOKABLE void toggleRelatedPick(const QString &uid);
     Q_INVOKABLE void lowerRelatedThresholdToMax();
     Q_INVOKABLE void startRelated(const QVariantMap &citation);
+    Q_INVOKABLE void searchInBook(const QString &uid, const QString &bookTitle = {}, const QString &question = {});
+    Q_INVOKABLE void clearBookScope();
 
     // Pure helpers exposed for unit tests.
     static QString normalizeThinkingLevel(const QString &level);
@@ -130,6 +136,7 @@ signals:
     void sessionsChanged();
     void sessionChanged();
     void streamChanged();
+    void bookScopeChanged();
 
 private:
     void resetState();
@@ -161,4 +168,6 @@ private:
     QString m_streamStatus;
     QString m_streamThinking;
     QString m_lastError;
+    QString m_scopedBookUid;
+    QString m_scopedBookTitle;
 };
