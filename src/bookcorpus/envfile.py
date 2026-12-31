@@ -5,9 +5,9 @@
 
 1. 显式传入的路径
 2. ``BOOK_CORPUS_ENV``（指了就不回退，便于测试与隔离运行）
-3. 仓库根 ``.env``
+3. 仓库根 ``.env``（仅源码仓运行态）
 4. 当前目录 ``.env``（兼容在工作区里直接跑脚本）
-5. ``~/.config/book-corpus/.env``（旧位置，仍然认）
+5. ``~/.config/book-corpus/.env``（用户级默认位置；wheel / 桌面包安装态写侧落这里）
 
 ``.env`` 格式按常见约定：``KEY=value``、可写 ``export`` 前缀、值可用单双引号
 包起来并跨行。解析失败的行忽略，不让配置错误挡住启动。
@@ -27,20 +27,44 @@ HOME_ENV_DIR = Path(".config") / "book-corpus"
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def project_env_path(repo_root: str | Path | None = None) -> Path:
-    """仓库根 ``.env`` 的路径（不保证存在）。"""
+def _is_source_checkout(root: Path) -> bool:
+    """判断 root 是否是源码仓库根（而非 site-packages / venv / 系统安装目录）。"""
 
-    return Path(repo_root or PROJECT_ROOT) / ENV_FILE
+    return (root / "pyproject.toml").is_file() and (root / "src" / "bookcorpus").is_dir()
+
+
+def user_env_path() -> Path:
+    """用户级 ``~/.config/book-corpus/.env`` 的路径。"""
+
+    return Path.home() / HOME_ENV_DIR / ENV_FILE
+
+
+def project_env_path(repo_root: str | Path | None = None) -> Path:
+    """默认配置 ``.env`` 的路径（不保证存在）。
+
+    显式传入 ``repo_root`` 或在源码仓库中运行时返回仓库根 ``.env``；
+    以 wheel（如 ``uv tool install .``）或系统桌面包安装时回落到
+    ``~/.config/book-corpus/.env``，避免写入 venv / 只读安装目录。
+    """
+
+    if repo_root is not None:
+        return Path(repo_root) / ENV_FILE
+    if _is_source_checkout(PROJECT_ROOT):
+        return PROJECT_ROOT / ENV_FILE
+    return user_env_path()
 
 
 def candidates(repo_root: str | Path | None = None) -> list[Path]:
     """按优先级列出现场可能生效的配置文件。"""
 
-    return [
-        project_env_path(repo_root),
-        Path.cwd() / ENV_FILE,
-        Path.home() / HOME_ENV_DIR / ENV_FILE,
-    ]
+    items: list[Path] = []
+    if repo_root is not None:
+        items.append(Path(repo_root) / ENV_FILE)
+    elif _is_source_checkout(PROJECT_ROOT):
+        items.append(PROJECT_ROOT / ENV_FILE)
+    items.append(Path.cwd() / ENV_FILE)
+    items.append(user_env_path())
+    return items
 
 
 def path(explicit: str | Path | None = None, repo_root: str | Path | None = None) -> Path | None:
@@ -129,7 +153,7 @@ def writable_target(explicit: str | Path | None = None, repo_root: str | Path | 
     1. 显式传入的路径
     2. ``BOOK_CORPUS_ENV``：指了就用它，没有就建一个（测试靠这条隔离）
     3. 已经存在的那份配置（cwd / 用户目录）
-    4. 仓库根 ``.env``：兜底，init 之后新建的就是它
+    4. 源码仓内落仓库根 ``.env``；wheel / 桌面包安装态落 ``~/.config/book-corpus/.env``
     """
 
     if explicit:

@@ -218,3 +218,35 @@ def test_init_no_env_skips_writing_env(tmp_path):
     r2 = run_cli("init", ws2, "--no-env", env={"BOOK_CORPUS_ENV": str(env_path)})
     assert r2.returncode == 0, r2.stdout + r2.stderr
     assert envfile.parse(env_path.read_text(encoding="utf-8"))["BOOKS_ROOT"] == str(ws1)
+
+
+def test_installed_wheel_writes_user_config_instead_of_venv(tmp_path, monkeypatch):
+    """uv tool install / wheel / 系统包安装态下，默认 .env 落到 ~/.config/book-corpus/.env 而非 venv 目录。"""
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    fake_venv_lib = tmp_path / "uv-tools" / "book-corpus" / "lib" / "python3.11"
+    fake_venv_lib.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    _clear_env(monkeypatch, "BOOK_CORPUS_ENV", "BOOKS_ROOT")
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(envfile, "PROJECT_ROOT", fake_venv_lib)
+
+    expected = fake_home / ".config" / "book-corpus" / ".env"
+    assert envfile.project_env_path() == expected
+    assert envfile.candidates() == [work / ".env", expected]
+    assert envfile.writable_target() == expected
+
+    written = envfile.set_value("BOOKS_ROOT", str(fake_home / "书库"))
+    assert written == expected
+    assert not (fake_venv_lib / ".env").exists()
+    assert envfile.parse(expected.read_text(encoding="utf-8"))["BOOKS_ROOT"] == str(fake_home / "书库")
+
+    # 若 cwd 已有 .env，读侧与写侧仍优先认 cwd/.env，不跳过当前目录配置
+    cwd_env = work / ".env"
+    cwd_env.write_text("BOOKS_ROOT=/cwd/ws\n", encoding="utf-8")
+    assert envfile.path() == cwd_env
+    assert envfile.writable_target() == cwd_env
