@@ -1,5 +1,5 @@
 Name:           book-corpus-desktop
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Local personal book corpus, reader, and citation Q&A desktop app
 
@@ -74,5 +74,10 @@ find %{buildroot}%{_prefix}/lib/book-corpus -type f \( -name '*.pyc' -o -name '*
 %{_prefix}/lib/book-corpus/
 
 %changelog
+* Thu Dec 31 2026 book-corpus contributors - 0.3.0-1
+- Redesign desktop ops console into Drop-and-Read pipeline and unified exception inbox
+- Promote mobile sync to top-level sidebar tab (Ctrl+6)
+- Add free local PDF pre-probe and pipeline/staged backend APIs
+
 * Thu Dec 24 2026 book-corpus contributors - 0.2.0-1
 - Initial native Qt 6 / QML Linux desktop package for Fedora
