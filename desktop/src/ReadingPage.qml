@@ -2174,7 +2174,10 @@ Item {
 
                                     ColumnLayout {
                                         id: blocksCol
-                                        width: Math.min(parent.width - 52, backend.readerMeasure)
+                                        readonly property int actionGutter: (root.zhMode === "zh"
+                                                                             && readingModel.zhHansStatus !== "none")
+                                                                            ? 58 : 30
+                                        width: Math.min(Math.max(240, parent.width - 56), backend.readerMeasure + actionGutter)
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.top: parent.top
                                         anchors.topMargin: 18
@@ -2218,7 +2221,7 @@ Item {
                                                     visible: blkItem.isFlashed || blkItem.isSelected || blkItem.isActiveFnDef
                                                     anchors.fill: parent
                                                     anchors.leftMargin: -10
-                                                    anchors.rightMargin: -10
+                                                    anchors.rightMargin: -6
                                                     anchors.topMargin: -4
                                                     anchors.bottomMargin: -2
                                                     radius: 10
@@ -2230,7 +2233,7 @@ Item {
                                                                           (blkItem.isFlashed || blkItem.isActiveFnDef) ? 0.45 : 0.22)
                                                 }
 
-                                                // Subtle paragraph-end 原 peek toggle button (zh mode only)
+                                                // Subtle paragraph-end 原 peek toggle button (zh mode only, inside dedicated right gutter)
                                                 Rectangle {
                                                     id: origPeekBtn
                                                     readonly property bool expanded: root.isOrigExpanded(blkItem.blkId)
@@ -2243,7 +2246,7 @@ Item {
                                                     height: 22
                                                     radius: 11
                                                     z: 5
-                                                    opacity: (expanded || blkHover.hovered || origPeekMa.containsMouse) ? 1.0 : 0.42
+                                                    opacity: (expanded || blkHover.hovered || origPeekMa.containsMouse) ? 1.0 : 0.32
                                                     color: (expanded || origPeekMa.containsMouse)
                                                            ? Qt.rgba(root.paperAccent.r, root.paperAccent.g, root.paperAccent.b, 0.16)
                                                            : root.paperBg
@@ -2271,14 +2274,14 @@ Item {
                                                     }
                                                 }
 
-                                                // Subtle paragraph-end ✦ trigger button
+                                                // Subtle paragraph-end ✦ trigger button (inside dedicated right gutter, clear of scrollbar)
                                                 Rectangle {
                                                     id: trigBtn
                                                     visible: blkItem.bk !== "image" && blkItem.btext.length > 0
                                                              && (blkHover.hovered || blkItem.isSelected || trigMa.containsMouse)
                                                     anchors.top: parent.top
                                                     anchors.right: parent.right
-                                                    anchors.rightMargin: -28
+                                                    anchors.rightMargin: 2
                                                     anchors.topMargin: 4
                                                     width: 22
                                                     height: 22
@@ -2312,6 +2315,7 @@ Item {
                                                     id: blkCol
                                                     anchors.left: parent.left
                                                     anchors.right: parent.right
+                                                    anchors.rightMargin: blocksCol.actionGutter
                                                     anchors.top: parent.top
                                                     anchors.topMargin: 2
                                                     spacing: 4
