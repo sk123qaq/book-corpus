@@ -17,30 +17,6 @@ bool isVisibleAndEnabled(const QQuickItem *item) {
     return item && item->isVisible() && item->opacity() > 0.0;
 }
 
-// Find deepest visible item at scenePos respecting z-order & stacking order.
-QQuickItem *deepestItemAt(QQuickItem *item, const QPointF &scenePos) {
-    if (!isVisibleAndEnabled(item))
-        return nullptr;
-
-    const QPointF localPos = item->mapFromScene(scenePos);
-    const bool inside = item->contains(localPos);
-    if (!inside && item->clip())
-        return nullptr;
-
-    QList<QQuickItem *> children = item->childItems();
-    if (!children.isEmpty()) {
-        std::stable_sort(children.begin(), children.end(), [](const QQuickItem *a, const QQuickItem *b) {
-            return a->z() < b->z();
-        });
-        for (int i = children.size() - 1; i >= 0; --i) {
-            if (QQuickItem *hit = deepestItemAt(children.at(i), scenePos))
-                return hit;
-        }
-    }
-
-    return inside ? item : nullptr;
-}
-
 bool flickableBounds(const QQuickItem *flickable, bool horizontal, qreal &minPos, qreal &maxPos, qreal &curPos) {
     if (!flickable || !flickable->inherits("QQuickFlickable"))
         return false;
@@ -58,9 +34,59 @@ bool flickableBounds(const QQuickItem *flickable, bool horizontal, qreal &minPos
     return true;
 }
 
+struct HitResult {
+    QQuickItem *movable = nullptr;
+    QQuickItem *fallback = nullptr;
+    bool hitWebEngine = false;
+};
+
+// Traverse the visible scene tree front-to-back (highest z first) looking
+// specifically for scrollable Flickables or WebEngineViews under scenePos.
+// This naturally sees through full-window transparent layers like ApplicationWindow's
+// QQuickOverlay while still prioritizing open Popups/Dialogs inside QQuickOverlay.
+void hitTestScrollTarget(QQuickItem *item, const QPointF &scenePos,
+                         bool horizontal, qreal delta, HitResult &out) {
+    if (!isVisibleAndEnabled(item) || out.movable || out.hitWebEngine)
+        return;
+
+    const QPointF localPos = item->mapFromScene(scenePos);
+    const bool inside = item->contains(localPos);
+    if (!inside && item->clip())
+        return;
+
+    if (inside && item->inherits("QQuickWebEngineView")) {
+        out.hitWebEngine = true;
+        return;
+    }
+
+    QList<QQuickItem *> children = item->childItems();
+    if (!children.isEmpty()) {
+        std::stable_sort(children.begin(), children.end(), [](const QQuickItem *a, const QQuickItem *b) {
+            return a->z() < b->z();
+        });
+        for (int i = children.size() - 1; i >= 0; --i) {
+            hitTestScrollTarget(children.at(i), scenePos, horizontal, delta, out);
+            if (out.movable || out.hitWebEngine)
+                return;
+        }
+    }
+
+    if (!inside)
+        return;
+
+    qreal minP = 0.0, maxP = 0.0, curP = 0.0;
+    if (flickableBounds(item, horizontal, minP, maxP, curP)) {
+        if (!out.fallback)
+            out.fallback = item;
+        const bool canMove = (delta > 0.0 && curP < maxP - 0.5) || (delta < 0.0 && curP > minP + 0.5);
+        if (canMove)
+            out.movable = item;
+    }
+}
+
 qreal streakMultiplier(int streak) {
     // Progressive wheel acceleration on rapid consecutive ticks (Chromium/Electron feel).
-    static constexpr qreal kTable[] = {1.0, 1.35, 1.75, 2.25, 2.6, 2.8};
+    static constexpr qreal kTable[] = {1.0, 1.35, 1.75, 2.2, 2.6, 3.0};
     const int idx = std::clamp(streak, 0, static_cast<int>(std::size(kTable)) - 1);
     return kTable[idx];
 }
@@ -83,24 +109,11 @@ WheelSpeedFilter::~WheelSpeedFilter() {
 
 QQuickItem *WheelSpeedFilter::findScrollableFlickable(QQuickItem *root, const QPointF &scenePos,
                                                       bool horizontal, qreal delta) const {
-    QQuickItem *cur = deepestItemAt(root, scenePos);
-    QQuickItem *fallback = nullptr;
-    while (cur) {
-        // Embedded Chromium WebEngine already implements native Electron/Chromium smooth scroll.
-        if (cur->inherits("QQuickWebEngineView"))
-            return nullptr;
-
-        qreal minP = 0.0, maxP = 0.0, curP = 0.0;
-        if (flickableBounds(cur, horizontal, minP, maxP, curP)) {
-            if (!fallback)
-                fallback = cur;
-            const bool canMove = (delta > 0.0 && curP < maxP - 0.5) || (delta < 0.0 && curP > minP + 0.5);
-            if (canMove)
-                return cur;
-        }
-        cur = cur->parentItem();
-    }
-    return fallback;
+    HitResult res;
+    hitTestScrollTarget(root, scenePos, horizontal, delta, res);
+    if (res.hitWebEngine)
+        return nullptr;
+    return res.movable ? res.movable : res.fallback;
 }
 
 void WheelSpeedFilter::stopAnim(QQuickItem *flickable, bool horizontal) {
@@ -192,7 +205,7 @@ void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qre
 
     ScrollAnim &st = it.value();
     const int dir = baseDelta >= 0.0 ? 1 : -1;
-    const bool rapidSameDir = st.lastWheelTimer.isValid() && st.lastWheelTimer.elapsed() <= 165 && st.lastDir == dir;
+    const bool rapidSameDir = st.lastWheelTimer.isValid() && st.lastWheelTimer.elapsed() <= 220 && st.lastDir == dir;
     if (rapidSameDir)
         st.streak = std::min(st.streak + 1, 5);
     else
@@ -223,8 +236,7 @@ void WheelSpeedFilter::animateScroll(QQuickItem *flickable, bool horizontal, qre
     st.anim->stop();
     st.anim->setStartValue(curP);
     st.anim->setEndValue(nextTarget);
-    // Slightly extend duration when cruising fast so long jumps stay silky instead of jarring.
-    const int dur = st.streak >= 2 ? std::min(m_durationMs + 40, 260) : m_durationMs;
+    const int dur = st.streak >= 2 ? std::min(m_durationMs + 35, 240) : m_durationMs;
     st.anim->setDuration(dur);
     st.anim->start();
 }

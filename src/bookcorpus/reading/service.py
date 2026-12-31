@@ -47,6 +47,29 @@ DEFAULT_TOOLBAR = ("explain", "translate", "diagram", "critique", "ask")
 WORDS_PER_MINUTE = 480
 
 
+def _opencc_zh_needs_fn_refresh(raw_blocks, zh_doc):
+    """若原文新识别出脚注引用或预览而旧 OpenCC 缓存缺少对齐偏移，则触发秒级自愈重转。"""
+    zh_blocks = zh_doc.get("blocks") if isinstance(zh_doc, dict) else None
+    if not isinstance(zh_blocks, dict):
+        return False
+    for blk in raw_blocks or ():
+        bid = blk.get("id")
+        if not bid:
+            continue
+        entry = zh_blocks.get(bid)
+        if not isinstance(entry, dict) or entry.get("status", "ok") != "ok":
+            continue
+        refs = blk.get("fn_refs") or []
+        if refs:
+            offs = entry.get("fn_offsets")
+            if not isinstance(offs, list) or len(offs) != len(refs):
+                return True
+            prevs = entry.get("fn_previews") if isinstance(entry.get("fn_previews"), list) else []
+            if any(ref.get("preview") for ref in refs) and len(prevs) != len(refs):
+                return True
+    return False
+
+
 def _now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
 
@@ -672,6 +695,14 @@ class ReadingService:
         opencc_ok = zh_hans.opencc_available()
         comp_doc = self.store.companion(uid, n, source_sha=source_sha)
         zh_ready = bool(isinstance(zh_doc, dict) and zh_doc.get("status") == "ready" and not zh_doc.get("stale"))
+        if zh_ready and zh_doc.get("method") == "opencc" and opencc_ok and _opencc_zh_needs_fn_refresh(blocks, zh_doc):
+            zh_doc = zh_hans.convert_chapter_opencc(
+                book,
+                chapter,
+                blocks,
+                source_sha=source_sha,
+            )
+            self.store.save_zh_hans(uid, n, zh_doc)
         companion_needs_refresh = bool(
             zh_ready and isinstance(comp_doc, dict) and comp_doc.get("source_text_mode") != "zh_hans"
         )

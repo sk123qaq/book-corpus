@@ -2687,11 +2687,20 @@ private slots:
             QMetaObject::invokeMethod(estDlg, "close");
             QCoreApplication::processEvents();
         }
-        // Verify switching chapters resets readerFlickable scroll position to top (0)
+        // Verify same-book progress updates do NOT jump scroll back to top,
+        // while switching chapters DOES reset readerFlickable scroll position to top (0).
         if (QObject *rf = win->findChild<QObject *>(QStringLiteral("readerFlickable"))) {
             rf->setProperty("contentY", 260.0);
             QCoreApplication::processEvents();
             QVERIFY(rf->property("contentY").toDouble() > 0.0);
+
+            // Simulate debounced progress sync emitting bookChanged() on the same book
+            readingModel.recordChapterProgress(QStringLiteral("B0001"), 1, QStringLiteral("P1"));
+            QCoreApplication::processEvents();
+            QTest::qWait(80);
+            QVERIFY2(rf->property("contentY").toDouble() >= 250.0,
+                     "Same-book progress update must not reset scroll position to top");
+
             readingModel.selectChapter(2);
             QTRY_VERIFY_WITH_TIMEOUT(readingModel.selectedChapterNum() == 2 && readingModel.chapterBlocks().size() == 3, 2000);
             QCoreApplication::processEvents();
@@ -3007,9 +3016,12 @@ private slots:
     void wheelSpeedFilterAcceleratesScrollEvents() {
         QQmlEngine engine;
         QQmlComponent comp(&engine);
+        // Use ApplicationWindow (which attaches a full-window QQuickOverlay at z=1000001)
+        // to verify WheelSpeedFilter sees through transparent overlays to the Flickable underneath.
         comp.setData(
             "import QtQuick\n"
-            "Window {\n"
+            "import QtQuick.Controls\n"
+            "ApplicationWindow {\n"
             "  width: 400; height: 300; visible: true\n"
             "  Flickable {\n"
             "    id: fl; objectName: 'fl'; anchors.fill: parent\n"

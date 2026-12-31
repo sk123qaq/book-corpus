@@ -1,6 +1,6 @@
 # Maintainer: book-corpus contributors
 pkgname=book-corpus-desktop
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc='本地电子书库、伴读与原文引证问答原生桌面应用（Qt 6 / QML）'
 arch=('x86_64' 'aarch64')
@@ -41,7 +41,7 @@ source=("${pkgname}-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
 # 本地从仓库根打包：
-#   git archive --format=tar.gz --prefix=book-corpus-desktop-0.4.0/ -o packaging/arch/book-corpus-desktop-0.4.0.tar.gz HEAD
+#   git archive --format=tar.gz --prefix=book-corpus-desktop-0.4.1/ -o packaging/arch/book-corpus-desktop-0.4.1.tar.gz HEAD
 #   cd packaging/arch && makepkg -si
 
 build() {

@@ -1,5 +1,5 @@
 Name:           book-corpus-desktop
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Local personal book corpus, reader, and citation Q&A desktop app
 
@@ -75,6 +75,11 @@ find %{buildroot}%{_prefix}/lib/book-corpus -type f \( -name '*.pyc' -o -name '*
 %{_prefix}/lib/book-corpus/
 
 %changelog
+* Thu Dec 31 2026 book-corpus contributors - 0.4.1-1
+- Fix WheelSpeedFilter hit-testing through ApplicationWindow's QQuickOverlay so Chromium-style smooth scrolling applies across all pages
+- Fix same-book reading progress updates resetting chapter scroll position back to top
+- Detect cross-chapter continuous bare sequential footnotes and match cumulative reference-list endnotes with auto-healing OpenCC cache
+
 * Thu Dec 31 2026 book-corpus contributors - 0.4.0-1
 - Bring desktop Reading page to full parity with web workbench plus multi-block drag selection
 - Add bare sequential footnote detection, reference-list endnotes, and hover/popup previews
