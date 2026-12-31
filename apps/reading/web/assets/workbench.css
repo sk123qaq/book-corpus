@@ -233,6 +233,40 @@ body.chapter-desk .folio-grid.hide-spine .left-spine {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.spine-book-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.spine-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition-property: background-color, color, border-color;
+  transition-duration: 130ms;
+  transition-timing-function: var(--ease-out);
+}
+.spine-status-btn:hover {
+  border-color: var(--ink-3);
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+.spine-status-btn.is-finished {
+  background: var(--pine-soft);
+  color: var(--pine);
+  border-color: color-mix(in srgb, var(--pine) 35%, transparent);
+  font-weight: 600;
+}
+.spine-status-btn:disabled { opacity: 0.55; cursor: wait; }
 
 .spine-tabs.wb-toolbar {
   display: grid;
@@ -509,6 +543,8 @@ body.chapter-desk .folio-grid.hide-spine .left-spine {
 .toc-dot { width: 5px; height: 5px; border-radius: 50%; display: block; }
 .toc-dot.map { background: var(--pine); }
 .toc-dot.pin { background: var(--cinnabar); }
+.toc-dot.read { background: color-mix(in srgb, var(--pine) 68%, var(--line)); }
+.toc-item.is-read:not(.active) .toc-n { color: var(--pine); }
 .toc-fold-group { margin-top: 6px; border-top: 1px dashed var(--line); padding-top: 4px; }
 .toc-fold-summary {
   padding: 6px 8px; cursor: pointer; font-size: 11.5px; color: var(--ink-3);
@@ -1014,6 +1050,36 @@ details.pin-card.pin-note:not([open])::details-content { block-size: 0; }
   border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
 }
 .chapter-pager:empty { display: none; }
+.ch-finish-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  margin-bottom: 22px;
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-surface);
+  border-left: 3px solid var(--cinnabar);
+}
+.ch-finish-card.is-finished {
+  background: color-mix(in srgb, var(--pine-soft) 55%, var(--surface));
+  border-left-color: var(--pine);
+}
+.ch-finish-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ch-finish-title {
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.ch-finish-card.is-finished .ch-finish-title { color: var(--pine); }
+.ch-finish-sub {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
 .ch-pager-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);

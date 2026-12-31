@@ -59,17 +59,23 @@
       <div class="hint">点击书脊翻开；高度按章数排，厚度按字数。</div>
       <div class="shelf-mobile-hint">← 左右滑动，还有书 →</div>
     </div>
-    <div class="view-toggle" role="group" aria-label="书墙视图">
-      <button type="button" aria-pressed="true">书墙</button>
-      <button type="button" aria-pressed="false">目录</button>
+    <div class="shelf-head-controls">
+      <div class="shelf-status-filters" id="shelf-status-filters" role="group" aria-label="按阅读状态筛选书墙"></div>
+      <div class="view-toggle" role="group" aria-label="书墙视图">
+        <button type="button" aria-pressed="true">书墙</button>
+        <button type="button" aria-pressed="false">目录</button>
+      </div>
     </div>
   </div>
 
   <div class="shelf-wrap" id="shelf-wrap">
     <div class="shelf" id="shelf" aria-label="可读的书"></div>
     <div class="shelf-inspector" id="shelf-inspector" hidden>
-      <span id="shelf-inspector-text"></span>
-      <a class="btn btn-surface btn-sm" id="shelf-inspector-link" href="#">翻开书页 →</a>
+      <span class="shelf-inspector-main" id="shelf-inspector-text"></span>
+      <span class="shelf-inspector-actions">
+        <button type="button" class="btn btn-ghost btn-sm btn-status" id="shelf-inspector-status" hidden>标为已读</button>
+        <a class="btn btn-surface btn-sm" id="shelf-inspector-link" href="#">翻开书页 →</a>
+      </span>
     </div>
     <div class="shelf-foot" id="shelf-foot"></div>
   </div>
@@ -98,41 +104,44 @@
 <script src="/assets/common.js"></script>
 <script src="/assets/theme.js"></script>
 <script>
+let shelfBooks = [];
+let shelfStats = {};
+let shelfTotals = { total: 0, readable_count: 0 };
+let shelfRecent = [];
+let shelfFilter = 'all';
+let catalogFilter = 'all';
+let currentInspectorUid = '';
+let directoryDrawn = false;
+let tableDrawn = false;
+let inspectorBusy = false;
+
 RD.ready(async () => {
   RD.night();
   const shelfMount = RD.mount('shelf');
   try {
     const shelf = await RD.api('/api/shelf');
-    const books = shelf.books || [];
-    const stats = shelf.stats || {};
+    shelfBooks = shelf.books || [];
+    shelfStats = shelf.stats || {};
+    shelfRecent = shelf.recent || [];
     // 总数与可读都走快照（服务端已从 snapshot 取）；books 数组只含能解析的书，坏 book.json 时比快照小一。
-    const totals = { total: shelf.total || books.length, readable_count: stats.readable || books.length };
-    RD.mount('eyebrow').textContent = '私人书库 · ' + RD.fmt(totals.total) + ' 本';
-    const builtAt = stats.built_at ? '统计于 ' + RD.esc(stats.built_at) : '';
-    RD.mount('hero-meta').innerHTML =
-      '<span title="有可读正文的书：md 目录存在且至少 1 章"><b>' + RD.fmt(stats.readable) + '</b>本可读正文</span>' +
-      '<span title="md 文件：拆章后的 Markdown 文件数，未合并标题页"><b>' + RD.fmt(stats.chapters) + '</b>章原文</span>' +
-      '<span title="非空白正文字数，每个 md 文件恰计一次"><b>' + RD.wan(stats.chars) + '</b>万字</span>' +
-      '<span><b>' + RD.fmt(stats.notes || 0) + '</b>条旁批 · ' + RD.fmt(stats.maps || 0) + ' 导图</span>' +
-      (builtAt ? '<span class="built-at" title="与本页数字同一份快照（8765 / 8770 同源）">' + builtAt + '</span>' : '');
-
-    renderShelf(books, shelf.recent || []);
+    shelfTotals = { total: shelf.total || shelfBooks.length, readable_count: shelfStats.readable || shelfBooks.length };
+    RD.mount('eyebrow').textContent = '私人书库 · ' + RD.fmt(shelfTotals.total) + ' 本';
+    renderHeroMeta();
+    renderRecent();
+    renderShelfStatusFilters();
+    renderShelfWall();
 
     RD.mount('shelf-foot').innerHTML =
-      '<span>' + RD.fmt(totals.readable_count) + ' 本有正文 · 共 ' + RD.fmt(stats.chapters) + ' 章 · 约 ' +
-      RD.wan(stats.chars) + ' 万字</span><a href="/catalog">全部书目 ' + RD.fmt(totals.total) + ' 本 →</a>';
+      '<span>' + RD.fmt(shelfTotals.readable_count) + ' 本有正文 · 共 ' + RD.fmt(shelfStats.chapters) + ' 章 · 约 ' +
+      RD.wan(shelfStats.chars) + ' 万字</span><a href="/catalog">全部书目 ' + RD.fmt(shelfTotals.total) + ' 本 →</a>';
 
-    let directoryDrawn = false;
     const drawDirectory = () => {
-      if (directoryDrawn) return;
       directoryDrawn = true;
-      renderDirectory(books);
+      renderDirectory(filteredShelfBooks());
     };
-    let tableDrawn = false;
     const drawTable = () => {
-      if (tableDrawn) return;
       tableDrawn = true;
-      renderCatalog(books, totals, 'all');
+      renderCatalog(shelfBooks, shelfTotals, catalogFilter);
     };
     if ('requestIdleCallback' in window) requestIdleCallback(drawTable, { timeout: 800 });
     else setTimeout(drawTable, 0);
@@ -145,20 +154,148 @@ RD.ready(async () => {
       if (i === 1) drawDirectory();
     }));
 
-    const subjects = [...new Set(books.flatMap((b) => b.subjects || []))];
-    renderFilters(['全部', '有正文', '有笔记', ...subjects]);
+    RD.mount('shelf-status-filters').addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-shelf-filter]');
+      if (!btn) return;
+      shelfFilter = btn.dataset.shelfFilter || 'all';
+      renderShelfStatusFilters();
+      renderShelfWall();
+      if (directoryDrawn || !RD.mount('directory').hidden) {
+        renderDirectory(filteredShelfBooks());
+      }
+    });
+
+    const inspectorBtn = RD.mount('shelf-inspector-status');
+    if (inspectorBtn) {
+      inspectorBtn.addEventListener('click', () => toggleInspectorStatus());
+    }
+
+    const byUid = () => new Map(shelfBooks.map((b) => [b.uid, b]));
+    shelfMount.addEventListener('mouseover', (e) => {
+      const sp = e.target.closest('.spine');
+      if (sp) {
+        const b = byUid().get(sp.dataset.uid);
+        if (b) updateInspector(b);
+      }
+    });
+    shelfMount.addEventListener('focusin', (e) => {
+      const sp = e.target.closest('.spine');
+      if (sp) {
+        const b = byUid().get(sp.dataset.uid);
+        if (b) updateInspector(b);
+      }
+    });
+
+    const subjects = [...new Set(shelfBooks.flatMap((b) => b.subjects || []))];
+    renderFilters(['全部', '在读', '已读', '有正文', '有笔记', ...subjects]);
     RD.mount('filters').addEventListener('click', (event) => {
       const btn = event.target.closest('button');
       if (!btn) return;
       document.querySelectorAll('#filters button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
       btn.setAttribute('aria-pressed', 'true');
       tableDrawn = true;
-      renderCatalog(books, totals, btn.dataset.filter || 'all');
+      catalogFilter = btn.dataset.filter || 'all';
+      renderCatalog(shelfBooks, shelfTotals, catalogFilter);
     });
   } catch (err) {
     RD.fail(shelfMount, err.message);
   }
 });
+
+function formatMonthDay(iso) {
+  const s = String(iso || '').trim();
+  return s.length >= 10 ? s.slice(5, 10) : '';
+}
+
+function readingStatusBadge(book, showDate) {
+  const st = book.reading_status || 'unread';
+  if (st === 'finished') {
+    const md = showDate ? formatMonthDay(book.finished_at) : '';
+    return '<span class="badge finished">已读完' + (md ? ' · ' + RD.esc(md) : '') + '</span>';
+  }
+  if (st === 'reading') {
+    const readCnt = Number(book.read_chapters_count || 0);
+    const totalCh = Number(book.chapters || 0);
+    const label = totalCh > 0 ? ('在读 ' + RD.fmt(readCnt) + '/' + RD.fmt(totalCh)) : '在读';
+    return '<span class="badge reading">' + label + '</span>';
+  }
+  return '';
+}
+
+function spineStatusTag(book) {
+  const st = book.reading_status || 'unread';
+  if (st === 'finished') return '<span class="spine-status-tag is-finished" aria-label="已读完" title="已读完">✓</span>';
+  if (st === 'reading') return '<span class="spine-status-tag is-reading" aria-label="在读" title="在读">读</span>';
+  return '';
+}
+
+function recomputeReadingStats() {
+  shelfStats.reading_books = shelfBooks.filter((b) => b.reading_status === 'reading').length;
+  shelfStats.finished_books = shelfBooks.filter((b) => b.reading_status === 'finished').length;
+}
+
+function renderHeroMeta() {
+  const builtAt = shelfStats.built_at ? '统计于 ' + RD.esc(shelfStats.built_at) : '';
+  const readingCount = Number(shelfStats.reading_books || 0);
+  const finishedCount = Number(shelfStats.finished_books || 0);
+  const readingStat = (readingCount || finishedCount)
+    ? '<span title="当前阅读状态统计"><b>' + RD.fmt(readingCount) + '</b>本在读 · ' + RD.fmt(finishedCount) + ' 本已读</span>'
+    : '';
+  RD.mount('hero-meta').innerHTML =
+    '<span title="有可读正文的书：md 目录存在且至少 1 章"><b>' + RD.fmt(shelfStats.readable) + '</b>本可读正文</span>' +
+    '<span title="md 文件：拆章后的 Markdown 文件数，未合并标题页"><b>' + RD.fmt(shelfStats.chapters) + '</b>章原文</span>' +
+    '<span title="非空白正文字数，每个 md 文件恰计一次"><b>' + RD.wan(shelfStats.chars) + '</b>万字</span>' +
+    '<span><b>' + RD.fmt(shelfStats.notes || 0) + '</b>条旁批 · ' + RD.fmt(shelfStats.maps || 0) + ' 导图</span>' +
+    readingStat +
+    (builtAt ? '<span class="built-at" title="与本页数字同一份快照（8765 / 8770 同源）">' + builtAt + '</span>' : '');
+}
+
+function sortByReadingTime(rows, mode) {
+  return rows.slice().sort((a, b) => {
+    const ka = mode === 'finished' ? String(a.finished_at || a.last_read_at || '') : String(a.last_read_at || '');
+    const kb = mode === 'finished' ? String(b.finished_at || b.last_read_at || '') : String(b.last_read_at || '');
+    if (kb !== ka) return kb.localeCompare(ka);
+    return String(a.uid || '').localeCompare(String(b.uid || ''));
+  });
+}
+
+function filteredShelfBooks() {
+  if (shelfFilter === 'reading') {
+    return sortByReadingTime(shelfBooks.filter((b) => b.reading_status === 'reading'), 'reading');
+  }
+  if (shelfFilter === 'finished') {
+    return sortByReadingTime(shelfBooks.filter((b) => b.reading_status === 'finished'), 'finished');
+  }
+  if (shelfFilter === 'packs') {
+    return shelfBooks.filter((b) => b.packs > 0);
+  }
+  return shelfBooks;
+}
+
+function shelfEmptyText() {
+  if (shelfFilter === 'reading') return '还没有在读的书，翻开任一章节即自动记入在读。';
+  if (shelfFilter === 'finished') return '还没有标为已读的书。';
+  if (shelfFilter === 'packs') return '还没有生成伴读笔记或导图的书。';
+  return '当前筛选下没有书。';
+}
+
+function renderShelfStatusFilters() {
+  const mount = RD.mount('shelf-status-filters');
+  if (!mount) return;
+  const readingCount = shelfBooks.filter((b) => b.reading_status === 'reading').length;
+  const finishedCount = shelfBooks.filter((b) => b.reading_status === 'finished').length;
+  const packCount = shelfBooks.filter((b) => b.packs > 0).length;
+  const items = [
+    { key: 'all', label: '全部' },
+    { key: 'reading', label: '在读 (' + RD.fmt(readingCount) + ')' },
+    { key: 'finished', label: '已读 (' + RD.fmt(finishedCount) + ')' },
+    { key: 'packs', label: '有伴读 (' + RD.fmt(packCount) + ')' },
+  ];
+  mount.innerHTML = items.map((item) =>
+    '<button type="button" data-shelf-filter="' + item.key + '" aria-pressed="' + (shelfFilter === item.key) + '">' +
+    RD.esc(item.label) + '</button>'
+  ).join('');
+}
 
 function spineHeight(book) {
   return Math.max(176, Math.min(232, 168 + Number(book.chapters || 0) * 1.4));
@@ -187,29 +324,106 @@ function updateInspector(book) {
   const box = RD.mount('shelf-inspector');
   const txt = RD.mount('shelf-inspector-text');
   const link = RD.mount('shelf-inspector-link');
+  const btn = RD.mount('shelf-inspector-status');
   if (!box || !txt || !link || !book) return;
+  currentInspectorUid = book.uid;
   box.hidden = false;
   const label = book.zh_title || book.title;
-  txt.innerHTML = '<strong>' + RD.esc(label) + '</strong>' + zhSummaryBadge(book.zh_hans_summary) +
-    ' · ' + RD.esc(book.author_display) +
-    ' · ' + RD.fmt(book.chapters) + ' 章 · ' + RD.wan(book.chars) + ' 万字';
+  const isFinished = book.reading_status === 'finished';
+  txt.innerHTML = '<strong>' + RD.esc(label) + '</strong>' +
+    readingStatusBadge(book, true) +
+    zhSummaryBadge(book.zh_hans_summary) +
+    '<span> · ' + RD.esc(book.author_display) +
+    ' · ' + RD.fmt(book.chapters) + ' 章 · ' + RD.wan(book.chars) + ' 万字</span>';
   link.href = RD.bookHref(book.uid);
+  if (btn) {
+    btn.hidden = false;
+    btn.disabled = inspectorBusy;
+    btn.classList.toggle('is-finished', isFinished);
+    btn.textContent = isFinished ? '已读 ✓' : '标为已读';
+    btn.title = isFinished ? '点击改回在读' : '将这本书标为已读完';
+  }
 }
 
-function renderShelf(books, recent) {
+async function toggleInspectorStatus() {
+  if (inspectorBusy || !currentInspectorUid) return;
+  const book = shelfBooks.find((b) => b.uid === currentInspectorUid);
+  if (!book) return;
+  const isFinished = book.reading_status === 'finished';
+  const nextStatus = isFinished ? 'reading' : 'finished';
+  const payload = { action: 'status', status: nextStatus };
+  if (nextStatus === 'finished') {
+    payload.chapter = Number(book.last_chapter || book.chapters || 1);
+  }
+  inspectorBusy = true;
+  const btn = RD.mount('shelf-inspector-status');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await RD.api('/api/reading-progress/' + encodeURIComponent(book.uid), {
+      method: 'POST',
+      body: payload,
+    });
+    const prog = (res && res.progress) || {};
+    book.reading_status = prog.status || nextStatus;
+    book.last_chapter = Number(prog.last_chapter || book.last_chapter || 0);
+    book.last_block_id = String(prog.last_block_id || '');
+    book.read_chapters_count = Array.isArray(prog.read_chapters) ? prog.read_chapters.length : Number(book.read_chapters_count || 0);
+    book.last_read_at = String(prog.last_read_at || '');
+    book.finished_at = String(prog.finished_at || '');
+    recomputeReadingStats();
+    renderHeroMeta();
+    renderShelfStatusFilters();
+    renderShelfWall();
+    if (directoryDrawn || !RD.mount('directory').hidden) {
+      renderDirectory(filteredShelfBooks());
+    }
+    if (tableDrawn) {
+      renderCatalog(shelfBooks, shelfTotals, catalogFilter);
+    }
+    RD.toast(nextStatus === 'finished' ? '已标为已读完' : '已改回在读');
+    // Quietly refresh recent reading list from server
+    RD.api('/api/shelf').then((fresh) => {
+      shelfRecent = (fresh && fresh.recent) || [];
+      if (fresh && fresh.stats) {
+        shelfStats.reading_books = fresh.stats.reading_books;
+        shelfStats.finished_books = fresh.stats.finished_books;
+        shelfStats.read_chapters_total = fresh.stats.read_chapters_total;
+      }
+      renderHeroMeta();
+      renderRecent();
+    }).catch(() => {});
+  } catch (err) {
+    RD.toast((err && err.message) || '更新阅读状态失败', true);
+  } finally {
+    inspectorBusy = false;
+    const freshBook = shelfBooks.find((b) => b.uid === currentInspectorUid);
+    if (freshBook) updateInspector(freshBook);
+  }
+}
+
+function renderRecent() {
   const recentSec = RD.mount('recent-sec');
   const recentGrid = RD.mount('recent-grid');
-  if (recentSec && recentGrid) {
-    if (recent.length) {
-      recentSec.hidden = false;
-      recentGrid.innerHTML = recent.slice(0, 3).map(readingCard).join('');
-    } else {
-      recentSec.hidden = true;
-    }
+  if (!recentSec || !recentGrid) return;
+  if (shelfRecent.length) {
+    recentSec.hidden = false;
+    recentGrid.innerHTML = shelfRecent.slice(0, 6).map(readingCard).join('');
+  } else {
+    recentSec.hidden = true;
   }
+}
 
+function renderShelfWall() {
+  const rows = filteredShelfBooks();
   const mount = RD.mount('shelf');
-  mount.innerHTML = books.map((book) => {
+  const box = RD.mount('shelf-inspector');
+  if (!rows.length) {
+    mount.innerHTML = '<div class="shelf-empty">' + RD.esc(shelfEmptyText()) + '</div>';
+    if (box) box.hidden = true;
+    currentInspectorUid = '';
+    return;
+  }
+  mount.innerHTML = rows.map((book) => {
     const dots = [0, 1, 2, 3].map((i) => '<i class="' + (book.packs > 0 && i < Math.min(4, book.packs) ? 'on' : '') + '"></i>').join('');
     const displayTitle = book.zh_title || book.title_short || book.title;
     return '<a class="spine" href="' + RD.bookHref(book.uid) + '" data-uid="' + RD.esc(book.uid) +
@@ -218,34 +432,46 @@ function renderShelf(books, recent) {
       'aria-label="' + RD.esc(displayTitle) + '，' + RD.esc(book.author_display) + '，' + RD.fmt(book.chapters) + ' 章">' +
       '<span class="n">' + String(book.chapters).padStart(2, '0') + '章</span>' +
       spineZhTag(book.zh_hans_summary) +
+      spineStatusTag(book) +
       '<span class="t">' + RD.esc(displayTitle) + '</span>' +
       '<span class="a">' + RD.esc(book.author_display) + '</span>' +
       '<span class="edge" aria-hidden="true">' + dots + '</span></a>';
   }).join('');
 
-  if (books.length) updateInspector(books[0]);
-  const byUid = new Map(books.map((b) => [b.uid, b]));
-  mount.addEventListener('mouseover', (e) => {
-    const sp = e.target.closest('.spine');
-    if (sp && byUid.has(sp.dataset.uid)) updateInspector(byUid.get(sp.dataset.uid));
-  });
-  mount.addEventListener('focusin', (e) => {
-    const sp = e.target.closest('.spine');
-    if (sp && byUid.has(sp.dataset.uid)) updateInspector(byUid.get(sp.dataset.uid));
-  });
+  const keep = rows.find((b) => b.uid === currentInspectorUid) || rows[0];
+  if (keep) updateInspector(keep);
 }
 
 function readingCard(item) {
-  return '<a class="reading-card" href="' + RD.chapterHref(item.uid, item.n) + '">' +
-    '<span class="rc-eyebrow">近期阅读 · ' + RD.esc(item.uid) + ' · 第 ' + String(item.n).replace(/^0/, '') + ' 章</span>' +
-    '<span class="rc-book">' + RD.esc(item.title) + '</span>' +
-    '<span class="rc-foot"><span>' + RD.esc(item.action || '打开正文') + '</span><span>直接续读 →</span></span></a>';
+  const nNum = Math.max(1, parseInt(item.n, 10) || 1);
+  const totalCh = Number(item.chapters || 0);
+  const isFallback = item.action === '开始阅读' || !item.updated_at;
+  const eyebrow = isFallback
+    ? ('开始阅读 · 第 ' + nNum + ' 章')
+    : ('在读 · 第 ' + nNum + (totalCh > 0 ? '/' + totalCh : '') + ' 章');
+  const bookTitle = item.zh_title || item.book_title || item.uid;
+  const pct = totalCh > 0 ? Math.min(100, Math.max(4, Math.round((nNum / totalCh) * 100))) : 4;
+  const readCnt = Number(item.read_chapters_count || 0);
+  return '<a class="reading-card" href="' + RD.chapterHref(item.uid, item.n, item.last_block_id || '') + '">' +
+    '<span class="rc-eyebrow">' + RD.esc(eyebrow) + '</span>' +
+    '<span class="rc-book">' + RD.esc(bookTitle) + '</span>' +
+    '<span class="rc-title">' + RD.esc(item.title || '') + '</span>' +
+    '<span class="rc-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></span>' +
+    '<span class="rc-foot">' +
+      '<span class="rc-read-cnt">' + (readCnt > 0 ? ('已读 ' + RD.fmt(readCnt) + ' 章') : RD.esc(item.author || item.uid)) + '</span>' +
+      '<span>直接续读 →</span>' +
+    '</span></a>';
 }
 
-function renderDirectory(books) {
-  RD.mount('directory').innerHTML = books.map((book) => {
+function renderDirectory(rows) {
+  const mount = RD.mount('directory');
+  if (!rows.length) {
+    mount.innerHTML = '<div class="shelf-empty">' + RD.esc(shelfEmptyText()) + '</div>';
+    return;
+  }
+  mount.innerHTML = rows.map((book) => {
     const displayTitle = book.zh_title || book.title_short || book.title;
-    return '<a href="' + RD.bookHref(book.uid) + '"><b>' + RD.esc(displayTitle) + zhSummaryBadge(book.zh_hans_summary) + '</b>' +
+    return '<a href="' + RD.bookHref(book.uid) + '"><b>' + RD.esc(displayTitle) + readingStatusBadge(book, false) + zhSummaryBadge(book.zh_hans_summary) + '</b>' +
       '<span>' + RD.esc(book.author_display) + ' · ' + RD.fmt(book.chapters) + ' 章' +
       (book.packs ? ' · 已伴读 ' + RD.fmt(book.packs) + ' 章' : '') + '</span>' +
       '<em>' + String(book.chapters).padStart(2, '0') + '</em></a>';
@@ -260,7 +486,9 @@ function renderFilters(items) {
 
 function renderCatalog(books, totals, filter) {
   let rows = books.slice();
-  if (filter === '有笔记') rows = rows.filter((b) => b.packs > 0);
+  if (filter === '在读') rows = sortByReadingTime(rows.filter((b) => b.reading_status === 'reading'), 'reading');
+  else if (filter === '已读') rows = sortByReadingTime(rows.filter((b) => b.reading_status === 'finished'), 'finished');
+  else if (filter === '有笔记') rows = rows.filter((b) => b.packs > 0);
   else if (filter && filter !== 'all' && filter !== '有正文') rows = rows.filter((b) => (b.subjects || []).includes(filter));
   RD.mount('cat-count').textContent = '显示 ' + rows.length + ' / ' + RD.fmt(totals.total);
   RD.mount('cat-body').innerHTML = rows.length ? rows.map((book) => {
@@ -271,7 +499,7 @@ function renderCatalog(books, totals, filter) {
       '<td class="author">' + RD.esc(book.author_display) + '</td>' +
       '<td class="subject hide-m">' + RD.esc((book.subjects || []).join(' / ')) + '</td>' +
       '<td class="num hide-m">' + RD.fmt(book.chapters) + '</td>' +
-      '<td><span class="badge read">可读</span>' + zhSummaryBadge(book.zh_hans_summary) + (book.packs ? ' <span class="badge pack">伴读 ' + RD.fmt(book.packs) + '</span>' : '') + '</td></tr>';
+      '<td><span class="badge read">可读</span>' + readingStatusBadge(book, false) + zhSummaryBadge(book.zh_hans_summary) + (book.packs ? ' <span class="badge pack">伴读 ' + RD.fmt(book.packs) + '</span>' : '') + '</td></tr>';
   }).join('') : '<tr><td colspan="5" class="empty">这个筛选下没有书。</td></tr>';
   RD.mount('cat-note').textContent = RD.fmt(totals.readable_count) + ' 本有正文，点开即可读全章与随文伴读；' +
     RD.fmt(totals.total) + ' 本是书目层。';

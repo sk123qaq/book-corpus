@@ -22,6 +22,12 @@
 
   let data = null;
   let bookChapters = [];
+  let bookProgress = null;
+  let progressSyncTimer = 0;
+  let lastSyncedBlockId = '';
+  let ignoreScrollUntil = 0;
+  let quietResumeDone = false;
+  let statusUpdating = false;
   let showSpine = window.innerWidth >= 1180;
   let spineTab = 'map'; // 'map' | 'terms' | 'toc'
   let showMap = true;
@@ -785,6 +791,115 @@
     updateScopeIndicator();
   }
 
+  function isBookFinished() {
+    return Boolean(bookProgress && bookProgress.status === 'finished');
+  }
+
+  function formatYmd(iso) {
+    const s = String(iso || '').trim();
+    return s.length >= 10 ? s.slice(0, 10) : '';
+  }
+
+  function syncSpineStatusButton() {
+    const btn = RD.mount('btn-spine-status');
+    if (!btn) return;
+    const finished = isBookFinished();
+    btn.classList.toggle('is-finished', finished);
+    btn.disabled = statusUpdating;
+    btn.textContent = finished ? '已读 ✓' : '标为已读';
+    btn.title = finished ? '点击改回在读' : '将本书标为已读完';
+    btn.setAttribute('aria-pressed', String(finished));
+  }
+
+  function applyReadChaptersToToc() {
+    if (!bookChapters.length) return false;
+    const readSet = new Set(
+      bookProgress && Array.isArray(bookProgress.read_chapters)
+        ? bookProgress.read_chapters.map((x) => Number(x))
+        : []
+    );
+    if (data && (data.blocks || []).length) {
+      readSet.add(Number(N));
+    }
+    let changed = false;
+    bookChapters.forEach((c) => {
+      const next = Boolean(c.is_read || readSet.has(Number(c.n)));
+      if (next !== Boolean(c.is_read)) {
+        c.is_read = next;
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  function recordChapterProgress(chapterNum, blockId) {
+    const chN = Number(chapterNum);
+    if (!(chN > 0)) return Promise.resolve(null);
+    const bid = String(blockId || '');
+    return RD.api('/api/reading-progress/' + encodeURIComponent(UID), {
+      method: 'POST',
+      body: { action: 'touch', chapter: chN, block_id: bid },
+    }).then((res) => {
+      if (res && res.progress) {
+        const prevStatus = bookProgress ? bookProgress.status : '';
+        bookProgress = res.progress;
+        lastSyncedBlockId = String(res.progress.last_block_id || bid);
+        const tocChanged = applyReadChaptersToToc();
+        if (tocChanged) renderTocDrawer();
+        if (prevStatus !== res.progress.status) {
+          syncSpineStatusButton();
+          if (bookChapters.length) renderChapterPager();
+        }
+      }
+      return res;
+    }).catch(() => null);
+  }
+
+  function scheduleProgressSync(blockId) {
+    const bid = String(blockId || '');
+    if (!bid || bid === lastSyncedBlockId || Date.now() < ignoreScrollUntil) return;
+    if (progressSyncTimer) clearTimeout(progressSyncTimer);
+    progressSyncTimer = setTimeout(() => {
+      progressSyncTimer = 0;
+      if (bid === lastSyncedBlockId) return;
+      lastSyncedBlockId = bid;
+      recordChapterProgress(Number(N), bid);
+    }, 1800);
+  }
+
+  async function toggleBookFinished() {
+    if (statusUpdating) return;
+    const finished = isBookFinished();
+    const nextStatus = finished ? 'reading' : 'finished';
+    statusUpdating = true;
+    syncSpineStatusButton();
+    const finishBtn = RD.mount('btn-ch-finish');
+    if (finishBtn) finishBtn.disabled = true;
+    try {
+      const res = await RD.api('/api/reading-progress/' + encodeURIComponent(UID), {
+        method: 'POST',
+        body: { action: 'status', status: nextStatus, chapter: Number(N) },
+      });
+      if (res && res.progress) {
+        bookProgress = res.progress;
+        const readSet = new Set((res.progress.read_chapters || []).map((x) => Number(x)));
+        bookChapters.forEach((c) => {
+          c.is_read = readSet.has(Number(c.n));
+        });
+      }
+      statusUpdating = false;
+      syncSpineStatusButton();
+      renderTocDrawer();
+      renderChapterPager();
+      RD.toast(nextStatus === 'finished' ? '已标为本书已读完' : '已改回在读');
+    } catch (err) {
+      statusUpdating = false;
+      syncSpineStatusButton();
+      if (finishBtn) finishBtn.disabled = false;
+      RD.toast((err && err.message) || '更新阅读状态失败', true);
+    }
+  }
+
   function renderShell() {
     const book = data.book;
     const ch = data.chapter;
@@ -836,6 +951,11 @@
                 '</small>' +
               '</span>' +
             '</a>' +
+            '<div class="spine-book-status-row">' +
+              '<button type="button" class="spine-status-btn' + (isBookFinished() ? ' is-finished' : '') + '" id="btn-spine-status" aria-pressed="' + String(isBookFinished()) + '" title="' + (isBookFinished() ? '点击改回在读' : '将本书标为已读完') + '">' +
+                (isBookFinished() ? '已读 ✓' : '标为已读') +
+              '</button>' +
+            '</div>' +
           '</div>' +
 
           '<div class="spine-tabs wb-toolbar" id="wb-toolbar" role="tablist" aria-label="导览视图">' +
@@ -1472,13 +1592,15 @@
     }
     const renderTocItem = (c) => {
       const active = Number(c.n) === curNum;
+      const isRead = Boolean(c.is_read);
       const titleTxt = displayTocTitle(c);
       const hasZh = Boolean(c.has_zh_hans || c.zh_hans_status === 'ready');
-      const marks = (hasZh ? '<span class="toc-zh-badge" title="已有简体版">简</span>' : '') +
+      const marks = (isRead ? '<i class="toc-dot read" title="已读"></i>' : '') +
+        (hasZh ? '<span class="toc-zh-badge" title="已有简体版">简</span>' : '') +
         (c.has_map ? '<i class="toc-dot map" title="已建导图"></i>' : '') +
         (c.note_count ? '<i class="toc-dot pin" title="' + c.note_count + ' 条旁批"></i>' : '');
       return (
-        '<a class="toc-item' + (active ? ' active' : '') + '" href="' + RD.chapterHref(UID, c.n) + '"' +
+        '<a class="toc-item' + (active ? ' active' : '') + (isRead ? ' is-read' : '') + '" href="' + RD.chapterHref(UID, c.n) + '"' +
         (active ? ' aria-current="page"' : '') + '>' +
           '<span class="toc-n">' + RD.esc(String(c.n).padStart(2, '0')) + '</span>' +
           '<span class="toc-t">' + RD.esc(titleTxt) + '</span>' +
@@ -1513,7 +1635,30 @@
     const prev = idx > 0 ? bookChapters[idx - 1] : null;
     const next = idx < bookChapters.length - 1 ? bookChapters[idx + 1] : null;
 
+    const isLast = idx === bookChapters.length - 1;
+    let finishHtml = '';
+    if (isLast) {
+      const finished = isBookFinished();
+      const finishedDate = formatYmd(bookProgress && bookProgress.finished_at);
+      finishHtml = finished
+        ? '<div class="ch-finish-card is-finished">' +
+            '<div class="ch-finish-copy">' +
+              '<strong class="ch-finish-title">✓ 本书已读完' + (finishedDate ? ' · ' + RD.esc(finishedDate) : '') + '</strong>' +
+              '<span class="ch-finish-sub">已收录进「阅读历程」，随时可以重读或改回在读。</span>' +
+            '</div>' +
+            '<button type="button" class="btn btn-ghost" id="btn-ch-finish">改回在读</button>' +
+          '</div>'
+        : '<div class="ch-finish-card">' +
+            '<div class="ch-finish-copy">' +
+              '<strong class="ch-finish-title">已读到全书最后一章</strong>' +
+              '<span class="ch-finish-sub">标为已读完后，将收录进「阅读历程」并更新书架状态。</span>' +
+            '</div>' +
+            '<button type="button" class="btn btn-primary" id="btn-ch-finish">标为已读完</button>' +
+          '</div>';
+    }
+
     pager.innerHTML =
+      finishHtml +
       '<div class="ch-pager-grid">' +
         (prev
           ? '<a class="ch-pager-card prev" href="' + RD.chapterHref(UID, prev.n) + '">' +
@@ -1529,6 +1674,9 @@
             '</a>'
           : '<div class="ch-pager-card empty-slot"></div>') +
       '</div>';
+
+    const finishBtn = RD.mount('btn-ch-finish');
+    if (finishBtn) finishBtn.addEventListener('click', toggleBookFinished);
   }
 
   function bindMapButtons() {
@@ -2157,6 +2305,9 @@
         if (blk.getBoundingClientRect().top <= mid) curViewportBid = blk.getAttribute('data-block') || '';
       }
       if (companionCtrl && curViewportBid) companionCtrl.onActiveBlock(curViewportBid);
+      if (curViewportBid && data && (data.blocks || []).length) {
+        scheduleProgressSync(curViewportBid);
+      }
     }
     const mapBox = RD.mount('map-drawer');
     if (!mapBox || mapBox.hidden) return;
@@ -2250,6 +2401,8 @@
     RD.mount('btn-terms').addEventListener('click', () => setSpineTab('terms'));
     const tocBtn = RD.mount('btn-toc');
     if (tocBtn) tocBtn.addEventListener('click', () => setSpineTab('toc'));
+    const spineStatusBtn = RD.mount('btn-spine-status');
+    if (spineStatusBtn) spineStatusBtn.addEventListener('click', toggleBookFinished);
 
     RD.mount('btn-toggle-pins').addEventListener('click', () => {
       hidePins = !hidePins;
@@ -3859,6 +4012,11 @@
     try {
       const res = await RD.api('/api/book/' + encodeURIComponent(UID));
       bookChapters = (res && res.chapters) || [];
+      if (!bookProgress && res && res.book && res.book.reading_progress) {
+        bookProgress = res.book.reading_progress;
+        syncSpineStatusButton();
+      }
+      applyReadChaptersToToc();
       renderTocDrawer();
       renderChapterPager();
     } catch (e) {
@@ -3876,6 +4034,13 @@
       RD.fail(RD.mount('wb-root'), err.message);
       return;
     }
+    bookProgress = (data && data.reading_progress) || null;
+    const resumeBlockId = (
+      bookProgress &&
+      Number(bookProgress.last_chapter) === Number(N) &&
+      bookProgress.last_block_id
+    ) ? String(bookProgress.last_block_id) : '';
+    lastSyncedBlockId = resumeBlockId;
     zhLang = (data && data.language) || 'zh-Hans';
     zhDoc = normalizeZhDoc(data && data.zh_hans);
     cachedToolKeys = new Set(Array.isArray(data && data.cached_tools) ? data.cached_tools : []);
@@ -3901,10 +4066,21 @@
     renderBlocks();
     renderSelectionBarButtons();
     bindEvents();
+    ignoreScrollUntil = Date.now() + 800;
     jumpToHash(true);
+    if (!arrivalActive() && !location.hash && !quietResumeDone && resumeBlockId) {
+      const resumeEl = document.getElementById('blk-' + resumeBlockId);
+      if (resumeEl) {
+        resumeEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
+      quietResumeDone = true;
+    }
     updateScrollProgress();
     window.addEventListener('hashchange', () => jumpToHash(false));
     loadBookToc();
+    if (data && (data.blocks || []).length) {
+      recordChapterProgress(Number(N), resumeBlockId);
+    }
     ensureArrivalHlConverted();
     if (zhLang === 'foreign' || (zhDoc && zhDoc.running)) {
       pollBookStatusOnce().then(() => {

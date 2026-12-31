@@ -113,6 +113,8 @@ RD.ready(async () => {
 function renderChips(subjects) {
   const items = [
     { key: 'all', label: '全部' },
+    { key: 'reading', label: '在读' },
+    { key: 'finished', label: '已读' },
     { key: 'readable', label: '有正文' },
     { key: 'generated', label: '有笔记/导图' },
     ...subjects.map((item) => ({ key: item.name, label: item.name + ' ' + item.count }))
@@ -124,7 +126,7 @@ function renderChips(subjects) {
     const btn = event.target.closest('button');
     if (!btn) return;
     const key = btn.dataset.filter;
-    if (key === 'readable' || key === 'generated' || key === 'all') {
+    if (key === 'reading' || key === 'finished' || key === 'readable' || key === 'generated' || key === 'all') {
       subject = key === 'all' ? '' : key;
     } else {
       subject = key;
@@ -156,7 +158,17 @@ async function search() {
   }
   let books = data.books || [];
   let meta = data.metadata || [];
-  if (subject === 'readable') books = books.filter((b) => b.readable);
+  if (subject === 'reading') {
+    books = books.filter((b) => b.reading_status === 'reading').sort((a, b) =>
+      String(b.last_read_at || '').localeCompare(String(a.last_read_at || '')) || String(a.uid || '').localeCompare(String(b.uid || ''))
+    );
+    meta = [];
+  } else if (subject === 'finished') {
+    books = books.filter((b) => b.reading_status === 'finished').sort((a, b) =>
+      String(b.finished_at || b.last_read_at || '').localeCompare(String(a.finished_at || a.last_read_at || '')) || String(a.uid || '').localeCompare(String(b.uid || ''))
+    );
+    meta = [];
+  } else if (subject === 'readable') books = books.filter((b) => b.readable);
   else if (subject === 'generated') books = books.filter((b) => b.packs > 0);
   else if (subject) {
     books = books.filter((b) => (b.subjects || []).includes(subject));
@@ -213,6 +225,17 @@ function zhSummaryBadge(summary) {
   return '<span class="badge zh is-partial" title="部分章节已有简体版">简 ' + RD.fmt(done) + '/' + RD.fmt(total) + '</span>';
 }
 
+function readingStatusBadge(book) {
+  const st = book.reading_status || 'unread';
+  if (st === 'finished') return '<span class="badge finished">已读完</span>';
+  if (st === 'reading') {
+    const readCnt = Number(book.read_chapters_count || 0);
+    const totalCh = Number(book.chapters || 0);
+    return '<span class="badge reading">' + (totalCh > 0 ? ('在读 ' + RD.fmt(readCnt) + '/' + RD.fmt(totalCh)) : '在读') + '</span>';
+  }
+  return '';
+}
+
 function bookRow(book, q) {
   const charsLabel = book.chars >= 10000 ? RD.wan(book.chars) + ' 万字' : RD.fmt(book.chars) + ' 字';
   const hasZhTitle = Boolean(book.zh_title && book.zh_title !== (book.title_short || book.title));
@@ -223,7 +246,7 @@ function bookRow(book, q) {
   const sub = subParts.filter(Boolean).join(' · ');
   const metaText = book.packs ? book.packs + ' 章有伴读' : '直读全章';
   return '<a class="res-row" href="' + RD.bookHref(book.uid) + '"><i class="res-dot" style="--cloth:' + RD.esc(book.color || '#1E3A36') + '"></i>' +
-    '<span class="res-t">' + RD.hl(displayTitle, q) + zhSummaryBadge(book.zh_hans_summary) + '<small>' + RD.esc(sub) + '</small></span>' +
+    '<span class="res-t">' + RD.hl(displayTitle, q) + readingStatusBadge(book) + zhSummaryBadge(book.zh_hans_summary) + '<small>' + RD.esc(sub) + '</small></span>' +
     '<span class="res-m">' + RD.esc(metaText) + '</span><span class="res-go">→</span></a>';
 }
 
