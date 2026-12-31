@@ -328,6 +328,29 @@ class Store:
             }
         return out
 
+    def zh_hans_all_summaries(self):
+        """单趟扫描全库 zh_hans 元数据与章节状态，避免 /api/shelf 逐本 glob。"""
+        titles = {}
+        for path in glob.glob(os.path.join(self.base, "*", "zh_hans_meta.json")):
+            parts = path.split(os.sep)
+            if len(parts) < 2:
+                continue
+            uid = parts[-2]
+            doc = self._read_json(path)
+            if isinstance(doc, dict) and doc.get("zh_title"):
+                titles[uid] = str(doc.get("zh_title") or "")
+        chapters_by_uid = {}
+        for path in glob.glob(os.path.join(self.base, "*", "ch", "*", "zh_hans.json")):
+            parts = path.split(os.sep)
+            if len(parts) < 4:
+                continue
+            uid, ch_str = parts[-4], parts[-2]
+            doc = self._read_json(path)
+            if not isinstance(doc, dict):
+                continue
+            chapters_by_uid.setdefault(uid, {})[ch_str] = str(doc.get("status") or "idle")
+        return {"titles": titles, "chapters": chapters_by_uid}
+
     # ---- 全章书型工具缓存（chapter_tools/<key>.json） ------------------
     def chapter_tool_path(self, uid, n, key):
         safe_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(key or "tool")).strip("_") or "tool"

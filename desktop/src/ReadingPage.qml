@@ -9,7 +9,7 @@ Item {
 
     readonly property string serif: "Noto Serif CJK SC"
     readonly property var heroRecent: readingModel.shelfRecent.length > 0 ? readingModel.shelfRecent[0] : ({})
-    readonly property var heroBook: bookByUid(heroRecent.uid || "")
+    readonly property var heroBook: readingModel.heroBook || ({})
 
     // Paper theme palette (auto | warm | cold | night)
     readonly property string paperThemeKey: backend.readerPaperTheme || "auto"
@@ -996,7 +996,7 @@ Item {
 
     function whereText() {
         if (readingModel.viewMode === "shelf")
-            return "我的书架 · " + readingModel.filteredShelfBooks.length + " 本可读"
+            return "我的书架 · " + readingModel.shelfModel.count + " 本可读"
         if (readingModel.viewMode === "catalog")
             return "全库书目 · " + readingModel.catalogBooks.length + " 条"
         if (readingModel.viewMode === "records")
@@ -1442,7 +1442,7 @@ Item {
                         Label {
                             text: (readingModel.busy && readingModel.shelfBooks.length === 0)
                                   ? "正在读取书架…"
-                                  : (readingModel.filteredShelfBooks.length + " 本可读")
+                                  : (readingModel.shelfModel.count + " 本可读")
                             font.pixelSize: Math.max(10, theme.fontSize - 2)
                             color: theme.muted
                         }
@@ -1458,142 +1458,199 @@ Item {
                     }
 
                     GridView {
+                        id: shelfGrid
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
+                        reuseItems: true
+                        cacheBuffer: 612
+                        boundsBehavior: Flickable.StopAtBounds
                         cellWidth: Math.max(200, Math.floor(width / Math.max(2, Math.floor(width / 238))))
                         cellHeight: 204
-                        model: readingModel.filteredShelfBooks
+                        model: readingModel.shelfModel
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                         delegate: Item {
-                            required property var modelData
-                            width: GridView.view.cellWidth
-                            height: GridView.view.cellHeight
+                            id: shelfCard
+                            required property string uid
+                            required property string displayTitle
+                            required property string author
+                            required property string subject
+                            required property string metaText
+                            required property color coverTop
+                            required property color coverBottom
+                            required property string zhBadge
+                            required property string recentLabel
 
-                            GlassCard {
+                            readonly property bool cardHovered: cardMa.containsMouse && !shelfGrid.moving
+
+                            width: shelfGrid.cellWidth
+                            height: shelfGrid.cellHeight
+
+                            // Lightweight soft drop shadow (no clip, no Behavior)
+                            Rectangle {
+                                x: 6
+                                y: 9
+                                width: parent.width - 12
+                                height: parent.height - 11
+                                radius: 17
+                                color: theme.light
+                                       ? Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, shelfCard.cardHovered ? 0.08 : 0.045)
+                                       : Qt.rgba(0, 0, 0, shelfCard.cardHovered ? 0.28 : 0.18)
+                            }
+
+                            // Card surface (zero clip, zero QtQuick.Layouts, zero JS calls)
+                            Rectangle {
+                                id: cardBody
                                 anchors.fill: parent
                                 anchors.margins: 7
-                                cardRadius: 16
-                                hovered: cardMa.containsMouse
+                                radius: 16
+                                color: theme.light
+                                       ? Qt.rgba(1.0, 0.992, 0.980, 0.90)
+                                       : Qt.rgba(theme.surface.r, theme.surface.g, theme.surface.b, 0.76)
+                                border.width: 1
+                                border.color: shelfCard.cardHovered
+                                              ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.36)
+                                              : Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.09 : 0.18)
 
-                                ColumnLayout {
-                                    anchors.fill: parent
+                                Rectangle {
+                                    id: coverRect
+                                    anchors.top: parent.top
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
                                     anchors.margins: 10
-                                    spacing: 8
+                                    height: 132
+                                    radius: 11
+                                    gradient: Gradient {
+                                        orientation: Gradient.Vertical
+                                        GradientStop { position: 0.0; color: shelfCard.coverTop }
+                                        GradientStop { position: 1.0; color: shelfCard.coverBottom }
+                                    }
+
+                                    // Subtle book spine accent inset cleanly inside rounded corners
+                                    Rectangle {
+                                        x: 0
+                                        y: 10
+                                        width: 4
+                                        height: parent.height - 20
+                                        radius: 2
+                                        color: Qt.rgba(1, 1, 1, 0.22)
+                                    }
+
+                                    Text {
+                                        id: coverAuthorTxt
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.topMargin: 11
+                                        anchors.leftMargin: 11
+                                        anchors.rightMargin: 11
+                                        text: shelfCard.author
+                                        font.pixelSize: 9
+                                        color: Qt.rgba(1, 1, 1, 0.85)
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        anchors.top: coverAuthorTxt.bottom
+                                        anchors.topMargin: 5
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 11
+                                        anchors.rightMargin: 11
+                                        text: shelfCard.displayTitle
+                                        font.family: root.serif
+                                        font.pixelSize: theme.fontSize + 2
+                                        font.weight: Font.Bold
+                                        color: "white"
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 3
+                                        elide: Text.ElideRight
+                                    }
 
                                     Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredHeight: 132
-                                        radius: 11
-                                        clip: true
-                                        gradient: Gradient {
-                                            orientation: Gradient.Vertical
-                                            GradientStop { position: 0.0; color: root.coverPair(modelData.uid || modelData.title || "")[0] }
-                                            GradientStop { position: 1.0; color: root.coverPair(modelData.uid || modelData.title || "")[1] }
-                                        }
-                                        Rectangle {
-                                            anchors.left: parent.left
-                                            anchors.top: parent.top
-                                            anchors.bottom: parent.bottom
-                                            width: 4
-                                            color: Qt.rgba(1, 1, 1, 0.22)
-                                        }
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 11
-                                            spacing: 5
-                                            Label {
-                                                text: modelData.author || "未知作者"
-                                                font.pixelSize: 9
-                                                color: Qt.rgba(1, 1, 1, 0.85)
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                            Label {
-                                                text: root.displayBookTitle(modelData)
-                                                font.family: root.serif
-                                                font.pixelSize: theme.fontSize + 2
-                                                font.weight: Font.Bold
-                                                color: "white"
-                                                wrapMode: Text.Wrap
-                                                maximumLineCount: 3
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                            Item { Layout.fillHeight: true }
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 6
-                                                Label {
-                                                    text: modelData.subject || ""
-                                                    font.pixelSize: 9
-                                                    color: Qt.rgba(1, 1, 1, 0.78)
-                                                    visible: (modelData.subject || "").length > 0
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
-                                                }
-                                                Rectangle {
-                                                    readonly property string zb: root.zhSummaryBadge(modelData)
-                                                    visible: zb.length > 0
-                                                    implicitWidth: coverZhLbl.implicitWidth + 9
-                                                    implicitHeight: 16
-                                                    radius: 8
-                                                    color: Qt.rgba(1, 1, 1, 0.24)
-                                                    Label {
-                                                        id: coverZhLbl
-                                                        anchors.centerIn: parent
-                                                        text: parent.zb
-                                                        font.pixelSize: 9
-                                                        font.weight: Font.DemiBold
-                                                        color: "white"
-                                                    }
-                                                }
-                                            }
+                                        id: coverZhPill
+                                        visible: shelfCard.zhBadge.length > 0
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.rightMargin: 10
+                                        anchors.bottomMargin: 9
+                                        width: coverZhLbl.implicitWidth + 9
+                                        height: 16
+                                        radius: 8
+                                        color: Qt.rgba(1, 1, 1, 0.24)
+                                        Text {
+                                            id: coverZhLbl
+                                            anchors.centerIn: parent
+                                            text: shelfCard.zhBadge
+                                            font.pixelSize: 9
+                                            font.weight: Font.DemiBold
+                                            color: "white"
                                         }
                                     }
 
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.leftMargin: 3
-                                        Layout.rightMargin: 3
-                                        spacing: 2
-                                        Label {
-                                            text: root.displayBookTitle(modelData)
-                                            font.pixelSize: Math.max(11, theme.fontSize)
-                                            font.weight: Font.DemiBold
-                                            color: theme.foreground
-                                            elide: Text.ElideRight
-                                            Layout.fillWidth: true
-                                        }
-                                        RowLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 6
-                                            Label {
-                                                text: root.shelfMeta(modelData)
-                                                font.pixelSize: Math.max(10, theme.fontSize - 3)
-                                                color: theme.light ? Qt.darker(theme.accent, 1.15) : theme.accent
-                                                Layout.fillWidth: true
-                                                elide: Text.ElideRight
-                                            }
-                                            Rectangle {
-                                                visible: readingModel.shelfRecent.length > 0
-                                                         && readingModel.shelfRecent[0].uid === modelData.uid
-                                                implicitWidth: rtBadgeLbl.implicitWidth + 12
-                                                implicitHeight: 16
-                                                radius: 8
-                                                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
-                                                Label {
-                                                    id: rtBadgeLbl
-                                                    anchors.centerIn: parent
-                                                    text: "读至第 " + (readingModel.shelfRecent.length > 0 ? readingModel.shelfRecent[0].n : "") + " 章"
-                                                    font.pixelSize: Math.max(9, theme.fontSize - 4)
-                                                    font.weight: Font.DemiBold
-                                                    color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
-                                                }
-                                            }
-                                        }
+                                    Text {
+                                        visible: shelfCard.subject.length > 0
+                                        anchors.left: parent.left
+                                        anchors.right: coverZhPill.visible ? coverZhPill.left : parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.leftMargin: 11
+                                        anchors.rightMargin: coverZhPill.visible ? 6 : 11
+                                        anchors.bottomMargin: 10
+                                        text: shelfCard.subject
+                                        font.pixelSize: 9
+                                        color: Qt.rgba(1, 1, 1, 0.78)
+                                        elide: Text.ElideRight
                                     }
+                                }
+
+                                Text {
+                                    id: cardTitleTxt
+                                    anchors.top: coverRect.bottom
+                                    anchors.topMargin: 8
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.leftMargin: 13
+                                    anchors.rightMargin: 13
+                                    text: shelfCard.displayTitle
+                                    font.pixelSize: Math.max(11, theme.fontSize)
+                                    font.weight: Font.DemiBold
+                                    color: theme.foreground
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    id: recentPill
+                                    visible: shelfCard.recentLabel.length > 0
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.rightMargin: 12
+                                    anchors.bottomMargin: 9
+                                    width: rtBadgeLbl.implicitWidth + 12
+                                    height: 16
+                                    radius: 8
+                                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.13)
+                                    Text {
+                                        id: rtBadgeLbl
+                                        anchors.centerIn: parent
+                                        text: shelfCard.recentLabel
+                                        font.pixelSize: Math.max(9, theme.fontSize - 4)
+                                        font.weight: Font.DemiBold
+                                        color: theme.light ? Qt.darker(theme.accent, 1.30) : theme.accent
+                                    }
+                                }
+
+                                Text {
+                                    anchors.left: parent.left
+                                    anchors.right: recentPill.visible ? recentPill.left : parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.leftMargin: 13
+                                    anchors.rightMargin: recentPill.visible ? 6 : 13
+                                    anchors.bottomMargin: 10
+                                    text: shelfCard.metaText
+                                    font.pixelSize: Math.max(10, theme.fontSize - 3)
+                                    color: theme.light ? Qt.darker(theme.accent, 1.15) : theme.accent
+                                    elide: Text.ElideRight
                                 }
 
                                 MouseArea {
@@ -1601,14 +1658,14 @@ Item {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: readingModel.openBook(modelData.uid || "", 0)
+                                    onClicked: readingModel.openBook(shelfCard.uid, 0)
                                 }
                             }
                         }
                     }
 
                     Label {
-                        visible: !readingModel.busy && readingModel.filteredShelfBooks.length === 0
+                        visible: !readingModel.busy && readingModel.shelfModel.count === 0
                         Layout.alignment: Qt.AlignHCenter
                         Layout.bottomMargin: 40
                         text: readingModel.shelfBooks.length === 0 ? "书架还是空的" : "没有匹配的书，换个关键词试试"
@@ -1759,6 +1816,9 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
+                                reuseItems: true
+                                cacheBuffer: 460
+                                boundsBehavior: Flickable.StopAtBounds
                                 model: readingModel.catalogBooks
                                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 

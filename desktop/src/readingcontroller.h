@@ -16,6 +16,7 @@
 
 class Backend;
 class MultiBlockSelector;
+class ShelfListModel;
 
 // Native Qt controller for Reading workbench (shelf, catalog, book/chapter
 // spine, effective reading profiles & overrides, unified glossary & inline
@@ -37,6 +38,8 @@ class ReadingController : public QObject {
     Q_PROPERTY(QVariantList shelfBooks READ shelfBooks NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList shelfRecent READ shelfRecent NOTIFY shelfChanged)
     Q_PROPERTY(QVariantList filteredShelfBooks READ filteredShelfBooks NOTIFY shelfChanged)
+    Q_PROPERTY(QObject *shelfModel READ shelfModel CONSTANT)
+    Q_PROPERTY(QVariantMap heroBook READ heroBook NOTIFY shelfChanged)
     Q_PROPERTY(QVariantMap shelfStats READ shelfStats NOTIFY shelfChanged)
 
     Q_PROPERTY(QString catalogQuery READ catalogQuery WRITE setCatalogQuery NOTIFY catalogChanged)
@@ -142,6 +145,8 @@ public:
     QVariantList shelfBooks() const { return m_shelfBooks; }
     QVariantList shelfRecent() const { return m_shelfRecent; }
     QVariantList filteredShelfBooks() const { return m_filteredShelf; }
+    QObject *shelfModel() const;
+    QVariantMap heroBook() const { return m_heroBook; }
     QVariantMap shelfStats() const { return m_shelfStats; }
 
     QString catalogQuery() const { return m_catalogQuery; }
@@ -364,6 +369,7 @@ private:
 
     Backend *m_backend = nullptr;
     MultiBlockSelector *m_multiSelector = nullptr;
+    ShelfListModel *m_shelfModel = nullptr;
     QString m_baseUrl;
     QString m_viewMode = QStringLiteral("shelf");
     bool m_busy = false;
@@ -381,6 +387,7 @@ private:
     QVariantList m_shelfBooks;
     QVariantList m_shelfRecent;
     QVariantList m_filteredShelf;
+    QVariantMap m_heroBook;
     QVariantMap m_shelfStats;
 
     QString m_catalogQuery;

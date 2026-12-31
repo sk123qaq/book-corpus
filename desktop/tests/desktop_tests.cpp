@@ -27,6 +27,7 @@
 #include "opscontroller.h"
 #include "readingcontroller.h"
 #include "searchcontroller.h"
+#include "shelflistmodel.h"
 #include "theme.h"
 
 class FakeFilePicker : public FilePicker {
@@ -2678,6 +2679,71 @@ private slots:
         }
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join(QLatin1Char('\n'))));
+    }
+
+    void shelfListModelFiltersAndPrecomputesRoles() {
+        ShelfListModel model;
+        const QVariantList books = {
+            QVariantMap{
+                {QStringLiteral("uid"), QStringLiteral("B0001")},
+                {QStringLiteral("title"), QStringLiteral("21世紀的21堂課")},
+                {QStringLiteral("zh_title"), QStringLiteral("21世纪的21堂课")},
+                {QStringLiteral("author"), QStringLiteral("哈拉瑞")},
+                {QStringLiteral("subject"), QStringLiteral("社会科学")},
+                {QStringLiteral("chapters"), 29},
+                {QStringLiteral("chars"), 152000},
+                {QStringLiteral("zh_hans_summary"), QVariantMap{{QStringLiteral("done_chapters"), 29},
+                                                                {QStringLiteral("total_chapters"), 29}}},
+            },
+            QVariantMap{
+                {QStringLiteral("uid"), QStringLiteral("B0007")},
+                {QStringLiteral("title"), QStringLiteral("Crimson Kings")},
+                {QStringLiteral("author"), QStringLiteral("")},
+                {QStringLiteral("subject"), QStringLiteral("想象文学")},
+                {QStringLiteral("chapters"), 36},
+                {QStringLiteral("chars"), 8500},
+                {QStringLiteral("zh_hans_summary"), QVariantMap{{QStringLiteral("done_chapters"), 5},
+                                                                {QStringLiteral("total_chapters"), 36}}},
+            },
+        };
+
+        model.setBooks(books, QStringLiteral("B0001"), QStringLiteral("03"), true);
+        QCOMPARE(model.count(), 2);
+        QCOMPARE(model.data(model.index(0), ShelfListModel::DisplayTitleRole).toString(),
+                 QStringLiteral("21世纪的21堂课"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::MetaTextRole).toString(),
+                 QStringLiteral("29 章 · 15.2 万字"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::ZhBadgeRole).toString(),
+                 QStringLiteral("简"));
+        QCOMPARE(model.data(model.index(0), ShelfListModel::RecentLabelRole).toString(),
+                 QStringLiteral("读至第 03 章"));
+        QVERIFY(model.data(model.index(0), ShelfListModel::CoverTopRole).value<QColor>().isValid());
+
+        QCOMPARE(model.data(model.index(1), ShelfListModel::AuthorRole).toString(),
+                 QStringLiteral("未知作者"));
+        QCOMPARE(model.data(model.index(1), ShelfListModel::MetaTextRole).toString(),
+                 QStringLiteral("36 章 · 8500 字"));
+        QCOMPARE(model.data(model.index(1), ShelfListModel::ZhBadgeRole).toString(),
+                 QStringLiteral("简 5/36"));
+        QCOMPARE(model.data(model.index(1), ShelfListModel::RecentLabelRole).toString(), QString());
+
+        // Switching preferZhTitle updates displayTitle in-place without dropping rows
+        model.setPreferZhTitle(false);
+        QCOMPARE(model.data(model.index(0), ShelfListModel::DisplayTitleRole).toString(),
+                 QStringLiteral("21世紀的21堂課"));
+        model.setPreferZhTitle(true);
+
+        // Filtering matches Simplified zh_title as well as original title / uid
+        model.setQuery(QStringLiteral("21世纪"));
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.data(model.index(0), ShelfListModel::UidRole).toString(), QStringLiteral("B0001"));
+
+        model.setQuery(QStringLiteral("crimson"));
+        QCOMPARE(model.count(), 1);
+        QCOMPARE(model.data(model.index(0), ShelfListModel::UidRole).toString(), QStringLiteral("B0007"));
+
+        model.setQuery(QString());
+        QCOMPARE(model.count(), 2);
     }
 };
 

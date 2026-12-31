@@ -357,12 +357,16 @@ class ReadingService:
             return
         env_preflight.require(["reading.model"])
 
-    def _zh_hans_summary(self, uid, total_chapters):
-        zh_chapters = self.store.zh_hans_book_chapters(uid)
-        done = sum(1 for item in zh_chapters.values() if item.get("status") == "ready")
+    def _zh_hans_summary(self, uid, total_chapters, *, zh_statuses=None):
+        if zh_statuses is None:
+            zh_chapters = self.store.zh_hans_book_chapters(uid)
+            statuses = [item.get("status") for item in zh_chapters.values()]
+        else:
+            statuses = list(zh_statuses.values())
+        done = sum(1 for st in statuses if st == "ready")
         if total_chapters > 0 and done >= total_chapters:
             status = "ready"
-        elif zh_chapters:
+        elif statuses:
             status = "partial"
         else:
             status = "none"
@@ -434,21 +438,29 @@ class ReadingService:
             out.append(copy)
         return out, "zh_hans"
 
-    def _book_view(self, book, counts=None):
+    def _book_view(self, book, counts=None, zh_all=None):
         data = dict(book)
         by_book = (counts or self.store.activity_counts()).get("by_book") or {}
         total_ch = int(book.get("chapters") or book.get("chapter_count") or 0)
-        data["packs"] = by_book.get(book["uid"], 0)
+        uid = book["uid"]
+        data["packs"] = by_book.get(uid, 0)
         data["chapters"] = total_ch
-        meta = self.store.zh_hans_meta(book["uid"]) or {}
-        data["zh_title"] = str(meta.get("zh_title") or "")
-        data["zh_hans_summary"] = self._zh_hans_summary(book["uid"], total_ch)
+        if zh_all is not None:
+            data["zh_title"] = str((zh_all.get("titles") or {}).get(uid) or "")
+            data["zh_hans_summary"] = self._zh_hans_summary(
+                uid, total_ch, zh_statuses=(zh_all.get("chapters") or {}).get(uid) or {}
+            )
+        else:
+            meta = self.store.zh_hans_meta(uid) or {}
+            data["zh_title"] = str(meta.get("zh_title") or "")
+            data["zh_hans_summary"] = self._zh_hans_summary(uid, total_ch)
         return data
 
     # ---- 只读书架 / 书目 / 书页 / 章节 --------------------------------
     def shelf(self):
         counts = self.store.activity_counts()
-        books = [self._book_view(book, counts) for book in self.library.books()]
+        zh_all = self.store.zh_hans_all_summaries()
+        books = [self._book_view(book, counts, zh_all) for book in self.library.books()]
         # 页头四个数从统一快照来：与 8765 / 8770 同一时刻同一组数。
         # 快照缺源（如盘上还没建 library.db）才退回逐本求和——那只能数到
         # 能解析的书，缺库时页头先给「—」比给小一号的数诚实。
@@ -519,9 +531,10 @@ class ReadingService:
 
     def catalog(self, q="", subject=""):
         counts = self.store.activity_counts()
+        zh_all = self.store.zh_hans_all_summaries()
         data = self.library.catalog(q, subject)
         snap = corpus_snapshot.snapshot(self.root)
-        data["readable"] = [self._book_view(book, counts) for book in data.get("readable", [])]
+        data["readable"] = [self._book_view(book, counts, zh_all) for book in data.get("readable", [])]
         data["books"] = data["readable"]
         # 数从快照来（与书架 / 8765 / 8770 同源）；缺 library.db 时保留逐本口径。
         if snap["books_total"] is not None:

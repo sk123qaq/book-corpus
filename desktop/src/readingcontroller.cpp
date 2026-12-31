@@ -2,6 +2,7 @@
 
 #include "backend.h"
 #include "multiblockselector.h"
+#include "shelflistmodel.h"
 
 #include <QDateTime>
 #include <QJsonDocument>
@@ -265,7 +266,8 @@ QVariantMap ReadingController::fallbackProfileMap() {
 }
 
 ReadingController::ReadingController(Backend *backend, QObject *parent)
-    : QObject(parent), m_backend(backend), m_multiSelector(new MultiBlockSelector(this)) {
+    : QObject(parent), m_backend(backend), m_multiSelector(new MultiBlockSelector(this)),
+      m_shelfModel(new ShelfListModel(this)) {
     loadDefaultSwitches();
     loadDefaultToolbar();
     rebuildEffectiveProfile();
@@ -318,7 +320,11 @@ ReadingController::ReadingController(Backend *backend, QObject *parent)
 
     connect(m_backend, &Backend::workspaceChanged, this, &ReadingController::resetState);
     connect(m_backend, &Backend::openBookRequested, this, &ReadingController::openBook);
-    connect(m_backend, &Backend::readerZhViewChanged, this, &ReadingController::zhViewModeChanged);
+    connect(m_backend, &Backend::readerZhViewChanged, this, [this] {
+        if (m_shelfModel)
+            m_shelfModel->setPreferZhTitle(zhViewMode() != QLatin1String("orig"));
+        emit zhViewModeChanged();
+    });
     connect(m_backend, &Backend::libraryDataChanged, this, [this] {
         m_shelfDirty = true;
         m_catalogDirty = true;
@@ -342,6 +348,10 @@ ReadingController::~ReadingController() {
 
 QObject *ReadingController::multiSelector() const {
     return m_multiSelector;
+}
+
+QObject *ReadingController::shelfModel() const {
+    return m_shelfModel;
 }
 
 void ReadingController::loadDefaultSwitches() {
@@ -482,6 +492,9 @@ void ReadingController::resetState() {
     m_shelfBooks.clear();
     m_shelfRecent.clear();
     m_filteredShelf.clear();
+    m_heroBook.clear();
+    if (m_shelfModel)
+        m_shelfModel->clear();
     m_shelfStats.clear();
     m_catalogBooks.clear();
     m_subjects.clear();
@@ -727,6 +740,7 @@ void ReadingController::rebuildFilteredShelf() {
             continue;
         }
         const QString hay = (b.value(QStringLiteral("title")).toString() + QLatin1Char(' ')
+                             + b.value(QStringLiteral("zh_title")).toString() + QLatin1Char(' ')
                              + b.value(QStringLiteral("author")).toString() + QLatin1Char(' ')
                              + b.value(QStringLiteral("subject")).toString() + QLatin1Char(' ')
                              + b.value(QStringLiteral("uid")).toString())
@@ -734,6 +748,8 @@ void ReadingController::rebuildFilteredShelf() {
         if (hay.contains(q))
             m_filteredShelf.append(b);
     }
+    if (m_shelfModel)
+        m_shelfModel->setQuery(m_shelfQuery);
     emit shelfChanged();
 }
 
@@ -780,6 +796,25 @@ void ReadingController::refreshShelf() {
                                 m_shelfBooks = data.value(QStringLiteral("books")).toList();
                                 m_shelfStats = data.value(QStringLiteral("stats")).toMap();
                                 m_shelfRecent = data.value(QStringLiteral("recent")).toList();
+                                m_heroBook.clear();
+                                QString recentUid;
+                                QString recentCh;
+                                if (!m_shelfRecent.isEmpty()) {
+                                    const QVariantMap first = m_shelfRecent.first().toMap();
+                                    recentUid = first.value(QStringLiteral("uid")).toString();
+                                    recentCh = first.value(QStringLiteral("n")).toString();
+                                    for (const QVariant &bv : std::as_const(m_shelfBooks)) {
+                                        const QVariantMap bm = bv.toMap();
+                                        if (bm.value(QStringLiteral("uid")).toString() == recentUid) {
+                                            m_heroBook = bm;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (m_shelfModel) {
+                                    m_shelfModel->setBooks(m_shelfBooks, recentUid, recentCh,
+                                                           zhViewMode() != QLatin1String("orig"));
+                                }
                                 m_shelfDirty = false;
                                 rebuildFilteredShelf();
                                 emit stateChanged();
