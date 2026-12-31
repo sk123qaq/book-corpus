@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from bookcorpus.mobile_gateway.bundler import build_bcbook_bundle
+from bookcorpus.mobile_gateway.bundler import build_bcbook_bundle, has_non_stale_companion_cache
 from bookcorpus.mobile_gateway.progress import ProgressStore
 from bookcorpus.mobile_gateway.server import build_server
 from bookcorpus.reading.book_types import (
@@ -897,3 +897,166 @@ def test_mobile_drop_page_and_upload_endpoints(gateway_fixture):
     st_403, doc_403 = _raw_upload("another.epub", b"abc")
     assert st_403 == 403
     assert doc_403["ok"] is False
+
+
+def test_bcbook_bundler_companion_and_zh_hans_cache(tmp_path):
+    """验证 companion.json、zh_hans.json 及书级 meta/glossary 打包与过期/未就绪过滤。"""
+    root = _build_synthetic_workspace(tmp_path)
+    lib = Library(str(root), overlay_root="")
+    store = Store(Layout(str(root)))
+
+    ch2 = lib.read_chapter("B0001", 2)
+    assert ch2 is not None
+    ch2_sha = ch2["source_sha256"]
+
+    ch3 = lib.read_chapter("B0001", 3)
+    assert ch3 is not None
+    ch3_sha = ch3["source_sha256"]
+
+    # ch2: 非过期 companion.json 与 ready 的 zh_hans.json
+    store.save_companion(
+        "B0001",
+        2,
+        {
+            "schema": 1,
+            "uid": "B0001",
+            "n": "02",
+            "source_sha256": ch2_sha,
+            "source_text_mode": "zh_hans",
+            "summary": "高祖起兵与入关",
+        },
+    )
+    store.save_zh_hans(
+        "B0001",
+        2,
+        {
+            "schema": 1,
+            "uid": "B0001",
+            "n": "02",
+            "status": "ready",
+            "method": "opencc",
+            "source_sha256": ch2_sha,
+            "blocks": [{"id": "B01", "text": "高祖，沛丰邑中阳里人。"}],
+        },
+    )
+
+    # ch3: 过期 companion.json 与未就绪/过期 zh_hans.json（均必须跳过）
+    store.save_companion(
+        "B0001",
+        3,
+        {
+            "schema": 1,
+            "uid": "B0001",
+            "n": "03",
+            "source_sha256": "f" * 64,
+            "summary": "过期伴读稿",
+        },
+    )
+    store.save_zh_hans(
+        "B0001",
+        3,
+        {
+            "schema": 1,
+            "uid": "B0001",
+            "n": "03",
+            "status": "partial",
+            "source_sha256": ch3_sha,
+            "blocks": [],
+        },
+    )
+
+    # 书级 zh_hans_meta.json / zh_hans_glossary.json
+    store.save_zh_hans_meta(
+        "B0001",
+        {"language": "zh-Hant", "zh_title": "史记选读", "method": "opencc"},
+    )
+    store.save_zh_hans_glossary("B0001", [{"src": "漢", "zh": "汉"}])
+
+    out_zip = tmp_path / "B0001_comp_zh.bcbook"
+    artifact = build_bcbook_bundle(lib, "B0001", out_zip, include_cache=True)
+    out_zip2 = tmp_path / "B0001_comp_zh_2.bcbook"
+    artifact2 = build_bcbook_bundle(lib, "B0001", out_zip2, include_cache=True)
+    assert artifact.sha256 == artifact2.sha256
+
+    with zipfile.ZipFile(out_zip) as zf:
+        names = zf.namelist()
+        assert names == sorted(names)
+        name_set = set(names)
+        assert "companion_cache/ch_02/companion.json" in name_set
+        assert "companion_cache/ch_02/zh_hans.json" in name_set
+        assert "companion_cache/zh_hans_meta.json" in name_set
+        assert "companion_cache/zh_hans_glossary.json" in name_set
+        assert "companion_cache/ch_03/companion.json" not in name_set
+        assert "companion_cache/ch_03/zh_hans.json" not in name_set
+        assert len(names) == len(name_set)
+
+        comp_doc = json.loads(zf.read("companion_cache/ch_02/companion.json").decode("utf-8"))
+        assert comp_doc["summary"] == "高祖起兵与入关"
+        zh_doc = json.loads(zf.read("companion_cache/ch_02/zh_hans.json").decode("utf-8"))
+        assert zh_doc["status"] == "ready"
+        meta_doc = json.loads(zf.read("companion_cache/zh_hans_meta.json").decode("utf-8"))
+        assert meta_doc["zh_title"] == "史记选读"
+        glossary_doc = json.loads(zf.read("companion_cache/zh_hans_glossary.json").decode("utf-8"))
+        assert glossary_doc["terms"] == [{"src": "漢", "zh": "汉"}]
+
+    # 过期 source_sha256 的 ready zh_hans.json 也必须被跳过
+    store.save_zh_hans(
+        "B0001",
+        3,
+        {
+            "schema": 1,
+            "uid": "B0001",
+            "n": "03",
+            "status": "ready",
+            "source_sha256": "e" * 64,
+            "blocks": [],
+        },
+    )
+    stale_zip = tmp_path / "B0001_stale_zh.bcbook"
+    build_bcbook_bundle(lib, "B0001", stale_zip, include_cache=True)
+    with zipfile.ZipFile(stale_zip) as zf:
+        assert "companion_cache/ch_03/zh_hans.json" not in set(zf.namelist())
+
+    # include_cache=False 不包含任何伴读/译文缓存文件
+    no_cache_zip = tmp_path / "B0001_comp_zh_nocache.bcbook"
+    build_bcbook_bundle(lib, "B0001", no_cache_zip, include_cache=False)
+    with zipfile.ZipFile(no_cache_zip) as zf:
+        assert not any(name.startswith("companion_cache/") for name in zf.namelist())
+
+    # B0002 初始无缓存 -> 仅 companion.json -> 仅 zh_hans.json (stale/partial False -> ready True)
+    assert has_non_stale_companion_cache(lib, "B0002") is False
+    b2_ch1 = lib.read_chapter("B0002", 1)
+    assert b2_ch1 is not None
+    b2_sha = b2_ch1["source_sha256"]
+
+    store.save_companion(
+        "B0002",
+        1,
+        {"schema": 1, "uid": "B0002", "n": "01", "source_sha256": b2_sha, "summary": "狂人日记伴读"},
+    )
+    assert has_non_stale_companion_cache(lib, "B0002") is True
+
+    # 移除 companion.json，仅保留未就绪/过期 zh_hans.json 应返回 False，ready 且非过期应返回 True
+    Path(store.companion_path("B0002", 1)).unlink()
+    assert has_non_stale_companion_cache(lib, "B0002") is False
+
+    store.save_zh_hans(
+        "B0002",
+        1,
+        {"schema": 1, "uid": "B0002", "n": "01", "status": "partial", "source_sha256": b2_sha},
+    )
+    assert has_non_stale_companion_cache(lib, "B0002") is False
+
+    store.save_zh_hans(
+        "B0002",
+        1,
+        {"schema": 1, "uid": "B0002", "n": "01", "status": "ready", "source_sha256": "0" * 64},
+    )
+    assert has_non_stale_companion_cache(lib, "B0002") is False
+
+    store.save_zh_hans(
+        "B0002",
+        1,
+        {"schema": 1, "uid": "B0002", "n": "01", "status": "ready", "source_sha256": b2_sha},
+    )
+    assert has_non_stale_companion_cache(lib, "B0002") is True

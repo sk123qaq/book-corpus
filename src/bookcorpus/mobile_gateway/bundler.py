@@ -143,6 +143,18 @@ def _collect_non_stale_cache_entries(
         if isinstance(notes, list) and notes and not _payload_stale(notes_doc, chapter_content_sha256):
             entries.append((f"{prefix}/assist_notes.json", notes_path.read_bytes()))
 
+    companion_path = ch_dir / "companion.json"
+    if companion_path.is_file():
+        companion_doc = _read_json_dict(companion_path)
+        if companion_doc and not _payload_stale(companion_doc, chapter_content_sha256):
+            entries.append((f"{prefix}/companion.json", companion_path.read_bytes()))
+
+    zh_hans_path = ch_dir / "zh_hans.json"
+    if zh_hans_path.is_file():
+        zh_doc = _read_json_dict(zh_hans_path)
+        if zh_doc and zh_doc.get("status") == "ready" and not _payload_stale(zh_doc, chapter_content_sha256):
+            entries.append((f"{prefix}/zh_hans.json", zh_hans_path.read_bytes()))
+
     tools_dir = ch_dir / "chapter_tools"
     if tools_dir.is_dir():
         for tool_path in sorted(tools_dir.glob("*.json")):
@@ -152,6 +164,17 @@ def _collect_non_stale_cache_entries(
             if tool_doc and not _payload_stale(tool_doc, chapter_content_sha256):
                 entries.append((f"{prefix}/chapter_tools/{tool_path.name}", tool_path.read_bytes()))
 
+    return entries
+
+
+def _collect_book_level_cache_entries(work_reading_dir: Path, uid: str) -> list[tuple[str, bytes]]:
+    """收集书级 companion_cache 文件（zh_hans_meta.json / zh_hans_glossary.json）。"""
+    book_work_dir = work_reading_dir / uid
+    entries: list[tuple[str, bytes]] = []
+    for filename in ("zh_hans_meta.json", "zh_hans_glossary.json"):
+        cand = book_work_dir / filename
+        if cand.is_file() and _read_json_dict(cand):
+            entries.append((f"companion_cache/{filename}", cand.read_bytes()))
     return entries
 
 
@@ -283,6 +306,9 @@ def build_bcbook_bundle(
                 )
             )
 
+    if include_cache:
+        cache_entries.extend(_collect_book_level_cache_entries(work_reading_dir, clean_uid))
+
     book_source_sha256 = _resolve_book_source_sha256(
         book_json,
         md_manifest,
@@ -359,7 +385,13 @@ def _bundle_signature(library: Library, uid: str, include_cache: bool) -> str:
                     parts.append(("img", item.relative_to(img_root).as_posix(), st.st_mtime_ns, st.st_size))
 
     if include_cache:
-        ch_base = Path(library.layout.work_reading) / uid / "ch"
+        book_work_dir = Path(library.layout.work_reading) / uid
+        for filename in ("zh_hans_meta.json", "zh_hans_glossary.json"):
+            probe = book_work_dir / filename
+            if probe.is_file():
+                st = probe.stat()
+                parts.append(("book_cache", filename, st.st_mtime_ns, st.st_size))
+        ch_base = book_work_dir / "ch"
         if ch_base.is_dir():
             for item in sorted(ch_base.rglob("*.json")):
                 if item.is_file() and "cache" not in item.relative_to(ch_base).parts:
