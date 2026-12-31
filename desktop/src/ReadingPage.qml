@@ -1698,6 +1698,8 @@ Item {
                         reuseItems: true
                         cacheBuffer: 612
                         boundsBehavior: Flickable.StopAtBounds
+                        maximumFlickVelocity: 6000
+                        flickDeceleration: 2400
                         cellWidth: Math.max(200, Math.floor(width / Math.max(2, Math.floor(width / 238))))
                         cellHeight: 204
                         model: readingModel.shelfModel
@@ -2130,6 +2132,8 @@ Item {
                                 reuseItems: true
                                 cacheBuffer: 460
                                 boundsBehavior: Flickable.StopAtBounds
+                                maximumFlickVelocity: 6000
+                                flickDeceleration: 2400
                                 model: readingModel.catalogBooks
                                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
@@ -2535,6 +2539,9 @@ Item {
                                     contentWidth: width
                                     contentHeight: blocksCol.implicitHeight + 56
                                     clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    maximumFlickVelocity: 6000
+                                    flickDeceleration: 2400
                                     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
                                     Component.onCompleted: readingModel.multiSelector.setContainer(readerFlickable)

@@ -277,6 +277,9 @@ Item {
                 anchors.margins: 10
                 clip: true
                 reuseItems: true
+                boundsBehavior: Flickable.StopAtBounds
+                maximumFlickVelocity: 6000
+                flickDeceleration: 2400
                 spacing: 6
                 model: root.displayedHistory
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -456,6 +459,10 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 10
                 clip: true
+                reuseItems: true
+                boundsBehavior: Flickable.StopAtBounds
+                maximumFlickVelocity: 6000
+                flickDeceleration: 2400
                 spacing: 6
                 model: root.displayedLogs
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }

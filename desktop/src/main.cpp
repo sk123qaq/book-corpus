@@ -18,6 +18,7 @@
 #include "readingcontroller.h"
 #include "searchcontroller.h"
 #include "theme.h"
+#include "wheelspeedfilter.h"
 
 #include <cstdio>
 
@@ -44,6 +45,8 @@ int main(int argc, char *argv[]) {
     }
 
     QGuiApplication app(argc, argv);
+    WheelSpeedFilter wheelSpeedFilter(&app);
+    app.installEventFilter(&wheelSpeedFilter);
     app.setApplicationName(QStringLiteral("book-corpus-desktop"));
     app.setApplicationVersion(QStringLiteral(BC_APP_VERSION));
     app.setDesktopFileName(QStringLiteral("book-corpus"));

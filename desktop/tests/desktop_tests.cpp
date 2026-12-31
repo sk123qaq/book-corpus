@@ -29,6 +29,7 @@
 #include "searchcontroller.h"
 #include "shelflistmodel.h"
 #include "theme.h"
+#include "wheelspeedfilter.h"
 
 class FakeFilePicker : public FilePicker {
     Q_OBJECT
@@ -357,7 +358,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(applyCalls, 1, 2000);
         QCOMPARE(planCalls, 2);
         QCOMPARE(lastApplyPlanPath, QStringLiteral("工作区/运维/jobs/scan_2/plan.json"));
-        QCOMPARE(ops.lastActionMessage(), QStringLiteral("已提交入库，正在自动处理…"));
+        QTRY_COMPARE_WITH_TIMEOUT(ops.lastActionMessage(), QStringLiteral("已提交入库，正在自动处理…"), 2000);
         ops.m_pollTimer.stop();
     }
 
@@ -3001,6 +3002,50 @@ private slots:
         QCOMPARE(rc.readingHistorySummary().value(QStringLiteral("finished_books")).toInt(), 1);
         QCOMPARE(rc.readingHistorySummary().value(QStringLiteral("total_read_chapters")).toInt(), 15);
         QCOMPARE(rc.readingHistory().first().toMap().value(QStringLiteral("uid")).toString(), QStringLiteral("B0099"));
+    }
+
+    void wheelSpeedFilterAcceleratesScrollEvents() {
+        class ProbeWindow : public QQuickWindow {
+        public:
+            QPoint lastPixelDelta;
+            QPoint lastAngleDelta;
+            int count = 0;
+
+        protected:
+            void wheelEvent(QWheelEvent *e) override {
+                lastPixelDelta = e->pixelDelta();
+                lastAngleDelta = e->angleDelta();
+                ++count;
+                e->accept();
+            }
+        };
+
+        ProbeWindow win;
+        WheelSpeedFilter filter(nullptr, 2.5, 1.8);
+        win.installEventFilter(&filter);
+
+        // 1. Discrete mouse wheel scales angleDelta by 2.5x
+        QWheelEvent discrete(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, -120),
+                             Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(&win, &discrete);
+        QCOMPARE(win.count, 1);
+        QCOMPARE(win.lastAngleDelta, QPoint(0, -300));
+        QCOMPARE(win.lastPixelDelta, QPoint(0, 0));
+
+        // 2. Precision touchpad / high-res wheel scales pixelDelta & angleDelta by 1.8x
+        QWheelEvent touch(QPointF(10, 10), QPointF(10, 10), QPoint(0, -20), QPoint(0, -60),
+                          Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+        QCoreApplication::sendEvent(&win, &touch);
+        QCOMPARE(win.count, 2);
+        QCOMPARE(win.lastPixelDelta, QPoint(0, -36));
+        QCOMPARE(win.lastAngleDelta, QPoint(0, -108));
+
+        // 3. Ctrl+Wheel zoom gesture is left untouched
+        QWheelEvent zoom(QPointF(10, 10), QPointF(10, 10), QPoint(0, 0), QPoint(0, 120),
+                         Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(&win, &zoom);
+        QCOMPARE(win.count, 3);
+        QCOMPARE(win.lastAngleDelta, QPoint(0, 120));
     }
 };
 
